@@ -7,6 +7,7 @@ import com.dong.homeworkbuddy.core.data.AppDatabase
 import com.dong.homeworkbuddy.core.data.entities.LessonEntity
 import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
+import com.dong.homeworkbuddy.core.data.entities.RewardGrantEntity
 import com.dong.homeworkbuddy.feature.check.CheckQuestion
 import com.dong.homeworkbuddy.feature.check.QuestionStatus
 import com.dong.homeworkbuddy.feature.check.toCheckQuestion
@@ -93,8 +94,8 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
      *   nested transaction marks the outer one for rollback. One bad change then rolled back the whole
      *   pull, the cursor never moved, and the tablet would fail on the same change forever.
      * - Safe to repeat: if the app dies before the cursor is saved, the same changes come again, and
-     *   each apply checks the state first (lesson PENDING_REVIEW, request OPEN; a profile update is the
-     *   same both times).
+     *   each apply checks the state first (lesson PENDING_REVIEW, request OPEN, a reward grant only once,
+     *   a used reward keeps its first time; a profile update is the same both times).
      */
     override suspend fun apply(entries: List<ChangeEntry>, cursor: Long?): List<String> {
         if (entries.isEmpty() && (cursor == null || cursor == pullCursor())) return emptyList()
@@ -127,6 +128,13 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
 
             // The PIN is not in the database. PullApplier writes it to PinStore after the commit.
             is Change.PinSet -> Unit
+
+            // A grant that is already here stays as it is, so its seenByKid does not change.
+            // A grant of a profile that is not on this tablet fails (foreign key), so it is skipped.
+            is Change.RewardEarned -> db.rewardGrantDao().insertIfNew(change.toEntity())
+
+            // A grant that is not here, or that is already used, does not change.
+            is Change.RewardUsed -> db.rewardGrantDao().markUsed(change.grantId, Instant.ofEpochMilli(change.usedAt))
         }
     }
 
@@ -192,6 +200,9 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         val lessonProfile = lessons.associate { it.id to it.profileId }
         val items = answer.items.mapNotNull { item -> lessonProfile[item.lessonId]?.let { item.toEntity(it) } }
         if (items.isNotEmpty()) db.reviewItemDao().insertAll(items)
+        // seenByKid = true: after a reinstall, the child must not get a popup for old rewards.
+        val grants = answer.grants.filter { it.profileId in profileIds }.map { it.toEntity(seenByKid = true) }
+        if (grants.isNotEmpty()) db.rewardGrantDao().insertAllIfNew(grants)
         syncDao.setPullCursor(answer.cursor)
         syncDao.setApplying(false)
         true
@@ -231,6 +242,8 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         is Change.HelpResolved -> "HELP_RESOLVED"
         is Change.ProfileUpdated -> "PROFILE_UPDATED"
         is Change.PinSet -> "PIN_SET"
+        is Change.RewardEarned -> "REWARD_EARNED"
+        is Change.RewardUsed -> "REWARD_USED"
     }
 
     private companion object {
@@ -276,6 +289,31 @@ internal fun ReviewItemDto.toEntity(profileId: String) = ReviewItemEntity(
     dueDate = dueDate?.let(LocalDate::ofEpochDay),
     lastResultCorrect = lastResultCorrect,
     createdOrder = createdOrder,
+)
+
+/** A new grant from a pull or a decision answer: not used yet, and not seen by the child yet. */
+private fun Change.RewardEarned.toEntity() = RewardGrantEntity(
+    id = grantId,
+    profileId = profileId,
+    emoji = emoji,
+    title = title,
+    streakDays = streakDays,
+    earnedOn = LocalDate.ofEpochDay(earnedOn),
+    earnedAt = Instant.ofEpochMilli(earnedAt),
+    usedAt = null,
+    seenByKid = false,
+)
+
+private fun RewardGrantDto.toEntity(seenByKid: Boolean) = RewardGrantEntity(
+    id = grantId,
+    profileId = profileId,
+    emoji = emoji,
+    title = title,
+    streakDays = streakDays,
+    earnedOn = LocalDate.ofEpochDay(earnedOn),
+    earnedAt = Instant.ofEpochMilli(earnedAt),
+    usedAt = usedAt?.let(Instant::ofEpochMilli),
+    seenByKid = seenByKid,
 )
 
 private fun BootstrapLesson.toEntity() = LessonEntity(

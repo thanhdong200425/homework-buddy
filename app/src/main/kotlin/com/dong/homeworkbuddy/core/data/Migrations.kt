@@ -98,6 +98,23 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
+/**
+ * Rewards: adds the empty table reward_grants. The other tables do not change.
+ * - No sync triggers and no backfill: the server owns this data (server/CONTRACT.md §15).
+ */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `reward_grants` (`id` TEXT NOT NULL, `profileId` TEXT NOT NULL, " +
+                "`emoji` TEXT NOT NULL, `title` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, " +
+                "`earnedOn` INTEGER NOT NULL, `earnedAt` INTEGER NOT NULL, `usedAt` INTEGER, " +
+                "`seenByKid` INTEGER NOT NULL, PRIMARY KEY(`id`), " +
+                "FOREIGN KEY(`profileId`) REFERENCES `profiles`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        )
+        connection.createIndexes("reward_grants", "profileId")
+    }
+}
+
 /** The 5 v2 sync tables. The SQL is the same as in 4.json. */
 private fun createSyncTables(connection: SQLiteConnection) {
     connection.execSQL(
@@ -144,4 +161,4 @@ private fun SQLiteConnection.createIndexes(table: String, vararg columns: String
 }
 
 /** Every migration, oldest first. AppDatabase adds them all. */
-internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)

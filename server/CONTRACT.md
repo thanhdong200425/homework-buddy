@@ -199,6 +199,10 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 - New help request (status OPEN) → `queueNotification({ kind: "HELP", targetId, text: await messageFor(...) })`.
   New lesson PENDING_REVIEW → kind `LESSON_REVIEW` (extracted) or `LESSON_UNREAD` (not extracted).
 - `devices.last_sync_at = now` after a push.
+- After the commit (and after the notifications): `grantRewards(deps, sessionProfiles)` (§15).
+  `sessionProfiles` = profiles of valid check_sessions / review_sessions rows in this push with
+  `completedAt` not null. An error is logged (`reward_grant_failed <ErrorName>`) and the push answer
+  does not change: the next push with a finished session tries again.
 
 ## 7. Decisions (server-sync) — `applyDecision(deps, decision, source)`
 
@@ -219,6 +223,7 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 | help.resolve_page | `status = OPEN` and **no** question | note, verdict null, patch null | `HELP_RESOLVED` |
 | profile.update | profile exists (no first-wins: last one wins) | nickname, grade, updated_at | `PROFILE_UPDATED` |
 | pin.set | none | nothing but the feed | `PIN_SET` |
+| reward.use | tablet only; `reward_grants.used_at IS NULL` | used_at, used_by = device id, decision_id; after commit one Telegram message (§10) | `REWARD_USED` |
 
 - The question of a help request = `questions` row by `help_requests.question_id` (kid data). The
   server never changes `questions`; the patch lives in `help_requests.question_patch`.
@@ -246,14 +251,18 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 
 ## 9. Bootstrap (server-core) — `GET /api/device/bootstrap`
 
-`BootstrapAnswer`: all profiles, READY lessons, their review_items (dueDate as epoch day), cursor =
-`max(change_feed.seq)` or 0. No PIN, no history.
+`BootstrapAnswer`: all profiles, READY lessons, their review_items (dueDate as epoch day), every
+reward grant (`grants`, used and not used, §15), cursor = `max(change_feed.seq)` or 0. No PIN, no
+history. The tablet saves restored grants with `seenByKid = true` (no popup for old rewards).
 
 ## 10. Telegram (server-core)
 
 - Texts: copy `helpMessage`, `pageHelpMessage`, `lessonReviewMessage`, `unreadLessonMessage`,
   `shortName`, `subjectName` from `feature/help/TelegramNotifier.kt`, and add one last line
   `Mở: <PUBLIC_ORIGIN>` (help → `/help/<id>`, lesson → `/lessons/<id>`). Nicknames only, no photos.
+- Reward used (kind `REWARD_USED`, target = grant id, one message per grant):
+  `🎁 Bé <shortName> vừa dùng phần thưởng: <emoji> <title>` (title trimmed, at most 80 characters),
+  link `/kids/<profileId>?tab=rewards`. The title is the parent's text; it is never logged.
 - Send: `POST https://api.telegram.org/bot<token>/sendMessage` `{chat_id, text}`; ok → `sent_at`.
   Failure → `attempts + 1`, `last_error` (status only), `HB_KV.put("tg_pending", "1")`.
 - Cron: `HB_KV.get("tg_pending")` null → return (no DB). Else resend rows with `sent_at IS NULL AND attempts < 5`,
@@ -327,3 +336,35 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 - Android: `./gradlew testDebugUnitTest lintDebug spotlessCheck` (+ `connectedDebugAndroidTest`
   for `core.data` and `core.sync` on the emulator, integrator runs it).
 - Tests never call real Claude, Telegram, Google or Neon.
+
+## 15. Rewards (streak rewards)
+
+Plan: `docs/plans/plan-rewards.md` (agreed with the user on 2026-11-12).
+
+- **Rewards** (`rewards`, server-only): the parent creates, edits and archives them on the web
+  only. Fields: profile, emoji (≤ 16), title (≤ 60), streak_days (1–100). Trimmed on the server;
+  empty after trim → `400 INVALID_BODY`. The browser makes the id, so a retried create answers the
+  saved row. Delete = `archived_at` (no new grants; earned grants stay usable). Not sent to the
+  tablet: the child sees a reward only after earning it.
+- Web routes (`src/worker/rewards/routes.ts`, shapes in `web-api.ts`):
+  `GET /api/web/kids/:profileId/rewards` → `KidRewards`; `POST /api/web/rewards` → `RewardDto`;
+  `PATCH /api/web/rewards/:id` → `RewardDto` (404 when archived); `DELETE /api/web/rewards/:id` → 204.
+- **Grants** (`reward_grants`, server-only, made by `grantRewards` after a push, §6):
+  - Only the **latest** streak run of the child counts: `streakRuns(doneDays).at(-1)` (same
+    weekend rule as `currentStreak`). doneDays = `doneDaysByProfile` (§12).
+  - A reward qualifies when it is not archived, `run.start >= Vietnam date of created_at` (a run
+    that starts on the creation day counts), and `run.days.length >= streak_days`.
+  - At most one grant per (reward, run): unique `(reward_id, run_start)`, `INSERT … ON CONFLICT DO
+    NOTHING`. `earned_on = run.days[streak_days - 1]`.
+  - The grant copies emoji, title and streak_days. A later edit or archive does not change it.
+  - Each new grant writes `change_feed` (`REWARD_EARNED`, source `"server"`, new random decision
+    id, target = grant id) in the same transaction; then `head` in KV after the commit.
+  - A profile with no active reward → no other query.
+- **Use:** decision `reward.use` from the tablet (§7). First use wins. No undo, no expiry.
+- **Tablet:** Room table `reward_grants` (v5, `MIGRATION_4_5`), written only from `REWARD_EARNED`,
+  `REWARD_USED`, decision answers and bootstrap. **No sync triggers** (not in `SYNC_TABLES`).
+  `seenByKid` is tablet-only: KidMenu shows a popup for unseen grants and a "🎁 Phần thưởng (n)"
+  button when the child has at least one grant. Using a reward needs the network (decision first,
+  local change after the answer, like §13).
+- **Rollout:** an old tablet app cannot decode the new Change kinds, so its pull fails. Install
+  the new app before the first reward is created.

@@ -1,14 +1,17 @@
 // OWNER: server-core. Telegram messages to the parent (CONTRACT §10).
 // The texts are copies of feature/help/TelegramNotifier.kt, plus one last line with the dashboard link.
-// No photos and no real names: only the nickname, the subject, the label and the printed lesson title.
+// REWARD_USED (§15) is the only Worker-only text.
+// No photos and no real names: only the nickname, the subject, the label, the printed lesson title
+// and the reward emoji + title (the parent's text).
 import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { createDb, type Db } from "../db/client";
-import { helpRequests, lessons, notifications, profiles, questions } from "../db/schema";
+import { helpRequests, lessons, notifications, profiles, questions, rewardGrants } from "../db/schema";
 import type { AppEnv, Deps, Env } from "../env";
-import { helpMessage, lessonReviewMessage, pageHelpMessage, subjectName, unreadLessonMessage } from "./texts";
+import { helpMessage, lessonReviewMessage, pageHelpMessage, rewardUsedMessage, subjectName, unreadLessonMessage } from "./texts";
 
-export type NotificationKind = "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD";
+/** REWARD_USED: targetId = the grant id (one message per grant). */
+export type NotificationKind = "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD" | "REWARD_USED";
 
 /** KV key that says "some message could not be sent". The cron reads only this when it is missing. */
 export const PENDING_FLAG = "tg_pending";
@@ -50,7 +53,7 @@ export async function queueNotification(
   deps.waitUntil(sendInBackground(deps.env, row, deps.now));
 }
 
-/** Builds the message text for a synced help request or lesson (copy of TelegramNotifier.kt texts). */
+/** Builds the message text for a synced help request or lesson (copy of TelegramNotifier.kt texts), or a used reward. */
 export async function messageFor(
   deps: Deps,
   n: { kind: NotificationKind; targetId: string },
@@ -59,6 +62,10 @@ export async function messageFor(
   if (n.kind === "HELP") {
     const text = await helpText(deps.db, n.targetId);
     return text && withLink(text, `${origin}/help/${encodeURIComponent(n.targetId)}`);
+  }
+  if (n.kind === "REWARD_USED") {
+    const reward = await rewardText(deps.db, n.targetId);
+    return reward && withLink(reward.text, `${origin}/kids/${encodeURIComponent(reward.profileId)}?tab=rewards`);
   }
   const text = await lessonText(deps.db, n.targetId, n.kind);
   return text && withLink(text, `${origin}/lessons/${encodeURIComponent(n.targetId)}`);
@@ -192,6 +199,28 @@ async function helpText(db: Db, helpId: string): Promise<string | null> {
     return helpMessage(row.nickname, subjectName(row.questionType), row.questionLabel);
   }
   return pageHelpMessage(row.nickname, row.reason);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A used reward grant: the text and the child's profile id (for the link). null = unknown or not used. */
+async function rewardText(db: Db, grantId: string): Promise<{ text: string; profileId: string } | null> {
+  // reward_grants.id is a uuid column: another text would be a Postgres error.
+  if (!UUID_RE.test(grantId)) return null;
+  const [row] = await db
+    .select({
+      profileId: rewardGrants.profileId,
+      emoji: rewardGrants.emoji,
+      title: rewardGrants.title,
+      usedAt: rewardGrants.usedAt,
+      nickname: profiles.nickname,
+    })
+    .from(rewardGrants)
+    .innerJoin(profiles, eq(profiles.id, rewardGrants.profileId))
+    .where(eq(rewardGrants.id, grantId))
+    .limit(1);
+  if (!row || row.usedAt === null) return null;
+  return { text: rewardUsedMessage(row.nickname, row.emoji, row.title), profileId: row.profileId };
 }
 
 /** LessonNotifyWorker.messageFor: LESSON_REVIEW = read by Claude, LESSON_UNREAD = not read. */

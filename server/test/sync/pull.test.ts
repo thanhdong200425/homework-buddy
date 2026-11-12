@@ -3,6 +3,7 @@ import { PullAnswer } from "../../src/shared/api";
 import type { Db } from "../../src/worker/db/client";
 import * as s from "../../src/worker/db/schema";
 import { applyDecision, PIN_FLAG_KEY } from "../../src/worker/decisions";
+import { grantRewards } from "../../src/worker/rewards/grants";
 import { syncRoutes } from "../../src/worker/sync/routes";
 import { fakeCtx, fakeEnv, mountForTest } from "../helpers/fakes";
 import { DEVICE, DEVICE_ID, NOW, q, resetDb, testDeps } from "./support";
@@ -140,6 +141,38 @@ describe("GET /sync/pull", () => {
     expect(answer.changes.map((c) => c.change.kind)).toEqual(["PROFILE_UPDATED"]);
     const [row] = await q<{ payload: Record<string, unknown> }>(db, sql`SELECT payload FROM change_feed WHERE kind = 'PIN_SET'`);
     expect(row?.payload).toMatchObject({ salt: null, hash: null });
+  });
+
+  it("rewards: REWARD_EARNED (source server) reaches the tablet; its own REWARD_USED is skipped", async () => {
+    const at = new Date("2026-11-01T00:00:00Z");
+    await db.insert(s.rewards).values({ id: uuid(80), profileId: "p1", emoji: "🍦", title: "Ăn kem", streakDays: 1, createdAt: at, updatedAt: at });
+    await db.insert(s.checkSessions).values({
+      id: "cs1",
+      profileId: "p1",
+      startedAt: new Date("2026-11-12T02:00:00Z"),
+      completedAt: new Date("2026-11-12T02:20:00Z"),
+      srcInstall: "i",
+      srcSeq: 1,
+    });
+    await grantRewards(testDeps(db, env), ["p1"]);
+
+    const earned = await pullOk(0);
+    expect(earned.changes).toHaveLength(1);
+    const change = earned.changes[0]?.change;
+    if (change?.kind !== "REWARD_EARNED") throw new Error("expected REWARD_EARNED");
+    expect(change).toMatchObject({ profileId: "p1", emoji: "🍦", title: "Ăn kem", streakDays: 1, earnedOn: 20_769, earnedAt: NOW.getTime() });
+
+    const used = await applyDecision(testDeps(db, env), { kind: "reward.use", decisionId: uuid(81), grantId: change.grantId }, DEVICE_ID);
+    expect(used.kind).toBe("applied");
+    const own = await pullOk(earned.cursor);
+    expect(own.changes).toEqual([]); // the tablet got it in the decision answer
+    expect(own.cursor).toBe(Number(env.HB_KV.data.get("head")));
+    // Another tablet (or a new install with another device id) gets it.
+    const other = mountForTest(syncRoutes, "/api/device", { db, device: { id: "other-device", name: "Tab 2" }, now: () => NOW });
+    const res = await other.request(`/api/device/sync/pull?after=${earned.cursor}`, { method: "GET" }, env, fakeCtx().ctx);
+    expect(PullAnswer.parse(await res.json()).changes.map((c) => c.change)).toEqual([
+      { kind: "REWARD_USED", grantId: change.grantId, usedAt: NOW.getTime() },
+    ]);
   });
 
   it("400 for a missing or bad cursor", async () => {

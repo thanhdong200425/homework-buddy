@@ -8,11 +8,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,11 +33,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.dong.homeworkbuddy.feature.character.Mood
 import com.dong.homeworkbuddy.feature.character.OwlCharacter
 import com.dong.homeworkbuddy.feature.character.StreakInfo
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.review.ReviewLimits
+import com.dong.homeworkbuddy.feature.reward.RewardGrant
+import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
+import com.dong.homeworkbuddy.feature.reward.RewardTexts
+import com.dong.homeworkbuddy.feature.reward.rewardPopupLine
+import com.dong.homeworkbuddy.feature.reward.rewardsButtonText
 import com.dong.homeworkbuddy.ui.OwlSize
 import com.dong.homeworkbuddy.ui.STREAK_WEEKEND_NOTE
 import com.dong.homeworkbuddy.ui.SpeakButton
@@ -46,6 +56,7 @@ import com.dong.homeworkbuddy.ui.theme.KidButton
 import com.dong.homeworkbuddy.ui.theme.KidButtonStyle
 import com.dong.homeworkbuddy.ui.theme.KidSize
 import com.dong.homeworkbuddy.ui.theme.TABLET_PREVIEW
+import java.time.LocalDate
 
 private const val NOTHING_DUE_TEXT = "Hôm nay chưa có câu cần ôn"
 
@@ -56,11 +67,22 @@ private const val NOTHING_DUE_TEXT = "Hôm nay chưa có câu cần ôn"
 private val OWL_PANEL_WIDTH = 360.dp
 
 /**
+ * The owl is smaller when the rewards button is under the streak.
+ * Why: owl + streak + button must fit the 823 dp tall screen, also with a 2-line streak message.
+ */
+private val OWL_WITH_REWARDS = 216.dp
+
+/**
  * The child's menu after picking a profile: check homework, review, or add a new lesson.
  * The big owl and the streak sit on the left of the 3 choices (M4).
  * @param profile null while loading.
  * @param dueCount new or due review items of this child. Null while loading.
  * @param streak the child's streak. Null while loading or when it could not be loaded: then no streak line.
+ * @param rewards the child's earned rewards. Null while loading or when they could not be loaded.
+ *   The "🎁 Phần thưởng (n)" button shows only when the child has at least one (used or not).
+ *   A popup shows the rewards in [RewardMenuInfo.newOnes].
+ * @param onRewards opens the rewards screen.
+ * @param onNewRewardsSeen the child closed the popup ([Xem phần thưởng] or [Đóng]): mark them as seen.
  * @param onBack back to the profile chooser.
  */
 @Composable
@@ -68,9 +90,12 @@ fun KidMenuScreen(
     profile: KidProfile?,
     dueCount: Int?,
     streak: StreakInfo?,
+    rewards: RewardMenuInfo?,
     onCheck: () -> Unit,
     onReview: () -> Unit,
     onAddLesson: () -> Unit,
+    onRewards: () -> Unit,
+    onNewRewardsSeen: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -86,7 +111,7 @@ fun KidMenuScreen(
         // The rest is centered in the space below "Quay lại", so it never covers that button.
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-                OwlPanel(streak, speaker, Modifier.width(OWL_PANEL_WIDTH))
+                OwlPanel(streak, rewards, onRewards, speaker, Modifier.width(OWL_PANEL_WIDTH))
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -129,20 +154,73 @@ fun KidMenuScreen(
             }
         }
     }
+    val newOnes = rewards?.newOnes.orEmpty()
+    if (newOnes.isNotEmpty()) {
+        NewRewardsDialog(
+            newOnes = newOnes,
+            onOpen = {
+                onNewRewardsSeen()
+                onRewards()
+            },
+            onClose = onNewRewardsSeen,
+        )
+    }
 }
 
-/** The big owl and, under it, the streak. HAPPY when the child has finished a session today. */
+/**
+ * The big owl and, under it, the streak and the rewards button. HAPPY when the child has finished a
+ * session today.
+ */
 @Composable
-private fun OwlPanel(streak: StreakInfo?, speaker: Speaker, modifier: Modifier = Modifier) {
+private fun OwlPanel(
+    streak: StreakInfo?,
+    rewards: RewardMenuInfo?,
+    onRewards: () -> Unit,
+    speaker: Speaker,
+    modifier: Modifier = Modifier,
+) {
     val mood = if (streak?.doneToday == true) Mood.HAPPY else Mood.IDLE
+    val showRewards = rewards != null && rewards.total > 0
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        OwlCharacter(mood, Modifier.size(OwlSize.Menu))
+        OwlCharacter(mood, Modifier.size(if (showRewards) OWL_WITH_REWARDS else OwlSize.Menu))
         if (streak != null) StreakCard(streak, speaker)
+        if (showRewards) {
+            KidButton(
+                text = rewardsButtonText(rewards.unused),
+                onClick = onRewards,
+                style = KidButtonStyle.Secondary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
+}
+
+/**
+ * "🎉 Em nhận được phần thưởng!" with one line per new reward. Both buttons mark them as seen.
+ * - A tap outside does not close it, so the child does not miss it by mistake. System Back = [Đóng].
+ */
+@Composable
+private fun NewRewardsDialog(newOnes: List<RewardGrant>, onOpen: () -> Unit, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text(RewardTexts.POPUP_TITLE) },
+        text = {
+            // Many new rewards at once are rare. Scroll instead of growing past the screen.
+            Column(
+                modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                newOnes.forEach { Text(rewardPopupLine(it), style = MaterialTheme.typography.titleLarge) }
+            }
+        },
+        confirmButton = { KidButton(text = RewardTexts.POPUP_OPEN, onClick = onOpen) },
+        dismissButton = { KidButton(text = RewardTexts.POPUP_CLOSE, onClick = onClose, style = KidButtonStyle.Text) },
+    )
 }
 
 /** A flat card (no shadow), so it does not look like a 4th choice. Only 🔊 can be tapped. */
@@ -247,11 +325,29 @@ private fun MenuCard(
 }
 
 @Composable
-private fun PreviewMenu(profile: KidProfile?, dueCount: Int?, streak: StreakInfo?) {
+private fun PreviewMenu(
+    profile: KidProfile?,
+    dueCount: Int?,
+    streak: StreakInfo?,
+    rewards: RewardMenuInfo? = RewardMenuInfo(0, 0, emptyList()),
+) {
     HomeworkBuddyTheme {
-        KidMenuScreen(profile, dueCount, streak, onCheck = {}, onReview = {}, onAddLesson = {}, onBack = {})
+        KidMenuScreen(
+            profile,
+            dueCount,
+            streak,
+            rewards,
+            onCheck = {},
+            onReview = {},
+            onAddLesson = {},
+            onRewards = {},
+            onNewRewardsSeen = {},
+            onBack = {},
+        )
     }
 }
+
+private val PREVIEW_REWARD = RewardGrant("g1", "🍦", "Ăn kem", 3, LocalDate.of(2026, 11, 12), usedAt = null)
 
 /** No streak yet and nothing done today. */
 @Preview(device = TABLET_PREVIEW, showBackground = true)
@@ -270,6 +366,26 @@ private fun KidMenuNothingDuePreview() =
 private fun KidMenuDoneTodayPreview() =
     PreviewMenu(KidProfile("p1", "Bé lớp 2", 2), dueCount = 3, StreakInfo(days = 100, doneToday = true))
 
+/** Two unused rewards: the button under the streak, and a smaller owl. */
 @Preview(device = TABLET_PREVIEW, showBackground = true)
 @Composable
-private fun KidMenuLoadingPreview() = PreviewMenu(profile = null, dueCount = null, streak = null)
+private fun KidMenuRewardsPreview() = PreviewMenu(
+    KidProfile("p1", "Bé lớp 2", 2),
+    dueCount = 3,
+    StreakInfo(days = 3, doneToday = false),
+    RewardMenuInfo(unused = 2, total = 3, newOnes = emptyList()),
+)
+
+/** A reward that just came: the popup. */
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun KidMenuNewRewardPreview() = PreviewMenu(
+    KidProfile("p1", "Bé lớp 2", 2),
+    dueCount = 3,
+    StreakInfo(days = 3, doneToday = true),
+    RewardMenuInfo(unused = 1, total = 1, newOnes = listOf(PREVIEW_REWARD)),
+)
+
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun KidMenuLoadingPreview() = PreviewMenu(profile = null, dueCount = null, streak = null, rewards = null)

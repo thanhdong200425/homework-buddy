@@ -9,6 +9,7 @@ import type { AppEnv, Env } from "./env";
 import { fail } from "./http/errors";
 import { handleCron, notifyRoutes } from "./notify/telegram";
 import { devicePhotoRoutes, imageRoutes, webPhotoRoutes } from "./photos";
+import { rewardWebRoutes } from "./rewards/routes";
 import { bootstrapRoutes } from "./sync/bootstrap";
 import { syncRoutes } from "./sync/routes";
 import { webRoutes } from "./web/routes";
@@ -46,6 +47,7 @@ export function buildApp() {
   app.route("/api/device", notifyRoutes);
   app.route("/api/web", webPhotoRoutes);
   app.route("/api/web", webRoutes);
+  app.route("/api/web", rewardWebRoutes);
 
   app.notFound((c) => fail(c, "NOT_FOUND", "No such route"));
   app.onError((err, c) => {

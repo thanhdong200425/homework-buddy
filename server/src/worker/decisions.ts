@@ -1,4 +1,5 @@
-// OWNER: server-sync. Every parent decision (web and tablet) goes through applyDecision (CONTRACT.md §7).
+// OWNER: server-sync. Every decision (web and tablet) goes through applyDecision (CONTRACT.md §7):
+// the parent's decisions, and reward.use from the child on the tablet (§15).
 // - Idempotent: a decisionId that is already in change_feed gets the same answer again.
 // - First wins: one conditional UPDATE per kind. 0 rows → already_decided with the winning change.
 // - The change_feed row is written in the same transaction as the change. After the commit, the KV
@@ -17,11 +18,12 @@ import {
 } from "../shared/api";
 import { runGrade } from "./ai/tasks";
 import type { Db } from "./db/client";
-import { changeFeed, helpRequests, lessons, profiles, questions, reviewItems } from "./db/schema";
+import { changeFeed, helpRequests, lessons, profiles, questions, reviewItems, rewardGrants } from "./db/schema";
 import { depsOf } from "./deps";
 import type { AppEnv, Deps, Env } from "./env";
 import { checkArithmetic, hintsFor, mathLine, withAnswer } from "./grading/arithmetic";
 import { fail } from "./http/errors";
+import { messageFor, queueNotification } from "./notify/telegram";
 
 export type DecisionResult =
   | { kind: "applied"; answer: DecisionAnswer }
@@ -108,7 +110,12 @@ export async function applyDecision(deps: Deps, decision: Decision, source: stri
   if (d === null) throw new InvalidDecisionError("invalid decision");
 
   const done = await feedEntry(deps.db, d.decisionId);
-  if (done) return applied(done);
+  if (done) {
+    // A retry of reward.use: the first call may have stopped after the commit, before the message.
+    // The notifications row is unique per grant, so this never sends a second message.
+    if (d.kind === "reward.use") await notifyRewardUsed(deps, d.grantId);
+    return applied(done);
+  }
 
   switch (d.kind) {
     case "lesson.approve":
@@ -124,6 +131,8 @@ export async function applyDecision(deps: Deps, decision: Decision, source: stri
       return updateProfile(deps, d, source);
     case "pin.set":
       return setPin(deps, d, source);
+    case "reward.use":
+      return useReward(deps, d, source);
   }
 }
 
@@ -462,6 +471,54 @@ async function setPin(deps: Deps, d: PinDecision, source: string): Promise<Decis
 }
 
 // ---------------------------------------------------------------------------------------------
+// Rewards (CONTRACT.md §15)
+// ---------------------------------------------------------------------------------------------
+
+type RewardUseDecision = Extract<Decision, { kind: "reward.use" }>;
+
+/** The child uses an earned reward. First use wins; there is no undo. */
+async function useReward(deps: Deps, d: RewardUseDecision, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const entry = await deps.db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(rewardGrants)
+      .set({ usedAt: now, usedBy: source, decisionId: d.decisionId })
+      .where(and(eq(rewardGrants.id, d.grantId), isNull(rewardGrants.usedAt)))
+      .returning({ id: rewardGrants.id });
+    if (!row) return null;
+    const change: Change = { kind: "REWARD_USED", grantId: d.grantId, usedAt: now.getTime() };
+    return writeFeed(tx, { decisionId: d.decisionId, targetId: d.grantId, source, change, now });
+  });
+  if (!entry) {
+    const [row] = await deps.db
+      .select({ decisionId: rewardGrants.decisionId })
+      .from(rewardGrants)
+      .where(eq(rewardGrants.id, d.grantId));
+    const result = await lost(deps.db, row, d.decisionId);
+    // Our own decision won in a race with its retry: make sure the message is queued (still only one).
+    if (result.kind === "applied") await notifyRewardUsed(deps, d.grantId);
+    return result;
+  }
+  await publishHead(deps.env, entry.seq);
+  await notifyRewardUsed(deps, d.grantId);
+  return applied(entry);
+}
+
+/**
+ * One Telegram message for the parent (unique per kind + grant). The decision is saved already,
+ * so an error here is only logged: the error name and the grant id, never the title.
+ */
+async function notifyRewardUsed(deps: Deps, grantId: string): Promise<void> {
+  const n = { kind: "REWARD_USED" as const, targetId: grantId };
+  try {
+    const text = await messageFor(deps, n);
+    if (text !== null) await queueNotification(deps, { ...n, text });
+  } catch (err) {
+    console.error("notify_failed", n.kind, grantId, errorName(err));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // change_feed and KV
 // ---------------------------------------------------------------------------------------------
 
@@ -491,7 +548,11 @@ async function lost(db: Db, target: { decisionId: string | null } | undefined, d
   return target.decisionId === decisionId ? applied(entry) : { kind: "already_decided", winner: entry };
 }
 
-async function writeFeed(
+/**
+ * Writes one change_feed row inside [tx]. Holds the feed lock until the commit (see FEED_LOCK).
+ * Also used by rewards/grants.ts for REWARD_EARNED (source "server").
+ */
+export async function writeFeed(
   tx: Tx,
   f: { decisionId: string; targetId: string; source: string; change: Change; now: Date },
 ): Promise<ChangeEntry> {
@@ -519,7 +580,7 @@ async function writeFeed(
  * KV head = seq after the commit. A KV error must not fail a decision that is already saved:
  * then we try to delete the key, because a missing head makes pull read Postgres (always correct).
  */
-async function publishHead(env: Env, seq: number): Promise<void> {
+export async function publishHead(env: Env, seq: number): Promise<void> {
   try {
     await env.HB_KV.put(HEAD_KEY, String(seq));
   } catch (err) {

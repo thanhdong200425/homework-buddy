@@ -48,6 +48,9 @@ import com.dong.homeworkbuddy.feature.parent.PinStore
 import com.dong.homeworkbuddy.feature.review.AddLessonViewModel
 import com.dong.homeworkbuddy.feature.review.ReviewViewModel
 import com.dong.homeworkbuddy.feature.review.RoomLessonRepository
+import com.dong.homeworkbuddy.feature.reward.RewardRepository
+import com.dong.homeworkbuddy.feature.reward.RewardsViewModel
+import com.dong.homeworkbuddy.feature.reward.RoomRewardRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -153,6 +156,9 @@ class AppContainer(private val context: Context) {
     /** M4: the finished check and review sessions of a child, for the streak. */
     val streakSource: StreakSource by lazy { RoomStreakSource(database) }
 
+    /** Streak rewards: the grants the server sent (pull and bootstrap). */
+    val rewardRepository: RewardRepository by lazy { RoomRewardRepository(database) }
+
     /** A new ViewModel each time parent mode opens, so the PIN is asked every time. */
     fun parentViewModel() = ParentViewModel(
         pinStore = pinStore,
@@ -167,6 +173,14 @@ class AppContainer(private val context: Context) {
         notices = syncNotices,
         sync = ParentSync { syncScheduler.syncNow() },
         clock = clock,
+    )
+
+    /** "Dùng" sends the reward.use decision first. The answer is applied like a pull. */
+    fun rewardsViewModel(profileId: String) = RewardsViewModel(
+        profileId = profileId,
+        repo = rewardRepository,
+        decisions = syncApi,
+        changes = pullApplier,
     )
 
     fun addLessonViewModel(profileId: String) = AddLessonViewModel(

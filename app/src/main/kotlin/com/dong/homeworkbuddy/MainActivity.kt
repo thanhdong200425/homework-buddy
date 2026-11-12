@@ -34,6 +34,8 @@ import com.dong.homeworkbuddy.feature.review.AddLessonViewModel
 import com.dong.homeworkbuddy.feature.review.ReviewScreen
 import com.dong.homeworkbuddy.feature.review.ReviewStep
 import com.dong.homeworkbuddy.feature.review.ReviewViewModel
+import com.dong.homeworkbuddy.feature.reward.RewardsScreen
+import com.dong.homeworkbuddy.feature.reward.RewardsViewModel
 import com.dong.homeworkbuddy.navigation.AppNavigation
 import com.dong.homeworkbuddy.ui.theme.HomeworkBuddyTheme
 import kotlinx.coroutines.delay
@@ -82,6 +84,9 @@ class MainActivity : ComponentActivity() {
                     loadStreak = { profileId ->
                         Streaks.info(container.streakSource.completedTimes(profileId), container.clock)
                     },
+                    // A thrown error is caught in AppNavigation: KidMenu then shows no rewards button.
+                    loadRewards = { profileId -> container.rewardRepository.menuInfo(profileId) },
+                    markRewardsSeen = { grantIds -> container.rewardRepository.markSeen(grantIds) },
                     parentMode = { onClose ->
                         val vm: ParentViewModel = viewModel { container.parentViewModel() }
                         val state by vm.uiState.collectAsStateWithLifecycle()
@@ -90,6 +95,7 @@ class MainActivity : ComponentActivity() {
                     checkFlow = { profileId, onExit -> CheckFlowRoute(container, profileId, onExit) },
                     review = { profileId, onExit -> ReviewRoute(container, profileId, onExit) },
                     addLesson = { profileId, onExit -> AddLessonRoute(container, profileId, onExit) },
+                    rewards = { profileId, onExit -> RewardsRoute(container, profileId, onExit) },
                     aiTest = { onBack ->
                         val vm: AiTestViewModel = viewModel { AiTestViewModel(container) }
                         AiTestScreen(viewModel = vm, onBack = onBack)
@@ -179,6 +185,14 @@ private fun ReviewRoute(container: AppContainer, profileId: String, onExit: () -
             dismissButton = { TextButton(onClick = { askExit = false }) { Text("Làm tiếp") } },
         )
     }
+}
+
+/** Builds the ViewModel for the rewards screen of one child and shows it. Nothing to lose on Back. */
+@Composable
+private fun RewardsRoute(container: AppContainer, profileId: String, onExit: () -> Unit) {
+    val vm: RewardsViewModel = viewModel(key = "rewards-$profileId") { container.rewardsViewModel(profileId) }
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    RewardsScreen(state = state, actions = vm, onBack = onExit)
 }
 
 /** How long Home waits before it asks the server again for the profiles (first start only). */

@@ -258,6 +258,68 @@ class RoomSyncStoreTest {
         assertEquals(false, db.syncDao().state()!!.applying)
     }
 
+    // ---------- rewards ----------
+
+    private fun earned(grantId: String = "g1", profileId: String = "p1", title: String = "Ăn kem") =
+        Change.RewardEarned(grantId, profileId, "🍦", title, 3, 20_404, 9_000)
+
+    @Test
+    fun rewardEarnedAddsANewUnseenGrant_andTheSameGrantAgainChangesNothing() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.exec("DELETE FROM sync_outbox")
+
+        assertTrue(store.apply(listOf(ChangeEntry(1, "a", earned())), cursor = 1).isEmpty())
+        val grant = db.rewardGrantDao().byId("g1")!!
+        assertEquals(rewardGrant("g1", earnedAt = 9_000).copy(earnedOn = LocalDate.ofEpochDay(20_404)), grant)
+        db.rewardGrantDao().markSeen(listOf("g1"))
+
+        // The same change again (a repeated pull): the grant keeps its values and stays seen.
+        val skipped = store.apply(listOf(ChangeEntry(1, "a", earned(title = "Khác"))), cursor = 1)
+
+        assertTrue(skipped.isEmpty())
+        val again = db.rewardGrantDao().forProfile("p1").single()
+        assertEquals("Ăn kem", again.title)
+        assertTrue(again.seenByKid)
+        assertTrue(db.outboxKeys().isEmpty())
+    }
+
+    @Test
+    fun rewardUsedSetsUsedAtOnce_andAMissingGrantIsNoError() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        store.apply(listOf(ChangeEntry(1, "a", earned())), cursor = null)
+
+        val skipped = store.apply(
+            listOf(
+                ChangeEntry(2, "b", Change.RewardUsed("g1", 12_000)),
+                // A second use keeps the first time (first use wins on the server too).
+                ChangeEntry(3, "c", Change.RewardUsed("g1", 13_000)),
+                ChangeEntry(4, "d", Change.RewardUsed("not-here", 14_000)),
+            ),
+            cursor = 4,
+        )
+
+        assertTrue(skipped.isEmpty())
+        assertEquals(Instant.ofEpochMilli(12_000), db.rewardGrantDao().byId("g1")!!.usedAt)
+        assertNull(db.rewardGrantDao().byId("not-here"))
+        assertEquals(4L, store.pullCursor())
+    }
+
+    @Test
+    fun rewardOfAProfileThatIsNotHereIsSkipped() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+
+        val skipped = store.apply(
+            listOf(ChangeEntry(1, "a", earned("gx", profileId = "missing")), ChangeEntry(2, "b", earned("g1"))),
+            cursor = 2,
+        )
+
+        // The foreign key fails for that change only. The rest is saved.
+        assertEquals(listOf("REWARD_EARNED"), skipped)
+        assertNull(db.rewardGrantDao().byId("gx"))
+        assertEquals(listOf("g1"), db.rewardGrantDao().forProfile("p1").map { it.id })
+        assertEquals(false, db.syncDao().state()!!.applying)
+    }
+
     private fun serverItem(id: String, position: Int, createdOrder: Long) = ReviewItemDto(
         id = id,
         lessonId = "l1",
@@ -291,6 +353,11 @@ class RoomSyncStoreTest {
             ReviewItemDto("ix", "lx", "p1", 0, "Q", "A", "", "", "", ReviewOrigin.BOOK, 1, null, null, 1),
         ),
         cursor = 77,
+        grants = listOf(
+            RewardGrantDto("g1", "p1", "🍦", "Ăn kem", 3, 20_404, 9_000, null),
+            RewardGrantDto("g2", "p2", "🍕", "Pizza", 5, 20_410, 10_000, 11_000),
+            RewardGrantDto("gx", "missing", "🎁", "?", 1, 20_400, 1, null),
+        ),
     )
 
     @Test
@@ -307,6 +374,23 @@ class RoomSyncStoreTest {
         assertEquals(77L, store.pullCursor())
         assertTrue(db.outboxKeys().isEmpty())
         assertFalse(store.restore(serverData)) // profiles are there now
+    }
+
+    @Test
+    fun restoreWritesTheGrantsAsSeen() = runBlocking {
+        assertTrue(store.restore(serverData))
+
+        // Seen: after a reinstall the child gets no popup for old rewards.
+        val g1 = db.rewardGrantDao().byId("g1")!!
+        assertEquals(LocalDate.ofEpochDay(20_404), g1.earnedOn)
+        assertNull(g1.usedAt)
+        assertTrue(g1.seenByKid)
+        val g2 = db.rewardGrantDao().byId("g2")!!
+        assertEquals("p2", g2.profileId)
+        assertEquals(Instant.ofEpochMilli(11_000), g2.usedAt)
+        assertTrue(g2.seenByKid)
+        assertNull(db.rewardGrantDao().byId("gx")) // its profile is not there
+        assertTrue(db.outboxKeys().isEmpty())
     }
 
     @Test

@@ -5,13 +5,14 @@
 // - Help h2: the first "Chấm lại" answers applied: false (the AI still cannot grade).
 // - Photo "mock-expired": 404 → "Ảnh đã hết hạn".
 // - Writes without the X-HB header answer 403, like the Worker.
+// - Rewards: POST with the same id again answers the saved row (like the Worker).
 
 import type { z } from "zod";
 import type { Change, ChangeEntry, DecisionAnswer, DecisionItem, QuestionPatch } from "../../shared/api";
-import type { HelpSummary, KidCard, LessonSummary } from "../../shared/web-api";
+import type { HelpSummary, KidCard, LessonSummary, RewardDto } from "../../shared/web-api";
 import { vnDay, vnToday } from "../format";
 import { createMockDb } from "./fixtures";
-import type { MockDb } from "./fixtures";
+import type { MockDb, MockReward } from "./fixtures";
 
 const LATENCY_MS = 250;
 const LOGIN_KEY = "hb_mock_login";
@@ -119,6 +120,21 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
     };
   }
 
+  function rewardDto(reward: MockReward): z.infer<typeof RewardDto> {
+    const { archivedAt: _a, ...dto } = reward;
+    return dto;
+  }
+
+  /** emoji + title trimmed and checked like the Worker. null = invalid. */
+  function rewardFields(body: Json): { emoji: string; title: string; streakDays: number } | null {
+    const emoji = typeof body.emoji === "string" ? body.emoji.trim() : "";
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    const streakDays = body.streakDays;
+    if (emoji === "" || [...emoji].length > 16 || title === "" || [...title].length > 60) return null;
+    if (typeof streakDays !== "number" || !Number.isInteger(streakDays) || streakDays < 1 || streakDays > 100) return null;
+    return { emoji, title, streakDays };
+  }
+
   async function handle(method: string, path: string, query: URLSearchParams, headers: Headers, body: Json): Promise<Response> {
     if (latency > 0) await new Promise((resolve) => setTimeout(resolve, latency));
     if (method !== "GET" && headers.get("X-HB") !== "1") return fail(403, "FORBIDDEN", "Missing X-HB header");
@@ -160,6 +176,20 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
       if (match) {
         const stats = db.stats[decodeURIComponent(match[1] ?? "")];
         return stats ? json(200, stats) : fail(404, "NOT_FOUND", "No such profile");
+      }
+      match = /^\/api\/web\/kids\/([^/]+)\/rewards$/.exec(path);
+      if (match) {
+        const profileId = decodeURIComponent(match[1] ?? "");
+        if (!db.profiles.some((p) => p.id === profileId)) return fail(404, "NOT_FOUND", "No such profile");
+        const rewards = db.rewards
+          .filter((r) => r.profileId === profileId && r.archivedAt === null)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+          .map(rewardDto);
+        const grants = db.grants
+          .filter((g) => g.profileId === profileId)
+          .sort((a, b) => b.earnedAt.localeCompare(a.earnedAt) || a.id.localeCompare(b.id))
+          .map(({ profileId: _p, ...row }) => row);
+        return json(200, { rewards, grants });
       }
       match = /^\/api\/web\/check-sessions\/([^/]+)$/.exec(path);
       if (match) {
@@ -346,6 +376,35 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         change: entry(decisionId, { kind: "PIN_SET", salt: String(body.salt), hash: String(body.hash), iterations: Number(body.iterations) }),
         message: null,
       }));
+    }
+
+    if (path === "/api/web/rewards" && method === "POST") {
+      const fields = rewardFields(body);
+      const id = typeof body.id === "string" ? body.id : "";
+      const profileId = typeof body.profileId === "string" ? body.profileId : "";
+      if (fields === null || id === "") return fail(400, "INVALID_BODY", "Bad reward body");
+      if (!db.profiles.some((p) => p.id === profileId)) return fail(404, "NOT_FOUND", "No such profile");
+      const saved = db.rewards.find((r) => r.id === id);
+      if (saved) return json(200, rewardDto(saved));
+      const at = new Date().toISOString();
+      const reward: MockReward = { id, profileId, ...fields, createdAt: at, updatedAt: at, archivedAt: null };
+      db.rewards.push(reward);
+      return json(200, rewardDto(reward));
+    }
+
+    match = /^\/api\/web\/rewards\/([^/]+)$/.exec(path);
+    if (match && (method === "PATCH" || method === "DELETE")) {
+      const reward = db.rewards.find((r) => r.id === decodeURIComponent(match?.[1] ?? ""));
+      if (method === "DELETE") {
+        if (!reward) return fail(404, "NOT_FOUND", "No such reward");
+        reward.archivedAt ??= new Date().toISOString();
+        return new Response(null, { status: 204 });
+      }
+      const fields = rewardFields(body);
+      if (fields === null) return fail(400, "INVALID_BODY", "Bad reward body");
+      if (!reward || reward.archivedAt !== null) return fail(404, "NOT_FOUND", "No such reward");
+      Object.assign(reward, fields, { updatedAt: new Date().toISOString() });
+      return json(200, rewardDto(reward));
     }
 
     match = /^\/api\/web\/devices\/([^/]+)\/revoke$/.exec(path);

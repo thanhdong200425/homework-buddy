@@ -1,6 +1,6 @@
 import { BootstrapAnswer } from "../../src/shared/api";
 import type { Db } from "../../src/worker/db/client";
-import { changeFeed, reviewItems } from "../../src/worker/db/schema";
+import { changeFeed, reviewItems, rewardGrants, rewards } from "../../src/worker/db/schema";
 import { bootstrapRoutes, epochDay } from "../../src/worker/sync/bootstrap";
 import { fakeEnv, mountForTest } from "../helpers/fakes";
 import { addLesson, addProfile, freshDb } from "./rows";
@@ -40,7 +40,7 @@ describe("GET /api/device/bootstrap", () => {
   });
 
   it("answers empty lists and cursor 0 for an empty server", async () => {
-    expect(await get(db)).toEqual({ profiles: [], lessons: [], items: [], cursor: 0 });
+    expect(await get(db)).toEqual({ profiles: [], lessons: [], items: [], grants: [], cursor: 0 });
   });
 
   it("answers all profiles, READY lessons with their items, and the latest feed seq", async () => {
@@ -98,6 +98,59 @@ describe("GET /api/device/bootstrap", () => {
     expect(answer.cursor).toBe(2);
     // No PIN in the answer.
     expect(JSON.stringify(answer)).not.toContain("PIN_SET");
+  });
+
+  it("answers every reward grant (used and not used), oldest first, with epoch day and epoch millis", async () => {
+    await addProfile(db, "kid2", "Bé lớp 2", 2);
+    await addProfile(db, "kid4", "Bé lớp 4", 4);
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const created = new Date("2026-11-01T00:00:00Z");
+    await db.insert(rewards).values([
+      { id: uuid(1), profileId: "kid2", emoji: "🍦", title: "Ăn kem", streakDays: 3, createdAt: created, updatedAt: created },
+      // An archived reward: its grant is still sent (the child can still use it).
+      { id: uuid(2), profileId: "kid4", emoji: "🎮", title: "Chơi game", streakDays: 5, createdAt: created, updatedAt: created, archivedAt: created },
+    ]);
+    const grant = (id: number, rewardId: number, profileId: string, earnedAt: string, usedAt: string | null) => ({
+      id: uuid(id),
+      rewardId: uuid(rewardId),
+      profileId,
+      runStart: "2026-11-09",
+      earnedOn: "2026-11-11",
+      emoji: rewardId === 1 ? "🍦" : "🎮",
+      title: rewardId === 1 ? "Ăn kem" : "Chơi game",
+      streakDays: rewardId === 1 ? 3 : 5,
+      earnedAt: new Date(earnedAt),
+      usedAt: usedAt === null ? null : new Date(usedAt),
+      usedBy: usedAt === null ? null : device.id,
+    });
+    await db.insert(rewardGrants).values([
+      grant(12, 2, "kid4", "2026-11-11T05:00:00Z", null),
+      grant(11, 1, "kid2", "2026-11-11T03:00:00Z", "2026-11-12T01:00:00Z"),
+    ]);
+
+    const answer = await get(db);
+    expect(answer.grants).toEqual([
+      {
+        grantId: uuid(11),
+        profileId: "kid2",
+        emoji: "🍦",
+        title: "Ăn kem",
+        streakDays: 3,
+        earnedOn: 20_768,
+        earnedAt: Date.parse("2026-11-11T03:00:00Z"),
+        usedAt: Date.parse("2026-11-12T01:00:00Z"),
+      },
+      {
+        grantId: uuid(12),
+        profileId: "kid4",
+        emoji: "🎮",
+        title: "Chơi game",
+        streakDays: 5,
+        earnedOn: 20_768,
+        earnedAt: Date.parse("2026-11-11T05:00:00Z"),
+        usedAt: null,
+      },
+    ]);
   });
 
   it("epochDay matches the Room epoch-day column", () => {

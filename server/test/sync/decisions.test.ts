@@ -11,6 +11,7 @@ import {
   PIN_FLAG_KEY,
   REGRADE_NOTE,
 } from "../../src/worker/decisions";
+import { messageFor, queueNotification } from "../../src/worker/notify/telegram";
 import { syncRoutes } from "../../src/worker/sync/routes";
 import { webRoutes } from "../../src/worker/web/routes";
 import { fakeCtx, fakeEnv, mountForTest } from "../helpers/fakes";
@@ -415,5 +416,116 @@ describe("POST /api/device/decisions", () => {
       expect(ErrorBody.parse(await res.json()).code).toBe("INVALID_BODY");
     }
     expect(await feedCount()).toBe(0);
+  });
+});
+
+describe("reward.use (tablet only, CONTRACT.md §15)", () => {
+  const GRANT = uuid(60);
+  const tablet = () => mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
+  const post = (body: unknown) => tablet().request("/api/device/decisions", jsonInit("POST", body), env, fakeCtx().ctx);
+  const use = (n: number, grantId = GRANT): Decision => ({ kind: "reward.use", decisionId: uuid(n), grantId });
+
+  beforeEach(async () => {
+    const at = new Date("2026-11-11T03:00:00Z");
+    await db.insert(s.rewards).values({ id: uuid(59), profileId: "p1", emoji: "🍦", title: "Ăn kem", streakDays: 3, createdAt: at, updatedAt: at });
+    await db.insert(s.rewardGrants).values({
+      id: GRANT,
+      rewardId: uuid(59),
+      profileId: "p1",
+      runStart: "2026-11-09",
+      earnedOn: "2026-11-11",
+      emoji: "🍦",
+      title: "Ăn kem",
+      streakDays: 3,
+      earnedAt: at,
+    });
+    vi.mocked(messageFor).mockResolvedValue("reward text");
+  });
+
+  it("writes used_at, used_by, decision_id and REWARD_USED, then KV head and one Telegram message", async () => {
+    const res = await post(use(61));
+    expect(res.status).toBe(200);
+    const answer = DecisionAnswer.parse(await res.json());
+    expect(answer).toMatchObject({ applied: true, message: null });
+    expect(answer.change?.change).toEqual({ kind: "REWARD_USED", grantId: GRANT, usedAt: NOW.getTime() });
+
+    const [grant] = await db.select().from(s.rewardGrants);
+    expect(grant).toMatchObject({ usedBy: DEVICE_ID, decisionId: uuid(61) });
+    expect(grant?.usedAt?.toISOString()).toBe(NOW.toISOString());
+    const [feed] = await db.select().from(s.changeFeed);
+    expect(feed).toMatchObject({ kind: "REWARD_USED", targetId: GRANT, source: DEVICE_ID, decisionId: uuid(61) });
+    expect(env.HB_KV.data.get("head")).toBe(String(answer.change?.seq));
+
+    expect(vi.mocked(messageFor).mock.calls.map((c) => c[1])).toEqual([{ kind: "REWARD_USED", targetId: GRANT }]);
+    expect(vi.mocked(queueNotification).mock.calls.map((c) => c[1])).toEqual([{ kind: "REWARD_USED", targetId: GRANT, text: "reward text" }]);
+  });
+
+  it("the same decisionId again: the same answer, nothing more written, the same message target", async () => {
+    const first = await appliedEntry(use(62), DEVICE_ID);
+    const again = await appliedEntry(use(62), DEVICE_ID);
+    expect(again).toEqual(first);
+    expect(await feedCount()).toBe(1);
+    // queueNotification is called again, with the same (kind, target). Its unique row keeps it to one message.
+    const targets = vi.mocked(queueNotification).mock.calls.map((c) => [c[1].kind, c[1].targetId]);
+    expect(targets).toEqual([
+      ["REWARD_USED", GRANT],
+      ["REWARD_USED", GRANT],
+    ]);
+  });
+
+  it("the first call stopped before the message: the retry with the same decisionId queues it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(messageFor).mockRejectedValueOnce(new TypeError("worker stopped"));
+    await appliedEntry(use(71), DEVICE_ID);
+    expect(queueNotification).not.toHaveBeenCalled();
+    await appliedEntry(use(71), DEVICE_ID);
+    expect(vi.mocked(queueNotification).mock.calls.map((c) => c[1])).toEqual([
+      { kind: "REWARD_USED", targetId: GRANT, text: "reward text" },
+    ]);
+    error.mockRestore();
+  });
+
+  it("another decision after the first use: 409 with the first use as the winner", async () => {
+    const first = await appliedEntry(use(63), DEVICE_ID);
+    const res = await post(use(64));
+    expect(res.status).toBe(409);
+    const body = AlreadyDecidedBody.parse(await res.json());
+    expect(body.winner).toEqual(first.change);
+    const [grant] = await db.select().from(s.rewardGrants);
+    expect(grant?.decisionId).toBe(uuid(63));
+    expect(await feedCount()).toBe(1);
+    expect(queueNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("two uses at the same time: exactly one wins", async () => {
+    const results = await Promise.all([decide(use(65), DEVICE_ID), decide(use(66), DEVICE_ID)]);
+    expect(results.map((r) => r.kind).sort()).toEqual(["already_decided", "applied"]);
+    expect(await feedCount()).toBe(1);
+  });
+
+  it("an unknown grant is 404; a grantId that is not a UUID is 400; nothing is written", async () => {
+    const res = await post(use(67, uuid(999)));
+    expect(res.status).toBe(404);
+    expect(ErrorBody.parse(await res.json()).code).toBe("NOT_FOUND");
+    const bad = await post({ kind: "reward.use", decisionId: uuid(68), grantId: "g1" });
+    expect(bad.status).toBe(400);
+    expect(await feedCount()).toBe(0);
+    expect(env.HB_KV.data.size).toBe(0);
+    expect(queueNotification).not.toHaveBeenCalled();
+  });
+
+  it("a Telegram error does not fail the saved use; only the error name and the grant id are logged", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(queueNotification).mockRejectedValueOnce(new TypeError("telegram down"));
+    const answer = await appliedEntry(use(69), DEVICE_ID);
+    expect(answer.applied).toBe(true);
+    expect(error.mock.calls).toEqual([["notify_failed", "REWARD_USED", GRANT, "TypeError"]]);
+    error.mockRestore();
+  });
+
+  it("no text (messageFor answers null): no message is queued", async () => {
+    vi.mocked(messageFor).mockResolvedValueOnce(null);
+    await appliedEntry(use(70), DEVICE_ID);
+    expect(queueNotification).not.toHaveBeenCalled();
   });
 });

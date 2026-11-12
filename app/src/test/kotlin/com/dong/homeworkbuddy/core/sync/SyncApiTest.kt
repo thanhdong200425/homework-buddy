@@ -76,6 +76,7 @@ class SyncApiTest {
             Decision.HelpRegrade("d", "h", "45") to "help.regrade",
             Decision.HelpResolvePage("d", "h", "") to "help.resolve_page",
             Decision.ProfileUpdate("d", "p", "Na", 2) to "profile.update",
+            Decision.RewardUse("d", "g") to "reward.use",
         )
         for ((decision, kind) in decisions) {
             backend.enqueue("""{"applied":true,"change":null,"message":null}""")
@@ -86,6 +87,30 @@ class SyncApiTest {
             "45",
             Json.parseToJsonElement(backend.calls[3].body!!).jsonObject["answer"]!!.jsonPrimitive.content,
         )
+    }
+
+    @Test
+    fun rewardUseHasOnlyKindDecisionIdAndGrantId() = runTest {
+        backend.enqueue(
+            """{"applied":true,"message":null,"change":{"seq":21,"decisionId":"d1","change":{"kind":"REWARD_USED",
+              "grantId":"g1","usedAt":1700}}}""",
+        )
+
+        val answer = (api.decide(Decision.RewardUse("d1", "g1")) as AppResult.Ok).value
+
+        assertEquals("/api/device/decisions", backend.calls.single().path)
+        // zod object: kind, decisionId and grantId, nothing else.
+        assertEquals(
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("reward.use"),
+                    "decisionId" to JsonPrimitive("d1"),
+                    "grantId" to JsonPrimitive("g1"),
+                ),
+            ),
+            lastBody(),
+        )
+        assertEquals(ChangeEntry(21, "d1", Change.RewardUsed("g1", 1_700)), answer.change)
     }
 
     @Test
@@ -153,6 +178,29 @@ class SyncApiTest {
     }
 
     @Test
+    fun pullReadsTheRewardChanges() = runTest {
+        backend.enqueue(
+            """
+            {"changes":[
+              {"seq":16,"decisionId":"00000000-0000-4000-8000-000000000006","change":{"kind":"REWARD_EARNED",
+                "grantId":"g1","profileId":"p1","emoji":"🍦","title":"Ăn kem","streakDays":3,
+                "earnedOn":20404,"earnedAt":1762920000000}},
+              {"seq":17,"decisionId":"00000000-0000-4000-8000-000000000007","change":{"kind":"REWARD_USED",
+                "grantId":"g1","usedAt":1763000000000}}
+            ],"cursor":17}
+            """.trimIndent(),
+        )
+
+        val answer = (api.pull(15) as AppResult.Ok).value
+
+        assertEquals(
+            Change.RewardEarned("g1", "p1", "🍦", "Ăn kem", 3, 20_404, 1_762_920_000_000),
+            answer.changes[0].change,
+        )
+        assertEquals(Change.RewardUsed("g1", 1_763_000_000_000), answer.changes[1].change)
+    }
+
+    @Test
     fun patchWithConfirmedMathIsRead() = runTest {
         backend.enqueue(
             """{"applied":true,"message":null,"change":{"seq":1,"decisionId":"x","change":{"kind":"HELP_RESOLVED",
@@ -186,6 +234,29 @@ class SyncApiTest {
         assertEquals(listOf(BootstrapProfile("p1", "Na", 2)), answer.profiles)
         assertNull(answer.lessons.single().reviewedAt)
         assertEquals(42L, answer.cursor)
+        // An older server sends no grants field: still a valid answer.
+        assertEquals(emptyList<RewardGrantDto>(), answer.grants)
+    }
+
+    @Test
+    fun bootstrapReadsTheGrants() = runTest {
+        backend.enqueue(
+            """{"profiles":[],"lessons":[],"items":[],"cursor":5,"grants":[
+              {"grantId":"g1","profileId":"p1","emoji":"🍦","title":"Ăn kem","streakDays":3,"earnedOn":20404,
+                "earnedAt":1000,"usedAt":null},
+              {"grantId":"g2","profileId":"p1","emoji":"🍕","title":"Pizza","streakDays":5,"earnedOn":20410,
+                "earnedAt":2000,"usedAt":3000}]}""",
+        )
+
+        val answer = (api.bootstrap() as AppResult.Ok).value
+
+        assertEquals(
+            listOf(
+                RewardGrantDto("g1", "p1", "🍦", "Ăn kem", 3, 20_404, 1_000, null),
+                RewardGrantDto("g2", "p1", "🍕", "Pizza", 5, 20_410, 2_000, 3_000),
+            ),
+            answer.grants,
+        )
     }
 
     @Test

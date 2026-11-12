@@ -6,7 +6,8 @@ Family use only, on one shared Samsung Galaxy Tab S10 FE.
 v2 adds `server/`: one Cloudflare Worker (free plan) with the API and a web dashboard for the
 older sibling, Neon Postgres (Hyperdrive) and R2 for photos.
 
-- Plans: `docs/plans/plan-v1.md` (M0–M4, done), `docs/plans/plan-v2-remote.md` (v2).
+- Plans: `docs/plans/plan-v1.md` (M0–M4, done), `docs/plans/plan-v2-remote.md` (v2),
+  `docs/plans/plan-rewards.md` (streak rewards, `server/CONTRACT.md` §15).
 - v2 rules for the API, sync and decisions: `server/CONTRACT.md` (it wins over the plan).
 - Decisions and test results: `~/MyApps/homework-checker-test/DECISIONS.md`.
 

@@ -30,6 +30,7 @@ describe("mock API", () => {
     await api.appEvents(100);
     for (const id of ["p1", "p2"]) {
       await api.stats(id);
+      await api.kidRewards(id);
       const page = await api.sessions(id, null);
       if (page.nextBefore !== null) await api.sessions(id, page.nextBefore);
     }
@@ -72,6 +73,22 @@ describe("mock API", () => {
     expect((await api.lesson("l1")).lesson.status).toBe("READY");
   });
 
+  it("rewards: POST is idempotent by id, PATCH and DELETE work, an archived reward is not listed", async () => {
+    installMock();
+    const id = crypto.randomUUID();
+    const body = { id, profileId: "p1", emoji: " 🧸 ", title: " Gấu bông ", streakDays: 2 };
+    const first = await api.createReward(body);
+    expect(first).toMatchObject({ emoji: "🧸", title: "Gấu bông" });
+    expect(await api.createReward({ ...body, title: "Khác" })).toEqual(first);
+    expect((await api.updateReward(id, { emoji: "🍕", title: "Pizza", streakDays: 4 })).title).toBe("Pizza");
+    expect((await api.kidRewards("p1")).rewards.filter((r) => r.id === id)).toHaveLength(1);
+    await api.deleteReward(id);
+    await api.deleteReward(id);
+    expect((await api.kidRewards("p1")).rewards.some((r) => r.id === id)).toBe(false);
+    await expect(api.updateReward(id, { emoji: "🍕", title: "Pizza", streakDays: 4 })).rejects.toMatchObject({ kind: "not_found" });
+    await expect(api.kidRewards("nope")).rejects.toMatchObject({ kind: "not_found" });
+  });
+
   it("rejects a write without X-HB, like the Worker", async () => {
     installMock();
     const response = await fetch("/api/web/help/h1/correct", { method: "POST", body: "{}" });
@@ -84,6 +101,7 @@ describe("every page renders with the mock data", () => {
     ["/", "Bé lớp 2"],
     ["/kids/p1", "Lịch sử"],
     ["/kids/p1?tab=stats", "Tỉ lệ làm đúng mỗi tuần"],
+    ["/kids/p1?tab=rewards", /Chơi game 30 phút/],
     ["/check-sessions/p1-cs-1", "Bài 1a (phép tính)"],
     ["/review-sessions/p1-rs-1", "Các lần trả lời"],
     ["/lessons", "Bài 5: Em có xinh tươi không?"],

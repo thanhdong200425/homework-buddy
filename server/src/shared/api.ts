@@ -256,6 +256,8 @@ export const Decision = z.discriminatedUnion("kind", [
     hash: z.base64(),
     iterations: z.number().int().min(100_000).max(1_000_000),
   }),
+  /** Tablet only: the child uses an earned reward (CONTRACT.md §15). First use wins. */
+  z.object({ kind: z.literal("reward.use"), decisionId: DecisionId, grantId: z.uuid() }),
 ]);
 export type Decision = z.infer<typeof Decision>;
 
@@ -293,6 +295,25 @@ export const ReviewItemDto = z.object({
 });
 export type ReviewItemDto = z.infer<typeof ReviewItemDto>;
 
+/**
+ * An earned reward as the tablet stores it (CONTRACT.md §15). emoji/title/streakDays are a copy
+ * from the moment the child earned it: a later edit on the web does not change them.
+ */
+export const RewardGrantDto = z.object({
+  grantId: z.string(),
+  profileId: z.string(),
+  emoji: z.string(),
+  title: z.string(),
+  streakDays: z.number().int(),
+  /** Vietnam date as epoch day: the day the streak run reached streakDays. */
+  earnedOn: z.number().int(),
+  /** epoch millis: when the server made the grant. */
+  earnedAt: z.number().int(),
+  /** epoch millis, null = not used yet. */
+  usedAt: z.number().int().nullable(),
+});
+export type RewardGrantDto = z.infer<typeof RewardGrantDto>;
+
 /** One applied decision, as stored in change_feed.payload and sent in pull / decision answers. */
 export const Change = z.discriminatedUnion("kind", [
   z.object({
@@ -323,6 +344,15 @@ export const Change = z.discriminatedUnion("kind", [
     salt: z.string().nullable(),
     hash: z.string().nullable(),
     iterations: z.number().int(),
+  }),
+  /** The server made a grant after a push (source "server"). Same fields as RewardGrantDto, no usedAt. */
+  RewardGrantDto.omit({ usedAt: true }).extend({ kind: z.literal("REWARD_EARNED") }),
+  /** The child used a reward (the reward.use decision). */
+  z.object({
+    kind: z.literal("REWARD_USED"),
+    grantId: z.string(),
+    /** epoch millis */
+    usedAt: z.number().int(),
   }),
 ]);
 export type Change = z.infer<typeof Change>;
@@ -422,6 +452,8 @@ export const BootstrapAnswer = z.object({
     }),
   ),
   items: z.array(ReviewItemDto),
+  /** Every reward grant (used and not used), so a new install keeps them. */
+  grants: z.array(RewardGrantDto),
   /** The latest change_feed seq. The tablet saves it as its pull cursor. */
   cursor: z.number().int(),
 });

@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "../../src/worker/db/client";
-import { notifications } from "../../src/worker/db/schema";
+import { notifications, rewardGrants, rewards } from "../../src/worker/db/schema";
 import type { Env } from "../../src/worker/env";
 import {
   PENDING_FLAG,
@@ -11,7 +11,7 @@ import {
   setNotifyDbForTest,
   type DbOpener,
 } from "../../src/worker/notify/telegram";
-import { lessonReviewMessage, shortName } from "../../src/worker/notify/texts";
+import { lessonReviewMessage, rewardUsedMessage, shortName } from "../../src/worker/notify/texts";
 import { createTestDb } from "../helpers/db";
 import { fakeCtx, fakeEnv } from "../helpers/fakes";
 import { addHelp, addLesson, addProfile, addQuestion, depsFor, freshDb, throwingDb } from "./rows";
@@ -39,7 +39,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function queue(env: Env, kind: "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD", targetId: string, text = `text ${targetId}`) {
+async function queue(env: Env, kind: "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD" | "REWARD_USED", targetId: string, text = `text ${targetId}`) {
   const { deps, drain } = depsFor(db, env);
   await queueNotification(deps, { kind, targetId, text });
   await drain();
@@ -244,6 +244,59 @@ describe("messageFor", () => {
     await drain();
     expect((await db.select().from(notifications).where(eq(notifications.targetId, "h1")))[0]!.text).toBe(text);
     expect(sentBodies()[0].text.endsWith(`\nMở: ${LINK}/help/h1`)).toBe(true);
+  });
+});
+
+describe("messageFor REWARD_USED", () => {
+  const GRANT = "00000000-0000-4000-8000-000000000011";
+  const created = new Date("2026-11-01T00:00:00Z");
+
+  beforeEach(async () => {
+    await addProfile(db, "kid2", "Bé lớp 2");
+    await db.insert(rewards).values({ id: "00000000-0000-4000-8000-000000000001", profileId: "kid2", emoji: "🍕", title: "Đi ăn pizza", streakDays: 5, createdAt: created, updatedAt: created });
+  });
+
+  async function addGrant(id: string, o: { usedAt: Date | null; emoji?: string; title?: string }) {
+    await db.insert(rewardGrants).values({
+      id,
+      rewardId: "00000000-0000-4000-8000-000000000001",
+      profileId: "kid2",
+      runStart: id.endsWith("1") ? "2026-11-02" : "2026-11-09",
+      earnedOn: "2026-11-06",
+      emoji: o.emoji ?? "🍦",
+      title: o.title ?? "  Ăn kem  ",
+      streakDays: 3,
+      earnedAt: created,
+      usedAt: o.usedAt,
+    });
+  }
+
+  const reward = (id: string) => messageFor(depsFor(db, fakeEnv()).deps, { kind: "REWARD_USED", targetId: id });
+
+  it("nickname, the grant's own emoji + title (trimmed), and the link to the rewards tab last", async () => {
+    await addGrant(GRANT, { usedAt: new Date("2026-11-12T03:00:00Z") });
+    // The grant keeps the texts from when it was earned, not the reward's new texts.
+    expect(await reward(GRANT)).toBe(`🎁 Bé lớp 2 vừa dùng phần thưởng: 🍦 Ăn kem\nMở: ${LINK}/kids/kid2?tab=rewards`);
+  });
+
+  it("answers null for a grant that is not used, an unknown grant, and an id that is not a UUID", async () => {
+    await addGrant(GRANT, { usedAt: null });
+    expect(await reward(GRANT)).toBeNull();
+    expect(await reward("00000000-0000-4000-8000-000000000999")).toBeNull();
+    expect(await reward("not-a-uuid")).toBeNull();
+  });
+
+  it("rewardUsedMessage: shortName, title cut at 80 characters", () => {
+    expect(rewardUsedMessage(" Bé Na ", "📺", "  Xem hoạt hình  ")).toBe("🎁 Bé Na vừa dùng phần thưởng: 📺 Xem hoạt hình");
+    expect(rewardUsedMessage("Bin", "🎁", "x".repeat(100))).toBe(`🎁 Bé Bin vừa dùng phần thưởng: 🎁 ${"x".repeat(80)}`);
+  });
+
+  it("one message per grant, even when it is queued twice", async () => {
+    const env = fakeEnv();
+    await queue(env, "REWARD_USED", GRANT);
+    await queue(env, "REWARD_USED", GRANT);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((await rowsOf())[0]).toMatchObject({ kind: "REWARD_USED", targetId: GRANT });
   });
 });
 

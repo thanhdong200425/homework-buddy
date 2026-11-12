@@ -323,3 +323,53 @@ export const WebPinSet = z.object({
 });
 /** GET /api/web/devices → { devices: DeviceInfo[] }; POST /api/web/devices/:id/revoke → 204 */
 export const DeviceList = z.object({ devices: z.array(DeviceInfo) });
+
+// ---------- Rewards (CONTRACT.md §15) ----------
+
+/** A reward the parent made for one child. Archived rewards are not listed. */
+export const RewardDto = z.object({
+  id: z.uuid(),
+  profileId: z.string(),
+  emoji: z.string(),
+  title: z.string(),
+  streakDays: z.number().int(),
+  createdAt: Iso,
+  updatedAt: Iso,
+});
+export type RewardDto = z.infer<typeof RewardDto>;
+
+/** One earned reward. emoji/title/streakDays are a copy from the moment the child earned it. */
+export const RewardGrantRow = z.object({
+  id: z.uuid(),
+  rewardId: z.uuid(),
+  emoji: z.string(),
+  title: z.string(),
+  streakDays: z.number().int(),
+  /** First done day of the streak run. */
+  runStart: Day,
+  /** The day the run reached streakDays. */
+  earnedOn: Day,
+  earnedAt: Iso,
+  /** null = not used yet. */
+  usedAt: Iso.nullable(),
+});
+export type RewardGrantRow = z.infer<typeof RewardGrantRow>;
+
+/** GET /api/web/kids/:profileId/rewards — active rewards (oldest first) + every grant (newest first). */
+export const KidRewards = z.object({ rewards: z.array(RewardDto), grants: z.array(RewardGrantRow) });
+export type KidRewards = z.infer<typeof KidRewards>;
+
+/**
+ * POST /api/web/rewards → 200 RewardDto. The browser makes the id, so a retry with the same id
+ * answers the saved row and makes no second reward. The server trims emoji and title.
+ */
+export const WebRewardCreate = z.object({
+  id: z.uuid(),
+  profileId: z.string().min(1),
+  emoji: z.string().min(1).max(16),
+  title: z.string().min(1).max(60),
+  streakDays: z.number().int().min(1).max(100),
+});
+/** PATCH /api/web/rewards/:id → 200 RewardDto. Earned grants keep their old copy. */
+export const WebRewardUpdate = WebRewardCreate.pick({ emoji: true, title: true, streakDays: true });
+// DELETE /api/web/rewards/:id → 204. Sets archived_at: no new grants; earned grants stay usable.

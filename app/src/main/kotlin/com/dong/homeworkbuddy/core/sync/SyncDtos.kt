@@ -87,6 +87,25 @@ data class ReviewItemDto(
     val createdOrder: Long,
 )
 
+/**
+ * An earned reward as the tablet stores it (server/CONTRACT.md §15). Bootstrap sends these.
+ * emoji, title and streakDays are a copy from the moment the child earned it.
+ */
+@Serializable
+data class RewardGrantDto(
+    val grantId: String,
+    val profileId: String,
+    val emoji: String,
+    val title: String,
+    val streakDays: Int,
+    /** Vietnam date as epoch day: the day the streak reached [streakDays]. */
+    val earnedOn: Long,
+    /** Epoch millis: when the server made the grant. */
+    val earnedAt: Long,
+    /** Epoch millis. Null = not used yet. */
+    val usedAt: Long?,
+)
+
 /** One applied decision (change_feed.payload). */
 @Serializable
 @JsonClassDiscriminator("kind")
@@ -124,6 +143,30 @@ sealed interface Change {
     @Serializable
     @SerialName("PIN_SET")
     data class PinSet(val salt: String?, val hash: String?, val iterations: Int) : Change
+
+    /** The server made a grant after a push (source "server"). The fields of [RewardGrantDto] without usedAt. */
+    @Serializable
+    @SerialName("REWARD_EARNED")
+    data class RewardEarned(
+        val grantId: String,
+        val profileId: String,
+        val emoji: String,
+        val title: String,
+        val streakDays: Int,
+        /** Vietnam date as epoch day. */
+        val earnedOn: Long,
+        /** Epoch millis. */
+        val earnedAt: Long,
+    ) : Change
+
+    /** The child used a reward (the reward.use decision). */
+    @Serializable
+    @SerialName("REWARD_USED")
+    data class RewardUsed(
+        val grantId: String,
+        /** Epoch millis. */
+        val usedAt: Long,
+    ) : Change
 }
 
 @Serializable
@@ -147,8 +190,9 @@ data class DecisionItem(
 )
 
 /**
- * A parent decision made on the tablet (POST /api/device/decisions). `pin.set` is web only, so it is
- * not here. Always encode it with `Decision.serializer()`, so the `kind` field is written.
+ * A decision made on the tablet (POST /api/device/decisions): by the parent, or reward.use by the child.
+ * `pin.set` is web only, so it is not here. Always encode it with `Decision.serializer()`, so the
+ * `kind` field is written.
  */
 @Serializable
 @JsonClassDiscriminator("kind")
@@ -195,6 +239,11 @@ sealed interface Decision {
         val nickname: String,
         val grade: Int,
     ) : Decision
+
+    /** The child uses an earned reward. First use wins (server/CONTRACT.md §15). */
+    @Serializable
+    @SerialName("reward.use")
+    data class RewardUse(override val decisionId: String, val grantId: String) : Decision
 }
 
 /** 200 answer of POST /api/device/decisions. */
@@ -238,4 +287,9 @@ data class BootstrapAnswer(
     val items: List<ReviewItemDto>,
     /** The latest change_feed seq. Saved as the pull cursor. */
     val cursor: Long,
+    /**
+     * Every reward grant, used and not used. Empty when an older server sends no field.
+     * Last in the list, so the calls without it keep their order.
+     */
+    val grants: List<RewardGrantDto> = emptyList(),
 )

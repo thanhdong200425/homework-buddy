@@ -1,5 +1,6 @@
-// /kids/:id: one child, with two tabs: "Lịch sử" (sessions, paged) and "Thống kê" (charts).
-// The tab is in the address (?tab=stats), so the back button and a reload keep it.
+// /kids/:id: one child, with three tabs: "Lịch sử" (sessions, paged), "Thống kê" (charts) and
+// "Phần thưởng" (rewards). The tab is in the address (?tab=stats, ?tab=rewards), so the back button
+// and a reload keep it. The Telegram message for a used reward links to ?tab=rewards.
 
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
@@ -10,22 +11,28 @@ import type { SessionSummary } from "../../shared/web-api";
 import { formatDuration, formatWhen } from "../format";
 import { useLoad } from "../hooks";
 import { Chip, Empty, ErrorBox, Loading, LoadView, PageTitle, Tabs } from "../ui";
+import { KidRewards } from "./KidRewards";
 
 // The charts library is big, so the stats tab is loaded only when it opens.
 const KidStats = lazy(() => import("./KidStats").then((module) => ({ default: module.KidStats })));
 
 type SessionValue = z.infer<typeof SessionSummary>;
-type TabKey = "history" | "stats";
+type TabKey = "history" | "stats" | "rewards";
 
 const TABS = [
   { key: "history", label: "Lịch sử" },
   { key: "stats", label: "Thống kê" },
+  { key: "rewards", label: "Phần thưởng" },
 ] as const;
+
+function tabOf(value: string | null): TabKey {
+  return value === "stats" || value === "rewards" ? value : "history";
+}
 
 export function KidPage() {
   const { id = "" } = useParams();
   const [params, setParams] = useSearchParams();
-  const tab: TabKey = params.get("tab") === "stats" ? "stats" : "history";
+  const tab = tabOf(params.get("tab"));
   const [profiles] = useLoad(() => api.profiles(), []);
   const kid = profiles.status === "ready" ? profiles.data.profiles.find((p) => p.id === id) : undefined;
 
@@ -40,16 +47,16 @@ export function KidPage() {
         label="Xem"
         tabs={TABS}
         value={tab}
-        onChange={(key) => setParams(key === "stats" ? { tab: "stats" } : {}, { replace: true })}
+        onChange={(key) => setParams(key === "history" ? {} : { tab: key }, { replace: true })}
       />
       <div role="tabpanel">
-        {tab === "history" ? (
-          <KidHistory key={id} profileId={id} />
-        ) : (
+        {tab === "history" && <KidHistory key={id} profileId={id} />}
+        {tab === "stats" && (
           <Suspense fallback={<Loading />}>
             <KidStats key={id} profileId={id} />
           </Suspense>
         )}
+        {tab === "rewards" && <KidRewards key={id} profileId={id} />}
       </div>
     </>
   );

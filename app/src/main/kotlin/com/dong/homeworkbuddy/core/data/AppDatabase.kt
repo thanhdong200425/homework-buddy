@@ -23,6 +23,7 @@ import com.dong.homeworkbuddy.core.data.dao.QuestionDao
 import com.dong.homeworkbuddy.core.data.dao.ReviewAttemptDao
 import com.dong.homeworkbuddy.core.data.dao.ReviewItemDao
 import com.dong.homeworkbuddy.core.data.dao.ReviewSessionDao
+import com.dong.homeworkbuddy.core.data.dao.RewardGrantDao
 import com.dong.homeworkbuddy.core.data.dao.SyncDao
 import com.dong.homeworkbuddy.core.data.dao.SyncNoticeDao
 import com.dong.homeworkbuddy.core.data.entities.AiCallLogEntity
@@ -39,6 +40,7 @@ import com.dong.homeworkbuddy.core.data.entities.QuestionEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewAttemptEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewSessionEntity
+import com.dong.homeworkbuddy.core.data.entities.RewardGrantEntity
 import com.dong.homeworkbuddy.core.data.entities.SyncNoticeEntity
 import com.dong.homeworkbuddy.core.data.entities.SyncOutboxEntity
 import com.dong.homeworkbuddy.core.data.entities.SyncStateEntity
@@ -56,6 +58,7 @@ import java.util.UUID
  * - Version 3 (M3) adds lessons, lesson_pages, review_items, review_sessions and review_attempts ([MIGRATION_2_3]).
  * - Version 4 (v2 sync) adds sync_outbox, sync_state, photo_uploads, app_events, sync_notices and the
  *   sync triggers ([MIGRATION_3_4]). A fresh install gets the triggers from [SyncSetup.onCreate].
+ * - Version 5 (rewards) adds reward_grants, with no sync triggers ([MIGRATION_4_5]).
  * - Each new version needs a real migration in Migrations.kt and a test in MigrationTest.
  */
 @Database(
@@ -77,8 +80,9 @@ import java.util.UUID
         PhotoUploadEntity::class,
         AppEventEntity::class,
         SyncNoticeEntity::class,
+        RewardGrantEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @ColumnTypeConverters(Converters::class)
@@ -114,6 +118,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun appEventDao(): AppEventDao
 
     abstract fun syncNoticeDao(): SyncNoticeDao
+
+    abstract fun rewardGrantDao(): RewardGrantDao
 
     companion object {
         const val DEFAULT_NAME = "homework-buddy.db"

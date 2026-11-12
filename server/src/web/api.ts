@@ -16,12 +16,14 @@ import {
   GoogleLoginRequest,
   HelpDetail,
   HelpList,
+  KidRewards,
   LessonDetail,
   LessonList,
   Me,
   Overview,
   ProfileList,
   ReviewSessionDetail,
+  RewardDto,
   SessionList,
   Stats,
   WebApproveRequest,
@@ -32,6 +34,8 @@ import {
   WebPinSet,
   WebProfileUpdate,
   WebRejectRequest,
+  WebRewardCreate,
+  WebRewardUpdate,
 } from "../shared/web-api";
 
 export type ApiErrorKind =
@@ -93,7 +97,7 @@ export function setUnauthorizedHandler(handler: () => void): () => void {
 
 // ---------- Core request ----------
 
-type Method = "GET" | "POST" | "PUT" | "PATCH";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 interface RequestOptions {
   /** Do not call the 401 handler (the login call answers 401 for a wrong account). */
@@ -205,8 +209,8 @@ async function writeChecked<T>(
 }
 
 /** A write that answers 204 (no body). */
-async function writeNoContent(path: string, body: unknown = {}): Promise<void> {
-  await send("POST", path, body, {});
+async function writeNoContent(path: string, body: unknown = {}, method: Exclude<Method, "GET"> = "POST"): Promise<void> {
+  await send(method, path, body, {});
 }
 
 const seg = encodeURIComponent;
@@ -258,6 +262,15 @@ export const api = {
     writeChecked("POST", `/api/web/help/${seg(id)}/regrade`, WebHelpRegrade, { decisionId, answer }, DecisionAnswer),
   helpResolvePage: (id: string, decisionId: string, note: string) =>
     writeChecked("POST", `/api/web/help/${seg(id)}/resolve-page`, WebHelpResolvePage, { decisionId, note }, DecisionAnswer),
+
+  // Rewards (CONTRACT.md §15). Plain writes, not decisions: the browser makes the reward id, so a
+  // retried create with the same id answers the saved row.
+  kidRewards: (profileId: string) => get(`/api/web/kids/${seg(profileId)}/rewards`, KidRewards),
+  createReward: (body: { id: string; profileId: string; emoji: string; title: string; streakDays: number }) =>
+    writeChecked("POST", "/api/web/rewards", WebRewardCreate, body, RewardDto),
+  updateReward: (id: string, body: { emoji: string; title: string; streakDays: number }) =>
+    writeChecked("PATCH", `/api/web/rewards/${seg(id)}`, WebRewardUpdate, body, RewardDto),
+  deleteReward: (id: string) => writeNoContent(`/api/web/rewards/${seg(id)}`, {}, "DELETE"),
 
   // Settings
   profiles: () => get("/api/web/profiles", ProfileList),

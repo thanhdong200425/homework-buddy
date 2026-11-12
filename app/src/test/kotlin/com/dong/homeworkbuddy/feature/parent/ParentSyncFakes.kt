@@ -127,6 +127,8 @@ class FakeDecisionSender(private val now: () -> Instant) : DecisionSender {
             )
 
             is Decision.ProfileUpdate -> Change.ProfileUpdated(decision.profileId, decision.nickname, decision.grade)
+
+            is Decision.RewardUse -> Change.RewardUsed(decision.grantId, at)
         }
     }
 
@@ -184,7 +186,8 @@ class FakeChangeSink(
 
             is Change.ProfileUpdated -> check.updateProfile(KidProfile(change.profileId, change.nickname, change.grade))
 
-            is Change.PinSet -> Unit
+            // Parent mode does not show rewards. RewardsViewModelTest has its own sink.
+            is Change.PinSet, is Change.RewardEarned, is Change.RewardUsed -> Unit
         }
     }
 }

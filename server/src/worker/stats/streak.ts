@@ -45,6 +45,43 @@ export function currentStreak(doneDays: ReadonlySet<string>, today: string): num
   return streak;
 }
 
+/** One streak run: done days with no missed Monday–Friday between them. days[0] = start. */
+export interface StreakRun {
+  start: string;
+  days: string[];
+}
+
+/**
+ * All streak runs, oldest first (rewards, CONTRACT.md §15). Same rules as currentStreak:
+ * - A Monday to Friday that is not done, between two done days, ends a run.
+ * - A Saturday or Sunday that is not done does not end a run. A done weekend day is in the run (+1).
+ * So while the streak is still going, the last run has currentStreak days.
+ */
+export function streakRuns(doneDays: ReadonlySet<string>): StreakRun[] {
+  const sorted = [...doneDays].map((d) => ({ day: epochDay(d), text: d })).sort((a, b) => a.day - b.day);
+  const runs: StreakRun[] = [];
+  let current: StreakRun | null = null;
+  let previous = 0;
+  for (const { day, text } of sorted) {
+    if (current !== null && !missedWeekday(previous, day)) {
+      current.days.push(text);
+    } else {
+      current = { start: text, days: [text] };
+      runs.push(current);
+    }
+    previous = day;
+  }
+  return runs;
+}
+
+/** True when a Monday to Friday lies strictly between the two days. At most 3 steps: 3 days in a row always hold one. */
+function missedWeekday(from: number, to: number): boolean {
+  for (let day = from + 1; day < to; day++) {
+    if (!isWeekend(day)) return true;
+  }
+  return false;
+}
+
 /** The Vietnam date "YYYY-MM-DD" of an instant (port of AppClock.dateOf). */
 export function vietnamDate(instant: Date): string {
   return new Date(instant.getTime() + VIETNAM_OFFSET_MS).toISOString().slice(0, 10);

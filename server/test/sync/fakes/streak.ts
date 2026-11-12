@@ -15,3 +15,26 @@ export function currentStreak(doneDays: ReadonlySet<string>, today: string): num
   }
   return streak;
 }
+
+/** Same rules as streakRuns: a missed Monday–Friday between two done days starts a new run. */
+export function streakRuns(doneDays: ReadonlySet<string>): { start: string; days: string[] }[] {
+  const runs: { start: string; days: string[] }[] = [];
+  let previous: string | null = null;
+  for (const key of [...doneDays].sort()) {
+    const last = runs[runs.length - 1];
+    if (last && previous !== null && !weekdayBetween(previous, key)) last.days.push(key);
+    else runs.push({ start: key, days: [key] });
+    previous = key;
+  }
+  return runs;
+}
+
+function weekdayBetween(from: string, to: string): boolean {
+  const day = new Date(`${from}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + 1);
+  while (day.toISOString().slice(0, 10) < to) {
+    if (day.getUTCDay() !== 0 && day.getUTCDay() !== 6) return true;
+    day.setUTCDate(day.getUTCDate() + 1);
+  }
+  return false;
+}

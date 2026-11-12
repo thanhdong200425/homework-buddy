@@ -265,6 +265,25 @@ class SyncTriggersTest {
     }
 
     @Test
+    fun rewardGrantsAreNotSynced() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.exec("DELETE FROM sync_outbox")
+        val seqBefore = db.syncDao().state()!!.nextSeq
+        val dao = db.rewardGrantDao()
+
+        // Every kind of write the app does on reward_grants, outside applying (like RoomRewardRepository).
+        dao.insertIfNew(rewardGrant("g1"))
+        dao.markSeen(listOf("g1"))
+        dao.markUsed("g1", Instant.ofEpochMilli(12_000))
+        db.exec("DELETE FROM reward_grants")
+
+        assertTrue(db.outboxKeys().isEmpty())
+        assertEquals(seqBefore, db.syncDao().state()!!.nextSeq)
+        val triggers = db.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'reward_grants'")
+        assertTrue(triggers.isEmpty())
+    }
+
+    @Test
     fun outboxFlowSeesTriggerWrites() = runBlocking {
         // SyncScheduler watches this Flow. Room must see the rows that a trigger wrote.
         db.profileDao().insertAll(listOf(profile()))

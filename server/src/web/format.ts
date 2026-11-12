@@ -91,6 +91,15 @@ export function formatTimeDate(iso: string, now: Date = new Date()): string {
   return `${p.hour}:${p.minute} ${p.day}/${p.month}${sameYear ? "" : `/${p.year}`}`;
 }
 
+/** "11/11 14:05" in Vietnam time (day first). Another year: "11/11/2025 14:05". */
+export function formatDayTime(iso: string, now: Date = new Date()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const p = vnParts(date);
+  const sameYear = p.year === vnParts(now).year;
+  return `${p.day}/${p.month}${sameYear ? "" : `/${p.year}`} ${p.hour}:${p.minute}`;
+}
+
 /** "Hôm nay 14:05", "Hôm qua 09:10", or "14:05 11/11". */
 export function formatWhen(iso: string, now: Date = new Date()): string {
   const date = new Date(iso);

@@ -42,6 +42,11 @@ export interface PushResult {
   acked: string[];
   /** New rows that need a Telegram message (sent after the commit). */
   notify: { kind: NotificationKind; targetId: string }[];
+  /**
+   * Profiles with a finished check or review session in this push (valid row, known profile,
+   * completedAt not null). The route calls grantRewards for them after the commit (CONTRACT §15).
+   */
+  sessionProfiles: string[];
 }
 
 type Buckets = { [T in SyncTableName]: Upsert<T>[] };
@@ -103,7 +108,16 @@ export async function applyPush(db: Db, deviceId: string, req: PushRequest, now:
     await tx.update(devices).set({ lastSyncAt: now }).where(eq(devices.id, deviceId));
   });
 
-  return { acked: [...ackByRow.values()].flat(), notify };
+  return { acked: [...ackByRow.values()].flat(), notify, sessionProfiles: finishedSessionProfiles(upserts) };
+}
+
+/** Read after dropUnknownProfiles, so rows of an unknown profile are not in the buckets any more. */
+function finishedSessionProfiles(upserts: Buckets): string[] {
+  const ids = new Set<string>();
+  for (const u of [...upserts.check_sessions, ...upserts.review_sessions]) {
+    if (u.value.completedAt !== null) ids.add(u.value.profileId);
+  }
+  return [...ids];
 }
 
 function emptyBuckets(): Buckets {

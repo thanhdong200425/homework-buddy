@@ -11,6 +11,8 @@ import type {
   HelpDetail,
   LessonDetail,
   ReviewSessionDetail,
+  RewardDto,
+  RewardGrantRow,
   SessionSummary,
   Stats,
 } from "../../shared/web-api";
@@ -26,6 +28,10 @@ type HelpDetailValue = z.infer<typeof HelpDetail>;
 type AiUsageValue = z.infer<typeof AiUsageReport>;
 type AppEventsValue = z.infer<typeof AppEventList>;
 type ReviewItem = z.infer<typeof ReviewItemDto>;
+/** A reward as the server stores it (archived ones are not listed). */
+export type MockReward = z.infer<typeof RewardDto> & { archivedAt: string | null };
+/** A grant as the server stores it (with the child's profile id). */
+export type MockGrant = z.infer<typeof RewardGrantRow> & { profileId: string };
 
 const MINUTE = 60_000;
 
@@ -60,6 +66,8 @@ export interface MockDb {
   help: Record<string, HelpDetailValue>;
   aiUsage: AiUsageValue;
   appEvents: AppEventsValue;
+  rewards: MockReward[];
+  grants: MockGrant[];
   /** Lessons whose approve answers 409 (the tablet decided first). */
   tabletWins: Set<string>;
   /** Help requests whose first regrade answers applied: false. */
@@ -475,6 +483,41 @@ export function createMockDb(now: number = Date.now()): MockDb {
     },
   };
 
+  const reward = (id: string, profileId: string, emoji: string, title: string, streakDays: number, createdMinutesAgo: number): MockReward => ({
+    id,
+    profileId,
+    emoji,
+    title,
+    streakDays,
+    createdAt: ago(createdMinutesAgo, now),
+    updatedAt: ago(createdMinutesAgo, now),
+    archivedAt: null,
+  });
+  const rewards: MockReward[] = [
+    reward("00000000-0000-4000-8000-0000000000a1", "p1", "🍦", "Ăn kem", 3, 20 * 24 * 60),
+    reward("00000000-0000-4000-8000-0000000000a2", "p1", "🎮", "Chơi game 30 phút", 5, 20 * 24 * 60),
+    reward("00000000-0000-4000-8000-0000000000a3", "p2", "📚", "Mua truyện mới", 3, 10 * 24 * 60),
+  ];
+  const grant = (id: string, from: MockReward, runStart: string, earnedOn: string, earnedMinutesAgo: number, usedMinutesAgo: number | null): MockGrant => ({
+    id,
+    rewardId: from.id,
+    profileId: from.profileId,
+    emoji: from.emoji,
+    title: from.title,
+    streakDays: from.streakDays,
+    runStart,
+    earnedOn,
+    earnedAt: ago(earnedMinutesAgo, now),
+    usedAt: usedMinutesAgo === null ? null : ago(usedMinutesAgo, now),
+  });
+  const [iceCream, game, comics] = rewards as [MockReward, MockReward, MockReward];
+  const grants: MockGrant[] = [
+    grant("00000000-0000-4000-8000-0000000000b1", iceCream, addDays(today, -12), addDays(today, -10), 10 * 24 * 60, 9 * 24 * 60),
+    grant("00000000-0000-4000-8000-0000000000b2", iceCream, addDays(today, -4), addDays(today, -2), 2 * 24 * 60, null),
+    grant("00000000-0000-4000-8000-0000000000b3", game, addDays(today, -4), today, 60, null),
+    grant("00000000-0000-4000-8000-0000000000b4", comics, addDays(today, -3), addDays(today, -1), 24 * 60, 20 * 60),
+  ];
+
   const daily: AiUsageValue["daily"] = [];
   for (let d = 0; d < 30; d++) {
     if (d % 6 === 5) continue;
@@ -513,6 +556,8 @@ export function createMockDb(now: number = Date.now()): MockDb {
         { id: "e3", profileId: "p2", kind: "AI_CLIENT", detail: "AI_BUSY", appVersion: "1.9.0", at: ago(3 * 24 * 60, now) },
       ],
     },
+    rewards,
+    grants,
     tabletWins: new Set(["l3"]),
     regradeFailsOnce: new Set(["h2"]),
     seq: 100,

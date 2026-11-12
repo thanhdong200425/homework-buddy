@@ -1,12 +1,12 @@
 // OWNER: server-core. Mounted at /api/device: GET /bootstrap (BootstrapAnswer, CONTRACT §9).
 // A fresh install asks for this before it creates the sample profiles.
-// Only profiles, READY lessons, their review items and the feed cursor: no PIN, no history.
+// Only profiles, READY lessons, their review items, reward grants and the feed cursor: no PIN, no history.
 import { asc, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type { z } from "zod";
-import type { BootstrapAnswer, ReviewItemDto, Subject as SubjectSchema } from "../../shared/api";
+import type { BootstrapAnswer, ReviewItemDto, RewardGrantDto, Subject as SubjectSchema } from "../../shared/api";
 import type { Db } from "../db/client";
-import { changeFeed, lessons, profiles, reviewItems } from "../db/schema";
+import { changeFeed, lessons, profiles, reviewItems, rewardGrants } from "../db/schema";
 import type { AppEnv } from "../env";
 
 const DAY_MS = 86_400_000;
@@ -17,7 +17,7 @@ bootstrapRoutes.get("/bootstrap", async (c) => c.json(await loadBootstrap(c.get(
 
 /** Everything a new install needs. Exported for tests. */
 export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
-  const [profileRows, lessonRows, itemRows, cursorRows] = await Promise.all([
+  const [profileRows, lessonRows, itemRows, grantRows, cursorRows] = await Promise.all([
     db
       .select({ id: profiles.id, nickname: profiles.nickname, grade: profiles.grade })
       .from(profiles)
@@ -29,6 +29,8 @@ export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
       .innerJoin(lessons, eq(lessons.id, reviewItems.lessonId))
       .where(eq(lessons.status, "READY"))
       .orderBy(asc(reviewItems.lessonId), asc(reviewItems.position)),
+    // Every grant, used and not used (CONTRACT §15): a new install keeps the child's rewards.
+    db.select().from(rewardGrants).orderBy(asc(rewardGrants.earnedAt), asc(rewardGrants.id)),
     db.select({ seq: sql<string | null>`max(${changeFeed.seq})` }).from(changeFeed),
   ]);
 
@@ -46,12 +48,27 @@ export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
       reviewedAt: l.reviewedAt?.getTime() ?? null,
     })),
     items: itemRows.map(({ item }) => toItemDto(item)),
+    grants: grantRows.map(toGrantDto),
     cursor: Number(cursorRows[0]?.seq ?? 0),
   };
 }
 
 type Subject = z.infer<typeof SubjectSchema>;
 type ReviewItemRow = typeof reviewItems.$inferSelect;
+type GrantRow = typeof rewardGrants.$inferSelect;
+
+function toGrantDto(g: GrantRow): RewardGrantDto {
+  return {
+    grantId: g.id,
+    profileId: g.profileId,
+    emoji: g.emoji,
+    title: g.title,
+    streakDays: g.streakDays,
+    earnedOn: epochDay(g.earnedOn),
+    earnedAt: g.earnedAt.getTime(),
+    usedAt: g.usedAt?.getTime() ?? null,
+  };
+}
 
 function toItemDto(r: ReviewItemRow): ReviewItemDto {
   return {

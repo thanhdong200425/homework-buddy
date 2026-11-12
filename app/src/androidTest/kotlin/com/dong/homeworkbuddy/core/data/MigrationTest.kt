@@ -16,7 +16,10 @@ import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.sync.ALL_TRIGGER_NAMES
+import com.dong.homeworkbuddy.core.sync.Change
+import com.dong.homeworkbuddy.core.sync.ChangeEntry
 import com.dong.homeworkbuddy.core.sync.RoomSyncStore
+import com.dong.homeworkbuddy.core.sync.allTriggerSql
 import com.dong.homeworkbuddy.core.sync.syncTriggerNames
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.check.HelpReason
@@ -27,6 +30,8 @@ import com.dong.homeworkbuddy.feature.help.HelpStatus
 import com.dong.homeworkbuddy.feature.help.RoomHelpRepository
 import com.dong.homeworkbuddy.feature.review.LessonStatus
 import com.dong.homeworkbuddy.feature.review.RoomLessonRepository
+import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
+import com.dong.homeworkbuddy.feature.reward.RoomRewardRepository
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -302,6 +307,79 @@ class MigrationTest {
             val check = RoomCheckRepository(db, tmp.newFolder("files"), json)
             val started = check.startSession("p1")
             assertTrue(db.syncDao().outbox().any { it.tableName == "check_sessions" && it.rowId == started.id })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun migrate4To5_addsAnEmptyRewardTable_withoutSyncTriggers_andMatchesSchema5() = runBlocking {
+        val outboxSql = "SELECT tableName, rowId, op, seq FROM sync_outbox ORDER BY tableName, rowId"
+        val stateSql = "SELECT installId, applying, nextSeq, pullCursor FROM sync_state"
+        val before = helper.createDatabase(4).use { connection ->
+            // 4.json has no triggers and no sync_state row: add them like a real version 4 install.
+            connection.execSQL(
+                "INSERT INTO sync_state (id, installId, applying, nextSeq, pullCursor) VALUES (1, 'i-1', 0, 0, 33)",
+            )
+            allTriggerSql().forEach { connection.execSQL(it) }
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+            insertVersion3Rows(connection)
+            connection.rows(outboxSql) to connection.rows(stateSql)
+        }
+
+        // Runs MIGRATION_4_5 and compares the tables with 5.json.
+        helper.runMigrationsAndValidate(5, listOf(MIGRATION_4_5)).use { connection ->
+            assertVersion1Rows(connection)
+            assertEquals(listOf(listOf(0L)), connection.rows("SELECT COUNT(*) FROM reward_grants"))
+
+            // Nothing new in the outbox, the same seq and cursor, and the same triggers as before.
+            assertEquals(before.first, connection.rows(outboxSql))
+            assertEquals(before.second, connection.rows(stateSql))
+            assertEquals(
+                ALL_TRIGGER_NAMES.toSet(),
+                connection.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync_%'")
+                    .map { it[0] }.toSet(),
+            )
+
+            // A grant is not queued, and its foreign key points to profiles.
+            connection.execSQL(
+                "INSERT INTO reward_grants (id, profileId, emoji, title, streakDays, earnedOn, earnedAt, usedAt, " +
+                    "seenByKid) VALUES ('g1', 'p1', '🍦', 'Ăn kem', 3, 20404, 9000, NULL, 0)",
+            )
+            assertEquals(before.first, connection.rows(outboxSql))
+            assertEquals(before.second, connection.rows(stateSql))
+            assertEquals(emptyList<List<Any?>>(), connection.rows("PRAGMA foreign_key_check"))
+
+            // CASCADE: deleting the profile deletes its grants.
+            connection.execSQL("PRAGMA foreign_keys = ON")
+            connection.execSQL("DELETE FROM profiles WHERE id = 'p1'")
+            assertEquals(listOf(listOf(0L)), connection.rows("SELECT COUNT(*) FROM reward_grants"))
+        }
+    }
+
+    @Test
+    fun appDatabase_opensAVersion4File_andRewardsWork() = runBlocking {
+        helper.createDatabase(4).use { connection ->
+            connection.execSQL(
+                "INSERT INTO sync_state (id, installId, applying, nextSeq, pullCursor) VALUES (1, 'i-1', 0, 0, 0)",
+            )
+            allTriggerSql().forEach { connection.execSQL(it) }
+            insertVersion1Rows(connection)
+        }
+
+        // The app opens the version 4 file. AppDatabase.build() must run MIGRATION_4_5 by itself.
+        val db = AppDatabase.build(context, TEST_DB)
+        try {
+            val store = RoomSyncStore(db, json)
+            val earned = Change.RewardEarned("g1", "p1", "🍦", "Ăn kem", 3, 20_404, 9_000)
+            assertTrue(store.apply(listOf(ChangeEntry(1, "a", earned)), cursor = 1).isEmpty())
+
+            val rewards = RoomRewardRepository(db)
+            assertEquals(1, rewards.menuInfo("p1").newOnes.size)
+            rewards.markSeen(listOf("g1"))
+            assertEquals(RewardMenuInfo(unused = 1, total = 1, newOnes = emptyList()), rewards.menuInfo("p1"))
+            assertEquals(ALL_TRIGGER_NAMES.toSet(), db.syncTriggerNames())
         } finally {
             db.close()
         }

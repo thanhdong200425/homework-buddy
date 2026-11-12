@@ -1598,3 +1598,53 @@ details summary {
     background: CanvasText;
   }
 }
+
+/* ---------- Rewards (KidRewards.tsx) ---------- */
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.list + .reward-form,
+.state-empty + .reward-form {
+  margin-top: 12px;
+}
+
+.reward-form {
+  display: grid;
+  gap: 4px;
+}
+
+.reward-form h3 {
+  margin: 0 0 8px;
+}
+
+.reward-fields {
+  display: grid;
+  gap: 0 12px;
+}
+
+@media (min-width: 560px) {
+  .reward-fields {
+    grid-template-columns: 6rem 1fr 9rem;
+    align-items: end;
+  }
+}
+
+.emoji-pick {
+  min-width: var(--tap);
+  justify-content: center;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}

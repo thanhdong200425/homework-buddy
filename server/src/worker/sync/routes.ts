@@ -6,6 +6,7 @@ import { depsOf } from "../deps";
 import type { AppEnv, Deps } from "../env";
 import { fail } from "../http/errors";
 import { messageFor, queueNotification } from "../notify/telegram";
+import { grantRewards } from "../rewards/grants";
 import { pullChanges } from "./pull";
 import { applyPush, type PushResult } from "./push";
 
@@ -25,6 +26,12 @@ syncRoutes.post("/sync/push", async (c) => {
   const result = await applyPush(c.var.db, c.var.device.id, parsed.data, c.var.now());
   // After the commit: the message text reads the saved rows.
   await sendNotifications(depsOf(c), result.notify);
+  try {
+    await grantRewards(depsOf(c), result.sessionProfiles);
+  } catch (err) {
+    // The push is saved already. The next push with a finished session tries again (CONTRACT §15).
+    console.error("reward_grant_failed", errorName(err));
+  }
   return c.json({ acked: result.acked } satisfies PushAnswer);
 });
 

@@ -29,6 +29,7 @@ import com.dong.homeworkbuddy.feature.parent.KidResultsScreen
 import com.dong.homeworkbuddy.feature.profile.AiNoticeScreen
 import com.dong.homeworkbuddy.feature.profile.KidMenuScreen
 import com.dong.homeworkbuddy.feature.profile.ProfileChooserScreen
+import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -66,6 +67,10 @@ data class Review(val profileId: String) : NavKey
 @Serializable
 data class AddLesson(val profileId: String) : NavKey
 
+/** The child's earned rewards, opened from KidMenu (the button or the popup). */
+@Serializable
+data class Rewards(val profileId: String) : NavKey
+
 /** Parent mode (PIN, help requests, profiles, AI log). Opened by holding the title on Home. */
 @Serializable
 data object ParentMode : NavKey
@@ -77,10 +82,11 @@ data object AiTest : NavKey
 /**
  * The app's screens with Navigation 3. It takes factories, so it does not depend on AppContainer.
  * - Home → (KidResults →) KidMenu. KidResults shows only when the child has unseen results.
- * - KidMenu → AiNotice → Check, KidMenu → AiNotice → Review, KidMenu → AddLesson.
+ * - KidMenu → AiNotice → Check, KidMenu → AiNotice → Review, KidMenu → AddLesson, KidMenu → Rewards.
  * - "Tiếp tục" on KidResults and "Bắt đầu" on AiNotice replace the entry, so Back from Check goes to KidMenu.
- * - Leaving Check, Review or AddLesson goes back to the child's KidMenu.
- * - The ViewModel store decorator gives each Check, Review, AddLesson and ParentMode entry its own ViewModel.
+ * - Leaving Check, Review, AddLesson or Rewards goes back to the child's KidMenu.
+ * - The ViewModel store decorator gives each Check, Review, AddLesson, Rewards and ParentMode entry its own
+ *   ViewModel.
  *   It is cleared when the entry is popped, so parent mode asks for the PIN again next time.
  * - While Home or KidMenu is on top, it reads its data again when [serverChanges] goes up (for example
  *   after a rename or an approved lesson on the web). KidResults does not: the parent's answers show
@@ -92,9 +98,13 @@ data object AiTest : NavKey
  * @param loadProfile the child of a KidMenu entry. Null when it is gone.
  * @param loadDueCount new or due review items of the child, for the "Ôn bài" button.
  * @param loadStreak the child's streak, for the owl on KidMenu. If it throws, KidMenu shows no streak line.
+ * @param loadRewards the child's rewards, for the button and the popup on KidMenu. If it throws, KidMenu
+ *   shows neither.
+ * @param markRewardsSeen called after the child closed the "new reward" popup, with the grants it showed.
  * @param checkFlow builds the ViewModel and calls CheckFlowScreen.
  * @param review builds ReviewViewModel and calls ReviewScreen.
  * @param addLesson builds AddLessonViewModel and calls AddLessonScreen.
+ * @param rewards builds RewardsViewModel and calls RewardsScreen.
  * @param parentMode builds ParentViewModel and calls ParentModeScreen.
  */
 @Composable
@@ -108,9 +118,12 @@ fun AppNavigation(
     loadProfile: suspend (profileId: String) -> KidProfile?,
     loadDueCount: suspend (profileId: String) -> Int,
     loadStreak: suspend (profileId: String) -> StreakInfo,
+    loadRewards: suspend (profileId: String) -> RewardMenuInfo,
+    markRewardsSeen: suspend (grantIds: List<String>) -> Unit,
     checkFlow: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     review: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     addLesson: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
+    rewards: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     parentMode: @Composable (onClose: () -> Unit) -> Unit,
     aiTest: @Composable (onBack: () -> Unit) -> Unit,
 ) {
@@ -123,6 +136,8 @@ fun AppNavigation(
     val currentLoadProfile by rememberUpdatedState(loadProfile)
     val currentLoadDueCount by rememberUpdatedState(loadDueCount)
     val currentLoadStreak by rememberUpdatedState(loadStreak)
+    val currentLoadRewards by rememberUpdatedState(loadRewards)
+    val currentMarkRewardsSeen by rememberUpdatedState(markRewardsSeen)
     // Lives as long as AppNavigation, so "mark seen" finishes even if the KidResults entry is popped.
     val scope = rememberCoroutineScope()
     // True while a profile tap is loading results. A second tap is ignored.
@@ -135,6 +150,11 @@ fun AppNavigation(
     val menuProfiles = remember { mutableStateMapOf<String, KidProfile>() }
     val dueCounts = remember { mutableStateMapOf<String, Int>() }
     val streaks = remember { mutableStateMapOf<String, StreakInfo>() }
+    val rewardInfos = remember { mutableStateMapOf<String, RewardMenuInfo>() }
+    // Grant ids whose popup the child closed, by child. The popup leaves them out at once, before
+    // markRewardsSeen has saved it and KidMenu has loaded again. Lives as long as AppNavigation, so the
+    // popup does not show the same rewards again when KidMenu comes back on top with the old cached info.
+    val closedRewardPopups = remember { mutableStateMapOf<String, Set<String>>() }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         NavDisplay(
@@ -219,8 +239,9 @@ fun AppNavigation(
                 }
                 entry<KidMenu> { key ->
                     // Loads again each time KidMenu is on top: a review session or parent mode changes the count,
-                    // and a finished check or review session changes the streak.
-                    // All three load again after server changes: a rename or an approved lesson on the web.
+                    // a finished check or review session changes the streak, and a used reward changes the button.
+                    // All four load again after server changes: a rename or an approved lesson on the web, or a
+                    // new reward.
                     val onTop = backStack.lastOrNull() == key
                     val profile by produceState(initialValue = menuProfiles[key.profileId], key.profileId) {
                         loadAndReloadOnChanges(currentServerChanges, load = {
@@ -241,17 +262,35 @@ fun AppNavigation(
                     val streak by produceState(initialValue = streaks[key.profileId], onTop) {
                         if (onTop) {
                             loadAndReloadOnChanges(currentServerChanges, load = {
-                                val loaded = loadStreakOrNull(currentLoadStreak, key.profileId)
+                                val loaded = loadBonusOrNull("streak", currentLoadStreak, key.profileId)
                                 if (loaded != null) streaks[key.profileId] = loaded else streaks.remove(key.profileId)
                                 value = loaded
                             })
                         }
                     }
+                    // Loads again after server changes too: a pull can bring a new reward while KidMenu is open,
+                    // and then the popup shows at once.
+                    val loadedRewards by produceState(initialValue = rewardInfos[key.profileId], onTop) {
+                        if (onTop) {
+                            loadAndReloadOnChanges(currentServerChanges, load = {
+                                val loaded = loadBonusOrNull("rewards", currentLoadRewards, key.profileId)
+                                if (loaded != null) {
+                                    rewardInfos[key.profileId] = loaded
+                                } else {
+                                    rewardInfos.remove(key.profileId)
+                                }
+                                value = loaded
+                            })
+                        }
+                    }
+                    val closed = closedRewardPopups[key.profileId].orEmpty()
+                    val rewards = loadedRewards?.withoutClosed(closed)
                     // Each choice checks that KidMenu is still on top, so a double tap opens only one screen.
                     KidMenuScreen(
                         profile = profile,
                         dueCount = dueCount,
                         streak = streak,
+                        rewards = rewards,
                         onCheck = {
                             if (backStack.lastOrNull() == key) backStack.add(AiNotice(key.profileId, AfterNotice.CHECK))
                         },
@@ -264,6 +303,15 @@ fun AppNavigation(
                         },
                         onAddLesson = {
                             if (backStack.lastOrNull() == key) backStack.add(AddLesson(key.profileId))
+                        },
+                        onRewards = {
+                            if (backStack.lastOrNull() == key) backStack.add(Rewards(key.profileId))
+                        },
+                        onNewRewardsSeen = {
+                            val shown = rewards?.newOnes.orEmpty().map { it.id }
+                            closedRewardPopups[key.profileId] = closed + shown
+                            // In the AppNavigation scope, so it finishes also when [Xem phần thưởng] leaves KidMenu.
+                            scope.launch { markRewardsSeenQuietly(currentMarkRewardsSeen, shown) }
                         },
                         onBack = { if (backStack.lastOrNull() == key) backStack.removeLastOrNull() },
                     )
@@ -293,6 +341,9 @@ fun AppNavigation(
                 entry<AddLesson> { key ->
                     addLesson(key.profileId) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }
                 }
+                entry<Rewards> { key ->
+                    rewards(key.profileId) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }
+                }
                 entry<ParentMode> {
                     parentMode { if (backStack.lastOrNull() == ParentMode) backStack.removeLastOrNull() }
                 }
@@ -305,18 +356,37 @@ fun AppNavigation(
 }
 
 /**
- * The streak, or null when [load] fails (for example a database error). The streak is only a bonus,
- * so an error must never crash KidMenu: it just shows no streak line.
+ * The streak or the rewards of KidMenu, or null when [load] fails (for example a database error).
+ * They are only a bonus, so an error must never crash KidMenu: it just shows no streak line, or no
+ * rewards button. [what] is only for the log.
  */
-private suspend fun loadStreakOrNull(load: suspend (String) -> StreakInfo, profileId: String): StreakInfo? = try {
+private suspend fun <T> loadBonusOrNull(what: String, load: suspend (String) -> T, profileId: String): T? = try {
     load(profileId)
 } catch (e: CancellationException) {
     // KidMenu left the top: stop as usual.
     throw e
 } catch (e: Exception) {
-    Log.w("AppNavigation", "Could not load the streak", e)
+    Log.w("AppNavigation", "Could not load the $what", e)
     null
 }
+
+/**
+ * Saves that the child saw the new rewards. An error is only logged: the popup is already closed on screen,
+ * and at worst it shows once more next time.
+ */
+private suspend fun markRewardsSeenQuietly(mark: suspend (List<String>) -> Unit, grantIds: List<String>) {
+    try {
+        mark(grantIds)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("AppNavigation", "Could not mark the rewards as seen", e)
+    }
+}
+
+/** Without the new rewards whose popup the child already closed ([closed] = grant ids). */
+private fun RewardMenuInfo.withoutClosed(closed: Set<String>): RewardMenuInfo =
+    copy(newOnes = newOnes.filter { it.id !in closed })
 
 /** Adds [key] unless it is already on top (a double tap must not open a screen twice). */
 private fun NavBackStack<NavKey>.push(key: NavKey) {

@@ -31,6 +31,14 @@ export function pageHelpMessage(nickname: string, reason: string): string {
   return `🔔 Bé ${shortName(nickname)} cần anh/chị xem bài (${reasonText(reason)}). Mở tablet → Chế độ anh/chị.`;
 }
 
+/**
+ * Text when a child uses a reward (CONTRACT.md §10, §15). Not in TelegramNotifier.kt: only the
+ * Worker sends it. The title is the parent's text, cut to stay short.
+ */
+export function rewardUsedMessage(nickname: string, emoji: string, title: string): string {
+  return `🎁 Bé ${shortName(nickname)} vừa dùng phần thưởng: ${emoji} ${title.trim().slice(0, MAX_TITLE_LENGTH)}`;
+}
+
 /** The sample nicknames start with "Bé" ("Bé lớp 2"); do not write "Bé Bé lớp 2". */
 export function shortName(nickname: string): string {
   return removePrefix(removePrefix(nickname.trim(), "Bé "), "bé ").trim();

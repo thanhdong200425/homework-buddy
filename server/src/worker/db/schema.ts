@@ -317,7 +317,7 @@ export const notifications = pgTable(
   "notifications",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
-    kind: text("kind").notNull(), // HELP | LESSON_REVIEW | LESSON_UNREAD
+    kind: text("kind").notNull(), // HELP | LESSON_REVIEW | LESSON_UNREAD | REWARD_USED (target = grant id)
     targetId: text("target_id").notNull(),
     text: text("text").notNull(),
     createdAt: ts("created_at").notNull().defaultNow(),
@@ -354,11 +354,61 @@ export const changeFeed = pgTable(
   {
     seq: bigserial("seq", { mode: "number" }).primaryKey(),
     decisionId: uuid("decision_id").notNull(),
-    kind: text("kind").notNull(), // LESSON_DECIDED | HELP_RESOLVED | PROFILE_UPDATED | PIN_SET
+    // LESSON_DECIDED | HELP_RESOLVED | PROFILE_UPDATED | PIN_SET | REWARD_EARNED | REWARD_USED
+    kind: text("kind").notNull(),
     targetId: text("target_id").notNull(),
+    // "web", a device id, or "server" (REWARD_EARNED: made by the server after a push)
     source: text("source").notNull(),
     payload: jsonb("payload").notNull(),
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [uniqueIndex("change_feed_decision_idx").on(t.decisionId)],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Rewards (CONTRACT.md §15). Server-only: the parent edits rewards on the web, the server makes
+// the grants, and the tablet gets a copy of the grants through change_feed and bootstrap.
+// ---------------------------------------------------------------------------------------------
+
+/** A reward the parent made on the web for one child. Never deleted: archived_at hides it. */
+export const rewards = pgTable(
+  "rewards",
+  {
+    id: uuid("id").primaryKey(), // made by the browser, so a retried create is safe
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    emoji: text("emoji").notNull(),
+    title: text("title").notNull(),
+    streakDays: integer("streak_days").notNull(),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
+    archivedAt: ts("archived_at"),
+  },
+  (t) => [index("rewards_profile_idx").on(t.profileId)],
+);
+
+/**
+ * One earned reward. At most one per (reward, streak run): the unique index makes a second grant
+ * for the same run impossible, even when two pushes run at the same time.
+ * emoji/title/streak_days are a copy from the moment the child earned it.
+ */
+export const rewardGrants = pgTable(
+  "reward_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    rewardId: uuid("reward_id").notNull().references(() => rewards.id, { onDelete: "cascade" }),
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    runStart: date("run_start", { mode: "string" }).notNull(), // first done day of the streak run (Vietnam date)
+    earnedOn: date("earned_on", { mode: "string" }).notNull(), // the day the run reached streak_days
+    emoji: text("emoji").notNull(),
+    title: text("title").notNull(),
+    streakDays: integer("streak_days").notNull(),
+    earnedAt: ts("earned_at").notNull(),
+    usedAt: ts("used_at"),
+    usedBy: text("used_by"), // device id of the reward.use decision
+    decisionId: uuid("decision_id"), // the reward.use decision
+  },
+  (t) => [
+    uniqueIndex("reward_grants_run_idx").on(t.rewardId, t.runStart),
+    index("reward_grants_profile_idx").on(t.profileId, t.earnedAt),
+  ],
 );

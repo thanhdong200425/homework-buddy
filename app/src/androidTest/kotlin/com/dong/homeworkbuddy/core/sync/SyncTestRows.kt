@@ -14,6 +14,7 @@ import com.dong.homeworkbuddy.core.data.entities.LessonPageEntity
 import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
 import com.dong.homeworkbuddy.core.data.entities.QuestionEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
+import com.dong.homeworkbuddy.core.data.entities.RewardGrantEntity
 import com.dong.homeworkbuddy.core.data.entities.SyncOutboxEntity
 import com.dong.homeworkbuddy.feature.check.AttemptSource
 import com.dong.homeworkbuddy.feature.check.HelpReason
@@ -21,6 +22,7 @@ import com.dong.homeworkbuddy.feature.check.QuestionStatus
 import com.dong.homeworkbuddy.feature.help.HelpStatus
 import com.dong.homeworkbuddy.feature.review.LessonStatus
 import java.time.Instant
+import java.time.LocalDate
 
 // Rows and raw SQL helpers for the sync instrumented tests. The values are the same kind the app writes.
 
@@ -111,6 +113,25 @@ fun item(id: String, lessonId: String = "l1", position: Int = 0) = ReviewItemEnt
     dueDate = null,
     lastResultCorrect = null,
     createdOrder = 0,
+)
+
+fun rewardGrant(
+    id: String,
+    profileId: String = "p1",
+    earnedAt: Long = 9_000,
+    streakDays: Int = 3,
+    usedAt: Long? = null,
+    seenByKid: Boolean = false,
+) = RewardGrantEntity(
+    id = id,
+    profileId = profileId,
+    emoji = "🍦",
+    title = "Ăn kem",
+    streakDays = streakDays,
+    earnedOn = LocalDate.of(2026, 11, 12),
+    earnedAt = Instant.ofEpochMilli(earnedAt),
+    usedAt = usedAt?.let(Instant::ofEpochMilli),
+    seenByKid = seenByKid,
 )
 
 /** The outbox as (table, id, op), in seq order. */
