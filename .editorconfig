@@ -1,0 +1,27 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+
+[*.{kt,kts}]
+max_line_length = 120
+
+# ktlint's own "ktlint_official" style indents the entire body of any class that has an annotated
+# constructor (every @Inject one, so most of this codebase) by an extra level. intellij_idea is the
+# style Android Studio actually formats to, so the formatter and the IDE agree.
+ktlint_code_style = intellij_idea
+
+# @Composable functions are PascalCase by convention — that is the Compose API guideline, not a
+# mistake. Without this, every composable in the project is a lint error.
+ktlint_function_naming_ignore_when_annotated_with = Composable
+
+[*.{xml,json,yml,yaml}]
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false

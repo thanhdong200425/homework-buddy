@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Android 17 blocks apps from private addresses (the mock server at 10.0.2.2) without this
+         runtime permission. The socket connect just hangs. Debug only; grant it once after install:
+         adb shell pm grant com.dong.homeworkbuddy.debug android.permission.ACCESS_LOCAL_NETWORK
+         Same fix as lexio-compose and Remna. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+</manifest>

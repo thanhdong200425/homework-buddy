@@ -1,0 +1,324 @@
+package com.dong.homeworkbuddy.core.data
+
+import androidx.room3.testing.MigrationTestHelper
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.execSQL
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.dong.homeworkbuddy.core.ai.ExtractedItem
+import com.dong.homeworkbuddy.core.ai.ImageQuality
+import com.dong.homeworkbuddy.core.ai.LessonExtract
+import com.dong.homeworkbuddy.core.ai.MathBlank
+import com.dong.homeworkbuddy.core.ai.MathItem
+import com.dong.homeworkbuddy.core.ai.ReadResult
+import com.dong.homeworkbuddy.core.ai.ReviewOrigin
+import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.time.FixedAppClock
+import com.dong.homeworkbuddy.feature.check.HelpReason
+import com.dong.homeworkbuddy.feature.check.KidProfile
+import com.dong.homeworkbuddy.feature.check.PhotoKind
+import com.dong.homeworkbuddy.feature.check.RoomCheckRepository
+import com.dong.homeworkbuddy.feature.help.HelpStatus
+import com.dong.homeworkbuddy.feature.help.RoomHelpRepository
+import com.dong.homeworkbuddy.feature.review.LessonStatus
+import com.dong.homeworkbuddy.feature.review.RoomLessonRepository
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+
+/**
+ * Tests migrations with the schema files in `app/schemas`.
+ * - [MigrationTestHelper] builds the old database from `<old version>.json`.
+ * - After the migration it compares the tables with `<new version>.json`. A different column, index,
+ *   foreign key or default value fails the test.
+ */
+@RunWith(AndroidJUnit4::class)
+class MigrationTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val dbFile = context.getDatabasePath(TEST_DB)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @get:Rule
+    val helper = MigrationTestHelper(
+        instrumentation = instrumentation,
+        file = dbFile,
+        driver = AndroidSQLiteDriver(),
+        databaseClass = AppDatabase::class,
+    )
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Before
+    fun setUp() {
+        context.deleteDatabase(TEST_DB)
+    }
+
+    @After
+    fun tearDown() {
+        context.deleteDatabase(TEST_DB)
+    }
+
+    @Test
+    fun migrate1To2_keepsEveryRowAndMatchesSchema2() = runBlocking {
+        helper.createDatabase(1).use { connection -> insertVersion1Rows(connection) }
+
+        // Runs MIGRATION_1_2 and compares the result with 2.json.
+        helper.runMigrationsAndValidate(2, listOf(MIGRATION_1_2)).use { connection ->
+            assertVersion1Rows(connection)
+
+            // The new table is empty and takes rows with links to the old tables.
+            assertEquals(listOf(listOf(0L)), connection.rows("SELECT COUNT(*) FROM help_requests"))
+            connection.execSQL(
+                "INSERT INTO help_requests (id, profileId, sessionId, questionId, reason, status, createdAt, " +
+                    "notifyResult, notifiedAt, resolvedAt, parentNote, seenByKid) " +
+                    "VALUES ('h1', 'p1', 's1', 'q1', 'CANNOT_GRADE', 'OPEN', 4000, NULL, NULL, NULL, '', 0)",
+            )
+            assertEquals(emptyList<List<Any?>>(), connection.rows("PRAGMA foreign_key_check"))
+        }
+    }
+
+    @Test
+    fun appDatabase_opensAVersion1File_andHelpRequestsWork() = runBlocking {
+        helper.createDatabase(1).use { connection -> insertVersion1Rows(connection) }
+
+        // The app opens the version 1 file. AppDatabase.build() must run MIGRATION_1_2 by itself.
+        val db = AppDatabase.build(context, TEST_DB)
+        try {
+            val filesDir = tmp.newFolder("files")
+            val check = RoomCheckRepository(db, filesDir, json)
+            val help = RoomHelpRepository(db, filesDir, json)
+
+            // The old rows still read through the repositories.
+            assertEquals(listOf(KidProfile("p1", "Mèo", 2)), check.profiles())
+            val question = check.questions("s1").single()
+            assertEquals("27 + 18 = 45", question.confirmedAnswer)
+            assertEquals(MathItem("27", "+", "18", "35", MathBlank.RESULT), question.math)
+            assertEquals(listOf(File(filesDir, "photos/s1/ph1.jpg")), check.photos("s1", PhotoKind.ANSWER))
+
+            val request = help.create("p1", "s1", "q1", HelpReason.CANNOT_GRADE, Instant.ofEpochMilli(4_000))
+            val detail = help.detail(request.id)!!
+            assertEquals(HelpStatus.OPEN, detail.request.status)
+            assertEquals(question, detail.question)
+            assertEquals(1, detail.attempts.size)
+            assertEquals(listOf(File(filesDir, "photos/s1/ph1.jpg")), detail.answerPhotos)
+
+            // Foreign keys are on in the migrated file too: a new read sets questionId to null.
+            check.saveReadResult("s1", ReadResult(ImageQuality.CLEAR, "", emptyList()))
+            assertNull(help.get(request.id)!!.questionId)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun migrate2To3_keepsEveryRow_addsEmptyUsableTables_andMatchesSchema3() = runBlocking {
+        helper.createDatabase(2).use { connection ->
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+        }
+
+        // Runs MIGRATION_2_3 and compares the result with 3.json.
+        helper.runMigrationsAndValidate(3, listOf(MIGRATION_2_3)).use { connection ->
+            assertVersion1Rows(connection)
+            assertEquals(
+                listOf(listOf("h1", "p1", "s1", "q1", "CANNOT_GRADE", "OPEN", 4_000L, "SENT", 4_100L, null, "", 0L)),
+                connection.rows("SELECT * FROM help_requests"),
+            )
+
+            // The new tables are empty.
+            for (table in M3_TABLES) {
+                assertEquals(listOf(listOf(0L)), connection.rows("SELECT COUNT(*) FROM $table"))
+            }
+
+            // They take rows with links to the old tables and to each other.
+            connection.execSQL(
+                "INSERT INTO lessons (id, profileId, subject, title, sourceText, status, extracted, createdAt, " +
+                    "submittedAt, reviewedAt, notifyResult, notifiedAt) VALUES " +
+                    "('les1', 'p1', 'TIENG_VIET', 'Bài 5', 'Voi con', 'READY', 1, 5000, 5100, 5200, NULL, NULL)",
+            )
+            connection.execSQL(
+                "INSERT INTO lesson_pages (id, lessonId, path) VALUES ('pg1', 'les1', 'lessons/les1/pg1.jpg')",
+            )
+            // dueDate is an epoch day: 20403 is 2025-11-11.
+            connection.execSQL(
+                "INSERT INTO review_items (id, lessonId, profileId, position, question, answer, hint, criteria, " +
+                    "sourceQuote, origin, box, dueDate, lastResultCorrect, createdOrder) VALUES " +
+                    "('i1', 'les1', 'p1', 0, 'Hỏi', 'Đáp', 'Gợi ý', 'Tiêu chí', 'Trích', 'BOOK', 1, 20403, 0, 5200000)",
+            )
+            connection.execSQL(
+                "INSERT INTO review_sessions (id, profileId, startedAt, completedAt) VALUES ('rs1', 'p1', 6000, NULL)",
+            )
+            connection.execSQL(
+                "INSERT INTO review_attempts (id, sessionId, itemId, answer, source, verdict, note, at) VALUES " +
+                    "('ra1', 'rs1', 'i1', 'con voi', 'VOICE', 'CORRECT', '', 6100)",
+            )
+            assertEquals(emptyList<List<Any?>>(), connection.rows("PRAGMA foreign_key_check"))
+
+            // CASCADE: deleting the profile deletes the rows of every new table.
+            connection.execSQL("PRAGMA foreign_keys = ON")
+            connection.execSQL("DELETE FROM profiles WHERE id = 'p1'")
+            for (table in M3_TABLES) {
+                assertEquals(listOf(listOf(0L)), connection.rows("SELECT COUNT(*) FROM $table"))
+            }
+        }
+    }
+
+    @Test
+    fun appDatabase_opensAVersion2File_andLessonsWork() = runBlocking {
+        helper.createDatabase(2).use { connection ->
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+        }
+
+        // The app opens the version 2 file. AppDatabase.build() must run MIGRATION_2_3 by itself.
+        val db = AppDatabase.build(context, TEST_DB)
+        try {
+            val filesDir = tmp.newFolder("files")
+            val lessons = RoomLessonRepository(db, filesDir, FixedAppClock(Instant.ofEpochMilli(10_000)))
+            val help = RoomHelpRepository(db, filesDir, json)
+
+            // The old rows still read through the repositories.
+            assertEquals(KidProfile("p1", "Mèo", 2), lessons.profile("p1"))
+            assertEquals(HelpStatus.OPEN, help.get("h1")!!.status)
+
+            // The full lesson flow works on the migrated file.
+            val draft = lessons.createDraft("p1", Instant.ofEpochMilli(10_000))
+            val source = tmp.newFile("page.jpg").apply { writeText("page") }
+            assertTrue(lessons.savePage(draft.id, source) is AppResult.Ok)
+            val extract = LessonExtract(
+                imageQuality = ImageQuality.CLEAR,
+                subject = Subject.TIENG_VIET,
+                title = "Bài 5",
+                sourceText = "Voi con",
+                items = listOf(ExtractedItem("Hỏi", "Đáp", "Gợi ý", "Tiêu chí", "Trích", ReviewOrigin.BOOK)),
+            )
+            assertEquals(
+                LessonStatus.PENDING_REVIEW,
+                lessons.saveExtraction(draft.id, extract, Instant.ofEpochMilli(11_000))!!.status,
+            )
+            assertEquals("Mèo", lessons.pendingReview().single().nickname)
+            val items = lessons.draftItems(draft.id)
+            assertTrue(lessons.approve(draft.id, "Bài 5", Subject.TIENG_VIET, items, Instant.ofEpochMilli(12_000)))
+            assertEquals(listOf("Hỏi"), lessons.entries("p1").map { it.item.question })
+            assertEquals(1, lessons.dueCount("p1", LocalDate.of(2026, 11, 11)))
+        } finally {
+            db.close()
+        }
+    }
+
+    /** The same values as the M1 app writes: enums by name, instants as epoch millis, booleans as 0/1. */
+    private fun insertVersion1Rows(connection: SQLiteConnection) {
+        connection.execSQL("INSERT INTO profiles (id, nickname, grade) VALUES ('p1', 'Mèo', 2)")
+        connection.execSQL(
+            "INSERT INTO check_sessions (id, profileId, startedAt, completedAt) VALUES " +
+                "('s1', 'p1', 1000, NULL), ('s2', 'p1', 2000, 3000)",
+        )
+        connection.execSQL(
+            "INSERT INTO photos (id, sessionId, kind, path) VALUES ('ph1', 's1', 'ANSWER', 'photos/s1/ph1.jpg')",
+        )
+        connection.prepare(
+            "INSERT INTO questions (id, sessionId, questionIndex, label, type, taskText, passageText, readAnswer, " +
+                "mathJson, unsureJson, confirmedAnswer, confirmedMathJson, readFixedByKid, status, outcome, " +
+                "helpLevel, hintsJson, messageForKid, wrongAttempts) VALUES ('q1', 's1', 0, 'Bài 1a', 'ARITHMETIC', " +
+                "'Tính:', '', '27 + 18 = 35', ?, '[\"35\"]', '27 + 18 = 45', ?, 1, 'INCORRECT', NULL, 1, " +
+                "'[\"a\",\"b\",\"c\"]', 'Gần đúng rồi!', 2)",
+        ).use { statement ->
+            statement.bindText(1, mathJson)
+            statement.bindText(2, mathJson)
+            statement.step()
+        }
+        connection.execSQL(
+            "INSERT INTO attempts (id, questionId, answer, source, correct, at) VALUES ('a1', 'q1', '45', 'KEYPAD', 0, 1500)",
+        )
+        connection.execSQL(
+            "INSERT INTO ai_call_logs (id, kind, model, inputTokens, outputTokens, costMicroUsd, ok, errorKind, " +
+                "errorDetail, at, durationMs, responseText) VALUES " +
+                "('l1', 'READ', 'claude-haiku-5-5', 100, 20, 345, 1, NULL, NULL, 900, 850, '{}')",
+        )
+    }
+
+    /** A help request with links to the version 1 rows, as the M2 app writes it. */
+    private fun insertVersion2Rows(connection: SQLiteConnection) {
+        connection.execSQL(
+            "INSERT INTO help_requests (id, profileId, sessionId, questionId, reason, status, createdAt, " +
+                "notifyResult, notifiedAt, resolvedAt, parentNote, seenByKid) " +
+                "VALUES ('h1', 'p1', 's1', 'q1', 'CANNOT_GRADE', 'OPEN', 4000, 'SENT', 4100, NULL, '', 0)",
+        )
+    }
+
+    /** The rows of [insertVersion1Rows], unchanged. */
+    private fun assertVersion1Rows(connection: SQLiteConnection) {
+        assertEquals(listOf(listOf("p1", "Mèo", 2L)), connection.rows("SELECT * FROM profiles"))
+        assertEquals(
+            listOf(listOf("s1", "p1", 1_000L, null), listOf("s2", "p1", 2_000L, 3_000L)),
+            connection.rows("SELECT * FROM check_sessions ORDER BY id"),
+        )
+        assertEquals(
+            listOf(listOf("ph1", "s1", "ANSWER", "photos/s1/ph1.jpg")),
+            connection.rows("SELECT * FROM photos"),
+        )
+        assertEquals(
+            listOf(
+                listOf(
+                    "q1", "s1", 0L, "Bài 1a", "ARITHMETIC", "Tính:", "", "27 + 18 = 35", mathJson, "[\"35\"]",
+                    "27 + 18 = 45", mathJson, 1L, "INCORRECT", null, 1L, "[\"a\",\"b\",\"c\"]", "Gần đúng rồi!", 2L,
+                ),
+            ),
+            connection.rows("SELECT * FROM questions"),
+        )
+        assertEquals(
+            listOf(listOf("a1", "q1", "45", "KEYPAD", 0L, 1_500L)),
+            connection.rows("SELECT * FROM attempts"),
+        )
+        assertEquals(
+            listOf(listOf("l1", "READ", "claude-haiku-5-5", 100L, 20L, 345L, 1L, null, null, 900L, 850L, "{}")),
+            connection.rows("SELECT * FROM ai_call_logs"),
+        )
+    }
+
+    private val mathJson = json.encodeToString(MathItem.serializer(), MathItem("27", "+", "18", "35", MathBlank.RESULT))
+
+    private fun SQLiteConnection.rows(sql: String): List<List<Any?>> = prepare(sql).use { statement ->
+        buildList {
+            while (statement.step()) {
+                add(
+                    List(statement.getColumnCount()) { index ->
+                        when (statement.getColumnType(index)) {
+                            SQLITE_DATA_NULL -> null
+                            SQLITE_DATA_INTEGER -> statement.getLong(index)
+                            SQLITE_DATA_FLOAT -> statement.getDouble(index)
+                            else -> statement.getText(index)
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    private companion object {
+        const val TEST_DB = "migration-test.db"
+
+        // Children first, so the list reads in foreign key order.
+        val M3_TABLES = listOf("review_attempts", "review_sessions", "review_items", "lesson_pages", "lessons")
+
+        // Column type codes from SQLite (sqlite3_column_type).
+        const val SQLITE_DATA_INTEGER = 1
+        const val SQLITE_DATA_FLOAT = 2
+        const val SQLITE_DATA_NULL = 5
+    }
+}

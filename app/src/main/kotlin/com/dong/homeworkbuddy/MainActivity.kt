@@ -1,0 +1,165 @@
+package com.dong.homeworkbuddy
+
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.dong.homeworkbuddy.feature.character.Streaks
+import com.dong.homeworkbuddy.feature.check.CheckFlowScreen
+import com.dong.homeworkbuddy.feature.check.CheckFlowViewModel
+import com.dong.homeworkbuddy.feature.check.CheckStep
+import com.dong.homeworkbuddy.feature.debug.AiTestScreen
+import com.dong.homeworkbuddy.feature.debug.AiTestViewModel
+import com.dong.homeworkbuddy.feature.parent.ParentModeScreen
+import com.dong.homeworkbuddy.feature.parent.ParentViewModel
+import com.dong.homeworkbuddy.feature.review.AddLessonScreen
+import com.dong.homeworkbuddy.feature.review.AddLessonStep
+import com.dong.homeworkbuddy.feature.review.AddLessonViewModel
+import com.dong.homeworkbuddy.feature.review.ReviewScreen
+import com.dong.homeworkbuddy.feature.review.ReviewStep
+import com.dong.homeworkbuddy.feature.review.ReviewViewModel
+import com.dong.homeworkbuddy.navigation.AppNavigation
+import com.dong.homeworkbuddy.ui.theme.HomeworkBuddyTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // The app has only a light theme (Theme.kt). So the system bars always use dark icons,
+        // also when the tablet is in dark mode. Otherwise the icons are white on the cream background.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(NAV_BAR_SCRIM, NAV_BAR_DARK_SCRIM),
+        )
+        val container = (application as HomeworkBuddyApp).container
+        setContent {
+            HomeworkBuddyTheme {
+                AppNavigation(
+                    loadProfiles = {
+                        container.checkRepository.ensureSampleProfiles()
+                        container.checkRepository.profiles()
+                    },
+                    loadUnseenResults = { profileId -> container.helpRepository.unseenResolved(profileId) },
+                    markResultsSeen = { ids -> container.helpRepository.markSeen(ids) },
+                    loadProfile = { profileId -> container.lessonRepository.profile(profileId) },
+                    loadDueCount = { profileId ->
+                        container.lessonRepository.dueCount(profileId, container.clock.today())
+                    },
+                    // A thrown error is caught in AppNavigation: KidMenu then shows no streak line.
+                    loadStreak = { profileId ->
+                        Streaks.info(container.streakSource.completedTimes(profileId), container.clock)
+                    },
+                    parentMode = { onClose ->
+                        val vm: ParentViewModel = viewModel { container.parentViewModel() }
+                        val state by vm.uiState.collectAsStateWithLifecycle()
+                        ParentModeScreen(state = state, actions = vm, onClose = onClose)
+                    },
+                    checkFlow = { profileId, onExit -> CheckFlowRoute(container, profileId, onExit) },
+                    review = { profileId, onExit -> ReviewRoute(container, profileId, onExit) },
+                    addLesson = { profileId, onExit -> AddLessonRoute(container, profileId, onExit) },
+                    aiTest = { onBack ->
+                        val vm: AiTestViewModel = viewModel { AiTestViewModel(container) }
+                        AiTestScreen(viewModel = vm, onBack = onBack)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Builds the ViewModel for one check session and shows the flow.
+ * System Back asks first, so a child does not lose a session by mistake. The data stays saved.
+ */
+@Composable
+private fun CheckFlowRoute(container: AppContainer, profileId: String, onExit: () -> Unit) {
+    val vm: CheckFlowViewModel = viewModel(key = "check-$profileId") { container.checkFlowViewModel(profileId) }
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    var askExit by remember { mutableStateOf(false) }
+    val finished = state.step is CheckStep.Summary
+    BackHandler(enabled = !finished) { askExit = true }
+    CheckFlowScreen(state = state, actions = vm, events = vm.events, onExit = onExit)
+    if (askExit) {
+        AlertDialog(
+            onDismissRequest = { askExit = false },
+            title = { Text("Dừng bài này?") },
+            text = { Text("Những gì em đã làm vẫn được lưu lại.") },
+            confirmButton = { TextButton(onClick = onExit) { Text("Dừng") } },
+            dismissButton = { TextButton(onClick = { askExit = false }) { Text("Làm tiếp") } },
+        )
+    }
+}
+
+/**
+ * Builds the ViewModel for adding one lesson and shows the screen.
+ * System Back asks first, until the lesson is sent. "Dừng" deletes the draft and its photos.
+ */
+@Composable
+private fun AddLessonRoute(container: AppContainer, profileId: String, onExit: () -> Unit) {
+    val vm: AddLessonViewModel = viewModel(key = "add-lesson-$profileId") { container.addLessonViewModel(profileId) }
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    var askExit by remember { mutableStateOf(false) }
+    val sent = state.step is AddLessonStep.Sent
+    BackHandler(enabled = !sent) { askExit = true }
+    AddLessonScreen(state = state, actions = vm, onExit = onExit)
+    if (askExit && !sent) {
+        AlertDialog(
+            onDismissRequest = { askExit = false },
+            title = { Text("Dừng thêm bài?") },
+            text = { Text("Các trang em đã chụp sẽ không được gửi cho anh/chị.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        askExit = false
+                        vm.onCancel()
+                        onExit()
+                    },
+                ) { Text("Dừng") }
+            },
+            dismissButton = { TextButton(onClick = { askExit = false }) { Text("Làm tiếp") } },
+        )
+    }
+}
+
+/**
+ * Builds the ViewModel for one review session and shows it.
+ * System Back asks first while there are questions. The answers so far stay saved.
+ */
+@Composable
+private fun ReviewRoute(container: AppContainer, profileId: String, onExit: () -> Unit) {
+    val vm: ReviewViewModel = viewModel(key = "review-$profileId") { container.reviewViewModel(profileId) }
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    var askExit by remember { mutableStateOf(false) }
+    // Nothing to lose while loading, when nothing is due, or after the summary.
+    val asks = when (state.step) {
+        ReviewStep.Loading, ReviewStep.NothingDue, is ReviewStep.Summary -> false
+        else -> true
+    }
+    BackHandler(enabled = asks) { askExit = true }
+    ReviewScreen(state = state, actions = vm, onExit = onExit)
+    if (askExit && asks) {
+        AlertDialog(
+            onDismissRequest = { askExit = false },
+            title = { Text("Dừng ôn bài?") },
+            text = { Text("Những câu em đã làm vẫn được lưu lại.") },
+            confirmButton = { TextButton(onClick = onExit) { Text("Dừng") } },
+            dismissButton = { TextButton(onClick = { askExit = false }) { Text("Làm tiếp") } },
+        )
+    }
+}
+
+// The same scrims as androidx.activity's default for the navigation bar (3-button mode).
+private val NAV_BAR_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+private val NAV_BAR_DARK_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)

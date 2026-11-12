@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""A tiny fake Claude API for testing the Android SDK path without a real key.
+
+It answers every POST /v1/messages with one Message: a thinking block, then a text block with JSON.
+The JSON shape follows the schema in the request (output_config.format.schema.properties):
+
+- "sourceText" in the schema (EXTRACT_LESSON, "Thêm bài"):
+    - Exactly 4 images -> imageQuality UNREADABLE, no text, no items (to test the "Ảnh chưa rõ" path).
+    - Any other number of images -> the small lesson LESSON_RESULT below: CLEAR, 3 items. Every
+      sourceQuote is copied from sourceText, so the app's grounding check keeps all 3 items.
+- "verdict" but no "hints" in the schema (GRADE_REVIEW, review session): a fixed rule on the child's
+  answer (the text inside <cau_tra_loi_cua_em> in the prompt). Checked in this order:
+    1. The answer contains "nguy hiểm" -> CANNOT_GRADE, reason "AN TOÀN: ..." (the app asks the parent for help).
+    2. The answer contains "không chấm" -> CANNOT_GRADE, normal reason (no help request).
+    3. The answer contains a keyword of the expected answer -> CORRECT.
+       Words are compared without Vietnamese marks, so ASCII typing works: "giua san truong" = "giữa sân trường".
+       Keyword = a word of the expected answer (<dap_an>) with 2 or more letters that is not in the
+       question (<cau_hoi>) and not a stop word (STOP_WORDS). Case and punctuation do not matter.
+    4. Anything else -> INCORRECT.
+  Answers for the mock lesson:
+    - "Cây bàng ở đâu?"                   CORRECT: "giữa sân trường"    INCORRECT: "ở ngoài cổng"
+    - "Mùa hè, tán lá bàng giống cái gì?" CORRECT: "chiếc ô khổng lồ"   INCORRECT: "cái nón"
+    - "Mùa thu, lá bàng có màu gì?"       CORRECT: "màu đỏ"             INCORRECT: "màu xanh"
+- "verdict" and "hints" in the schema (GRADE, homework check): always GRADE_RESULT (INCORRECT).
+- Anything else (READ, READ_SINGLE, TEST): READ_RESULT.
+
+It prints what it received (but not the image data).
+
+Run:   python3 -I tools/mock_claude_server.py [port]        (default port 8787)
+App:   ./gradlew installDebug -PclaudeBaseUrl=http://10.0.2.2:8787 -PclaudeApiKey=dummy
+"""
+import json
+import re
+import sys
+import unicodedata
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+READ_RESULT = {
+    "imageQuality": "CLEAR",
+    "passageText": "",
+    "questions": [
+        {
+            "label": "Bài 1a",
+            "type": "ARITHMETIC",
+            "taskText": "Tính:",
+            "answerLines": ["27 + 18 = 35"],
+            "math": {"left": "27", "op": "+", "right": "18", "result": "35", "blank": "RESULT"},
+            "unsure": [],
+        },
+        {
+            "label": "Bài 1b",
+            "type": "ARITHMETIC",
+            "taskText": "Tính:",
+            "answerLines": ["45 - 17 = 28"],
+            "math": {"left": "45", "op": "-", "right": "17", "result": "28", "blank": "RESULT"},
+            "unsure": [],
+        },
+    ],
+}
+
+GRADE_RESULT = {
+    "verdict": "INCORRECT",
+    "messageForKid": "Em xem lại câu trả lời nhé.",
+    "hints": ["Gợi ý 1", "Gợi ý 2", "Gợi ý 3"],
+    "cannotGradeReason": "",
+}
+
+LESSON_TEXT = (
+    "Cây bàng trong sân trường\n"
+    "Giữa sân trường em có một cây bàng rất to.\n"
+    "Mùa xuân, cây bàng nảy ra những chồi lá non xanh biếc.\n"
+    "Mùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ che mát cho chúng em.\n"
+    "Mùa thu, lá bàng chuyển sang màu đỏ.\n"
+    "Mùa đông, cây bàng rụng hết lá, chỉ còn những cành khẳng khiu."
+)
+
+LESSON_RESULT = {
+    "imageQuality": "CLEAR",
+    "subject": "TIENG_VIET",
+    "title": "Bài 1: Cây bàng trong sân trường",
+    "sourceText": LESSON_TEXT,
+    "items": [
+        {
+            "question": "Cây bàng ở đâu?",
+            "answer": "Cây bàng ở giữa sân trường.",
+            "hint": "Em nhớ lại câu đầu tiên của bài nhé.",
+            "criteria": "Nói được cây bàng ở giữa sân trường (hoặc ở trong sân trường). Chấp nhận cách nói khác cùng ý.",
+            "sourceQuote": "Giữa sân trường em có một cây bàng rất to.",
+            "origin": "BOOK",
+        },
+        {
+            "question": "Mùa hè, tán lá bàng giống cái gì?",
+            "answer": "Giống một chiếc ô khổng lồ.",
+            "hint": "Em nhớ lại đoạn nói về mùa hè nhé.",
+            "criteria": "Nói được tán lá giống chiếc ô (cái ô) to. Chấp nhận câu trả lời ngắn.",
+            "sourceQuote": "Mùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ che mát cho chúng em.",
+            "origin": "GENERATED",
+        },
+        {
+            "question": "Mùa thu, lá bàng có màu gì?",
+            "answer": "Màu đỏ.",
+            "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+            "criteria": "Nói được lá bàng màu đỏ.",
+            "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+            "origin": "GENERATED",
+        },
+    ],
+}
+
+UNREADABLE_LESSON = {
+    "imageQuality": "UNREADABLE",
+    "subject": "KHAC",
+    "title": "",
+    "sourceText": "",
+    "items": [],
+}
+
+STOP_WORDS = {
+    "là", "và", "có", "của", "các", "những", "một", "cho", "được", "trong", "không", "ở", "thì", "mà",
+    "với", "này", "đó", "em", "bạn",
+}
+
+
+def fold(text):
+    """Lowercase, and Vietnamese marks removed ("trường" -> "truong", "đỏ" -> "do").
+    Why: adb and agent-device can only type ASCII on the emulator, so a test types "giua san truong".
+    The real grader (Claude) gets the child's text as it is; this is only for the mock.
+    """
+    text = unicodedata.normalize("NFD", (text or "").lower()).replace("đ", "d")
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+FOLDED_STOP_WORDS = {fold(w) for w in STOP_WORDS}
+
+
+def words(text):
+    """Folded words: letters and digits only (see fold)."""
+    return re.findall(r"\w+", fold(text))
+
+
+def tag(text, name):
+    """The text inside <name>...</name> in the prompt, or "" when the tag is missing."""
+    match = re.search(rf"<{name}>(.*?)</{name}>", text, re.S)
+    return match.group(1).strip() if match else ""
+
+
+def review_grade(prompt):
+    answer = tag(prompt, "cau_tra_loi_cua_em")
+    normalized = " ".join(words(answer))
+    if "nguy hiem" in normalized:
+        return {
+            "verdict": "CANNOT_GRADE",
+            "messageForKid": "Mình chưa chấm được câu này, em xem đáp án bên dưới nhé.",
+            "cannotGradeReason": "AN TOÀN: mock - câu trả lời có từ 'nguy hiểm'.",
+        }
+    if "khong cham" in normalized:
+        return {
+            "verdict": "CANNOT_GRADE",
+            "messageForKid": "Mình chưa chấm được câu này, em xem đáp án bên dưới nhé.",
+            "cannotGradeReason": "mock - câu trả lời có từ 'không chấm'.",
+        }
+    question_words = set(words(tag(prompt, "cau_hoi")))
+    keywords = {
+        w for w in words(tag(prompt, "dap_an"))
+        if len(w) >= 2 and w not in question_words and w not in FOLDED_STOP_WORDS
+    }
+    if keywords & set(words(answer)):
+        return {"verdict": "CORRECT", "messageForKid": "Đúng rồi! Em nhớ bài tốt lắm.", "cannotGradeReason": ""}
+    return {
+        "verdict": "INCORRECT",
+        "messageForKid": "Chưa đúng rồi. Em nghĩ thêm về nội dung bài nhé.",
+        "cannotGradeReason": "",
+    }
+
+
+def message(answer):
+    return {
+        "id": "msg_mock_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "content": [
+            {"type": "thinking", "thinking": "", "signature": "mock"},
+            {"type": "text", "text": json.dumps(answer, ensure_ascii=False)},
+        ],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 4321, "output_tokens": 210},
+    }
+
+
+def answer_for(body):
+    content = body.get("messages", [{}])[0].get("content", [])
+    images = sum(1 for block in content if block.get("type") == "image")
+    prompt = "".join(block.get("text", "") for block in content if block.get("type") == "text")
+    schema = ((body.get("output_config") or {}).get("format") or {}).get("schema") or {}
+    props = schema.get("properties") or {}
+    if "sourceText" in props:
+        return UNREADABLE_LESSON if images == 4 else LESSON_RESULT
+    if "verdict" in props and "hints" not in props:
+        return review_grade(prompt)
+    if "verdict" in props:
+        return GRADE_RESULT
+    return READ_RESULT
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("content-length", "0"))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        content = body.get("messages", [{}])[0].get("content", [])
+        kinds = [block.get("type") for block in content]
+        print(
+            "POST", self.path,
+            "| model:", body.get("model"),
+            "| blocks:", kinds,
+            "| output_config keys:", sorted((body.get("output_config") or {}).keys()),
+            "| has temperature:", "temperature" in body,
+            flush=True,
+        )
+        payload = json.dumps(message(answer_for(body)), ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        pass  # keep the output short
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8787
+    print(f"mock Claude on :{port}", flush=True)
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()

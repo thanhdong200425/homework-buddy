@@ -1,0 +1,50 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Local SDK / machine config
+local.properties
+
+# Kotlin incremental / compiler
+.kotlin/
+
+# Android Studio / IntelliJ
+*.iml
+.idea/
+.fleet/
+.navigation/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Built artifacts
+*.apk
+*.aar
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Native
+.cxx/
+.externalNativeBuild/
+
+# Profiling / captures / logs
+captures/
+*.hprof
+*.log
+
+# Signing and secrets (Dong attaches the Play keystore later)
+*.jks
+*.keystore
+*.pem
+keystore.properties
+secrets.properties
+google-services.json
+.env
+.env.*
+
+# Python
+__pycache__/
