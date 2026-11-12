@@ -1,0 +1,325 @@
+// The web dashboard API (/api/web/*), shared by the Worker (server-core, server-sync) and the
+// React app (web). Times are ISO 8601 strings; days are Vietnam dates "YYYY-MM-DD".
+// Change this file only on purpose, with the integrator.
+
+import { z } from "zod";
+import {
+  AnswerSource,
+  AppEventKind,
+  AttemptSource,
+  DecisionItem,
+  DraftItem,
+  HelpReason,
+  HelpStatus,
+  ImageQuality,
+  LessonStatus,
+  MathItem,
+  Outcome,
+  PhotoKind,
+  QuestionPatch,
+  QuestionStatus,
+  QuestionType,
+  ReviewItemDto,
+  Subject,
+  Verdict,
+} from "./api";
+
+const Iso = z.string(); // ISO 8601 time
+const Day = z.string(); // "YYYY-MM-DD", Vietnam date
+const DecisionId = z.uuid();
+
+// ---------- Auth (server-core): /api/web/auth/* (no session needed) ----------
+
+/** GET /api/web/auth/config — public, for the Google button. */
+export const AuthConfig = z.object({ googleClientId: z.string() });
+/** POST /api/web/auth/google — body: the Google ID token from Google Identity Services. */
+export const GoogleLoginRequest = z.object({ credential: z.string().min(10) });
+/** GET /api/web/auth/me (200 when logged in, 401 otherwise) and the answer of POST /google. */
+export const Me = z.object({ email: z.string() });
+// POST /api/web/auth/logout → 204
+
+// ---------- Overview (server-sync): GET /api/web/overview ----------
+
+export const KidCard = z.object({
+  profileId: z.string(),
+  nickname: z.string(),
+  grade: z.number().int(),
+  streakDays: z.number().int(),
+  doneToday: z.boolean(),
+  lastSessionAt: Iso.nullable(),
+  pendingLessons: z.number().int(),
+  openHelp: z.number().int(),
+});
+export const DeviceInfo = z.object({
+  id: z.string(),
+  name: z.string(),
+  createdAt: Iso,
+  lastSeenAt: Iso.nullable(),
+  lastSyncAt: Iso.nullable(),
+  revokedAt: Iso.nullable(),
+});
+export const Overview = z.object({ kids: z.array(KidCard), devices: z.array(DeviceInfo) });
+export type Overview = z.infer<typeof Overview>;
+
+// ---------- History (server-sync) ----------
+
+/** GET /api/web/kids/:profileId/sessions?before=<iso>&limit=20 — newest first, both kinds mixed. */
+export const SessionSummary = z.object({
+  kind: z.enum(["CHECK", "REVIEW"]),
+  id: z.string(),
+  startedAt: Iso,
+  completedAt: Iso.nullable(),
+  total: z.number().int(),
+  firstTry: z.number().int(),
+  afterHelp: z.number().int(),
+  /** Check: needs parent (NEEDS_HELP or BY_PARENT). Review: shown answer or not graded. */
+  notRight: z.number().int(),
+});
+export const SessionList = z.object({ sessions: z.array(SessionSummary), nextBefore: Iso.nullable() });
+
+export const PhotoRef = z.object({
+  id: z.string(),
+  kind: PhotoKind,
+  /** /api/web/photos/:id (same origin, cookie). 404 after 90 days: show "Ảnh đã hết hạn". */
+  url: z.string(),
+});
+
+export const AttemptView = z.object({
+  id: z.string(),
+  answer: z.string(),
+  source: AttemptSource,
+  correct: z.boolean().nullable(),
+  at: Iso,
+});
+
+export const HelpResult = z.object({
+  helpId: z.string(),
+  reason: HelpReason,
+  status: HelpStatus,
+  verdict: z.enum(["CORRECT", "INCORRECT"]).nullable(),
+  note: z.string().nullable(),
+  decidedBy: z.string().nullable(), // "web" or a device name
+  resolvedAt: Iso.nullable(),
+});
+
+export const QuestionView = z.object({
+  id: z.string(),
+  index: z.number().int(),
+  label: z.string(),
+  type: QuestionType,
+  taskText: z.string(),
+  passageText: z.string(),
+  readAnswer: z.string(),
+  confirmedAnswer: z.string().nullable(),
+  math: MathItem,
+  confirmedMath: MathItem.nullable(),
+  readFixedByKid: z.boolean(),
+  status: QuestionStatus,
+  outcome: Outcome.nullable(),
+  helpLevel: z.number().int(),
+  hints: z.array(z.string()),
+  messageForKid: z.string(),
+  wrongAttempts: z.number().int(),
+  attempts: z.array(AttemptView),
+  help: HelpResult.nullable(),
+});
+
+/** GET /api/web/check-sessions/:id */
+export const CheckSessionDetail = z.object({
+  id: z.string(),
+  profileId: z.string(),
+  nickname: z.string(),
+  startedAt: Iso,
+  completedAt: Iso.nullable(),
+  photos: z.array(PhotoRef),
+  questions: z.array(QuestionView),
+  /** Help requests of this session that have no question (page-level, for example UNREADABLE). */
+  pageHelp: z.array(HelpResult),
+});
+
+/** GET /api/web/review-sessions/:id */
+export const ReviewSessionDetail = z.object({
+  id: z.string(),
+  profileId: z.string(),
+  nickname: z.string(),
+  startedAt: Iso,
+  completedAt: Iso.nullable(),
+  attempts: z.array(
+    z.object({
+      id: z.string(),
+      itemId: z.string(),
+      lessonTitle: z.string().nullable(),
+      question: z.string().nullable(), // null when the item is unknown on the server
+      expectedAnswer: z.string().nullable(),
+      answer: z.string(),
+      source: AnswerSource,
+      verdict: Verdict.nullable(),
+      note: z.string(),
+      at: Iso,
+    }),
+  ),
+});
+
+// ---------- Stats (server-sync): GET /api/web/kids/:profileId/stats?weeks=8 ----------
+
+export const Stats = z.object({
+  streakDays: z.number().int(),
+  /** One row per (week, subject). week = Monday "YYYY-MM-DD". Final result: help decision first. */
+  weekly: z.array(
+    z.object({
+      week: Day,
+      subject: Subject,
+      firstTry: z.number().int(),
+      afterHelp: z.number().int(),
+      byParent: z.number().int(),
+      wrong: z.number().int(),
+    }),
+  ),
+  /** Check homework: wrong rate per question type. */
+  weakTypes: z.array(z.object({ type: QuestionType, total: z.number().int(), wrong: z.number().int() })),
+  /** Review: wrong rate per lesson. */
+  weakLessons: z.array(
+    z.object({ lessonId: z.string(), title: z.string(), subject: Subject, total: z.number().int(), wrong: z.number().int() }),
+  ),
+  /** At most 5 questions with the most wrong attempts. */
+  topWrong: z.array(
+    z.object({ kind: z.enum(["CHECK", "REVIEW"]), text: z.string(), wrongAttempts: z.number().int(), lastAt: Iso }),
+  ),
+  reliability: z.object({
+    questions: z.number().int(),
+    readFixedByKid: z.number().int(),
+    cannotGrade: z.number().int(),
+    unreadable: z.number().int(),
+  }),
+  /** Minutes per day = completedAt − startedAt of finished sessions, each session at most 60. */
+  studyMinutesDaily: z.array(z.object({ day: Day, minutes: z.number().int() })),
+});
+export type Stats = z.infer<typeof Stats>;
+
+// ---------- App-wide numbers (server-sync) ----------
+
+/** GET /api/web/ai-usage?days=30 — AI calls are not per child. */
+export const AiUsageReport = z.object({
+  daily: z.array(
+    z.object({ day: Day, calls: z.number().int(), errors: z.number().int(), costMicroUsd: z.number().int() }),
+  ),
+  monthCostMicroUsd: z.number().int(),
+  limits: z.object({ dailyCalls: z.number().int(), monthlyUsd: z.number() }),
+  errorsByCode: z.array(z.object({ code: z.string(), count: z.number().int() })),
+});
+
+/** GET /api/web/app-events?limit=100 — crashes and other app errors, newest first. */
+export const AppEventList = z.object({
+  events: z.array(
+    z.object({
+      id: z.string(),
+      profileId: z.string().nullable(),
+      kind: AppEventKind,
+      detail: z.string(),
+      appVersion: z.string(),
+      at: Iso,
+    }),
+  ),
+});
+
+// ---------- Lessons (server-sync) ----------
+
+/** GET /api/web/lessons?status=PENDING_REVIEW (default) | READY | REJECTED */
+export const LessonSummary = z.object({
+  id: z.string(),
+  profileId: z.string(),
+  nickname: z.string(),
+  subject: Subject,
+  title: z.string(),
+  status: LessonStatus,
+  extracted: z.boolean(),
+  submittedAt: Iso.nullable(),
+  pageCount: z.number().int(),
+  itemCount: z.number().int(),
+});
+export const LessonList = z.object({ lessons: z.array(LessonSummary) });
+
+/** GET /api/web/lessons/:id */
+export const LessonDetail = z.object({
+  lesson: LessonSummary.extend({ sourceText: z.string(), reviewedAt: Iso.nullable(), decidedBy: z.string().nullable() }),
+  pages: z.array(z.object({ id: z.string(), url: z.string() })),
+  /** The AI proposals (PENDING_REVIEW). null when the lesson was sent unread. */
+  draft: z.object({ imageQuality: ImageQuality, items: z.array(DraftItem) }).nullable(),
+  /** Final items (READY). */
+  items: z.array(ReviewItemDto),
+});
+
+/** POST /api/web/lessons/:id/approve → DecisionAnswer, or 409 AlreadyDecidedBody */
+export const WebApproveRequest = z.object({
+  decisionId: DecisionId,
+  title: z.string(),
+  subject: Subject,
+  items: z.array(DecisionItem).min(1).max(30),
+});
+/** POST /api/web/lessons/:id/reject → DecisionAnswer, or 409 */
+export const WebRejectRequest = z.object({ decisionId: DecisionId });
+
+// ---------- Help requests (server-sync) ----------
+
+/** GET /api/web/help?status=OPEN (default) | RESOLVED */
+export const HelpSummary = z.object({
+  id: z.string(),
+  profileId: z.string(),
+  nickname: z.string(),
+  reason: HelpReason,
+  status: HelpStatus,
+  createdAt: Iso,
+  questionLabel: z.string().nullable(),
+  questionType: QuestionType.nullable(),
+});
+export const HelpList = z.object({ requests: z.array(HelpSummary) });
+
+/** GET /api/web/help/:id */
+export const HelpDetail = z.object({
+  request: HelpSummary.extend({
+    sessionId: z.string().nullable(),
+    note: z.string().nullable(),
+    verdict: z.enum(["CORRECT", "INCORRECT"]).nullable(),
+    questionPatch: QuestionPatch.nullable(),
+    decidedBy: z.string().nullable(),
+    resolvedAt: Iso.nullable(),
+  }),
+  grade: z.number().int(),
+  question: QuestionView.nullable(),
+  photos: z.array(PhotoRef),
+  /**
+   * For math types: what the code says about the kid's answer, so the web can warn before "Đúng"
+   * (same rule as ParentViewModel.onMarkCorrect). line = the math line as the tablet shows it.
+   */
+  mathCheck: z
+    .object({ kind: z.enum(["CORRECT", "INCORRECT", "CANNOT_PARSE"]), expected: z.string().nullable(), line: z.string() })
+    .nullable(),
+});
+
+/** POST /api/web/help/:id/correct | /wrong | /regrade | /resolve-page → DecisionAnswer, or 409 */
+export const WebHelpCorrect = z.object({ decisionId: DecisionId });
+export const WebHelpWrong = z.object({ decisionId: DecisionId, note: z.string().max(500) });
+export const WebHelpRegrade = z.object({ decisionId: DecisionId, answer: z.string().min(1).max(500) });
+export const WebHelpResolvePage = z.object({ decisionId: DecisionId, note: z.string().max(500) });
+
+// ---------- Settings (server-sync) ----------
+
+/** GET /api/web/profiles */
+export const ProfileList = z.object({
+  profiles: z.array(z.object({ id: z.string(), nickname: z.string(), grade: z.number().int() })),
+});
+/** PATCH /api/web/profiles/:id → DecisionAnswer */
+export const WebProfileUpdate = z.object({
+  decisionId: DecisionId,
+  nickname: z.string().min(1).max(20),
+  grade: z.number().int().min(1).max(5),
+});
+/** PUT /api/web/pin → DecisionAnswer. The browser computes salt + hash (PinHasher.kt rules). */
+export const WebPinSet = z.object({
+  decisionId: DecisionId,
+  salt: z.base64(),
+  hash: z.base64(),
+  iterations: z.number().int().min(100_000).max(1_000_000),
+});
+/** GET /api/web/devices → { devices: DeviceInfo[] }; POST /api/web/devices/:id/revoke → 204 */
+export const DeviceList = z.object({ devices: z.array(DeviceInfo) });

@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2023"],
+    "types": ["@cloudflare/workers-types", "node", "vitest/globals"]
+  },
+  "include": ["src/worker", "src/shared", "src/types.d.ts", "test", "scripts", "eval", "vite.config.ts", "vitest.config.ts", "drizzle.config.ts"],
+  "exclude": ["test/web"]
+}

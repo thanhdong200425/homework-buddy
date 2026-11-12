@@ -1,0 +1,255 @@
+# homework-buddy v2 contract
+
+The rules every agent follows. Shapes are in code:
+
+- `server/src/shared/api.ts` — device API, AI results, decisions, sync (zod).
+- `server/src/shared/web-api.ts` — web dashboard API (zod).
+- `server/src/worker/db/schema.ts` — Postgres tables (Drizzle). Migration: `server/drizzle/`.
+- `app/src/main/kotlin/com/dong/homeworkbuddy/core/remote/Backend.kt` — the tablet's client interface.
+
+Plan: `docs/plans/plan-v2-remote.md`. If the plan and this file differ, this file wins. If both are
+silent, do not invent product behavior: write the question in your report.
+
+Do not change the 4 files above, `server/src/worker/index.ts`, `server/package.json`, or the
+Android shared files (`AppContainer.kt`, `HomeworkBuddyApp.kt`, `MainActivity.kt`,
+`gradle/libs.versions.toml`). Write what you need changed there in your final report.
+
+## 1. Ownership
+
+| Agent | Owns (create/edit only these) |
+|---|---|
+| server-core | `src/worker/auth/**`, `src/worker/photos.ts`, `src/worker/ai/budget.ts`, `src/worker/notify/**`, `src/worker/sync/bootstrap.ts`, `scripts/**`, tests `test/core/**` |
+| server-ai | `src/worker/ai/**` (not `budget.ts`), `src/worker/grading/**`, `src/worker/stats/streak.ts`, `eval/**`, `test/fixtures/**`, tests `test/ai/**`, Kotlin `app/src/test/.../shared/SharedFixturesTest.kt` |
+| server-sync | `src/worker/sync/**` (not `bootstrap.ts`), `src/worker/decisions.ts`, `src/worker/web/**`, `src/worker/stats/queries.ts`, tests `test/sync/**` |
+| web | `src/web/**`, `index.html`, tests `test/web/**` |
+| android-ai | `core/remote/**` (not `Backend.kt`), `core/ai/**`, `core/common/ErrorReporter.kt`, `feature/help/**`, `feature/review/AddLesson*`, `feature/review/LessonGrounding*` (delete), `feature/review/*Notify*`, `feature/debug/**`, `app/build.gradle.kts`, `tools/mock_claude_server.py`, their tests |
+| android-sync | `core/data/**`, `core/sync/**`, `feature/parent/**`, `feature/check/RoomCheckRepository.kt` (bootstrap before seeding), their tests incl. `androidTest` |
+
+Stub files from the contract step say `OWNER:` at the top. Keep their exported names and
+signatures; replace the bodies.
+
+## 2. Auth
+
+- **Device:** `Authorization: Bearer <token>`. Token = 32 random bytes, base64url. Server stores
+  hex SHA-256 in `devices.token_hash`. Revoked or unknown → `401 DEVICE_REVOKED` / `401 UNAUTHENTICATED`.
+  `requireDevice` updates `devices.last_seen_at` at most once per minute (fewer DB writes).
+- **Web:** Google Identity Services ID token → `POST /api/web/auth/google`. Verify with `jose`
+  (`createRemoteJWKSet("https://www.googleapis.com/oauth2/v3/certs")`), `aud = GOOGLE_CLIENT_ID`,
+  `iss ∈ {accounts.google.com, https://accounts.google.com}`, `email_verified = true`,
+  `email` equals `ALLOWED_EMAIL` (case-insensitive). Then cookie
+  `hb_session=<32 random bytes base64url>; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`.
+  `web_sessions.id_hash` = hex SHA-256. Local dev on `http://localhost` may drop `Secure`.
+- **CSRF:** every non-GET `/api/web/*` request (also `/auth/logout`) needs header `X-HB: 1` and an
+  `Origin` equal to `PUBLIC_ORIGIN` (or `http://localhost:8787` when `PUBLIC_ORIGIN` is localhost).
+  Else `403 FORBIDDEN`.
+- `index.ts` applies `requireDevice` to `/api/device/*` and `requireWebSession` to `/api/web/*`
+  except `/api/web/auth/*`. Routers assume `c.var.device` / `c.var.session` are set.
+
+## 3. Errors
+
+- Envelope `{ code, message, ...extra }`, status from `ERROR_STATUS` (`src/worker/http/errors.ts`).
+  Use `fail(c, code, message)`.
+- Messages are for logs and the web; never put child text, secrets or SQL in them.
+- Logs (`console.*`): only error names, codes, ids and numbers. Never child text, tokens, emails.
+- Tablet mapping: see `Backend.kt`.
+
+## 4. Photos (server-core)
+
+- `PUT /api/device/photos/:id` — `Content-Type: image/jpeg`, `Content-Length` required, ≤ 8 MB
+  (8 388 608), id matches `^[A-Za-z0-9_-]{1,64}$`. Else `400 INVALID_BODY`. Stream the body:
+  `env.PHOTOS.put("photos/<id>.jpg", c.req.raw.body, { httpMetadata: { contentType: "image/jpeg" } })`.
+  Never read the bytes (10 ms CPU). Same id again overwrites. Answer `204`.
+- `signedImageUrl(env, id, now)` → `${PUBLIC_ORIGIN}/img/<id>/<exp>/<sig>`; `exp` = unix seconds,
+  now + 600; `sig` = base64url(HMAC-SHA256(`IMAGE_URL_SECRET`, `"<id>.<exp>"`)).
+- `GET /img/:id/:exp/:sig` — expired or bad sig → `403`. Missing → `404`. Else stream the object,
+  `Content-Type: image/jpeg`, `Cache-Control: no-store`. No auth (Claude fetches it).
+- `GET /api/web/photos/:id` — session; stream with `Cache-Control: private, max-age=3600`; `404` when
+  gone (R2 lifecycle deletes `photos/` after 90 days).
+- `photoExists(env, id)` — `env.PHOTOS.head(...) !== null`.
+
+## 5. AI tasks (server-ai)
+
+Routes under `/api/device/ai/` (bodies in `api.ts`):
+
+| Route | Kind | Prompt | Images (in this order) | max_tokens | Result |
+|---|---|---|---|---|---|
+| `read` | READ | `read_v1` | task photos, then answer photos | 12000 | `ReadResult` |
+| `read-single` | READ_SINGLE | `read_single_v1` | the one photo | 6000 | `ReadResult` |
+| `grade` | GRADE | `grade_v1` | none | 4000 | `GradeResult` |
+| `extract-lesson` | EXTRACT_LESSON | `extract_lesson_v1` | pages in order | 16000 | `LessonExtract` (grounded, ids) |
+| `grade-review` | GRADE_REVIEW | `grade_review_v1` | none | 3000 | `ReviewGrade` |
+
+- Copy the 6 prompt files from `app/src/main/assets/prompts/` to `src/worker/ai/prompts/` unchanged.
+  Fill placeholders exactly like `PromptTemplates` in `core/ai/PromptStore.kt` (same defaults
+  "(không có)", "(em chưa trả lời)", the Vietnamese subject names). System prompt =
+  `system_child_safety.md` for every task.
+- Schemas: static JSON files in `src/worker/ai/schemas/` equal to `JsonSchemas` /
+  `LessonJsonSchemas` in Kotlin (`additionalProperties: false`, every field required, extract
+  `origin` only BOOK/GENERATED). No zod→JSON-schema conversion per request.
+- Request: `@anthropic-ai/sdk`, `messages.create`, model **`claude-haiku-5-5` only** (no setting, no
+  fallback), `output_config: { effort: "low", format: { type: "json_schema", schema } }`,
+  `{ timeout: 120_000, maxRetries: 1 }`. Images: `{ type: "image", source: { type: "url", url } }`
+  with `signedImageUrl`. Text block last. No temperature/top_p/top_k. Build the client per request
+  (`c.var.anthropic` in tests); `baseURL: env.ANTHROPIC_BASE_URL` when set.
+- Answer handling: `stop_reason === "refusal"` → `AI_REFUSED`; `"max_tokens"` → `AI_TRUNCATED`;
+  read only `text` blocks (ignore thinking); `JSON.parse` + zod → else `AI_BAD_RESPONSE`.
+  SDK errors: 429 → `AI_RATE_LIMITED`; 5xx/overloaded/connection/timeout → `AI_BUSY`; other → `AI_BAD_RESPONSE`.
+- Cost: `cost_micro_usd` = round((input × 100 000 + output × 500 000) / 1 000 000); when input >
+  100 000 tokens use 500 000 / 2 500 000 (copy of `CostTable.kt`).
+- **Before calling Claude** (normal status codes):
+  1. zod body → `400 INVALID_BODY`.
+  2. `ai_calls` by `task_id`: finished ok → answer the saved result again (200 envelope, same usage);
+     running (`ok IS NULL`, created < 3 min ago) → `409 TASK_RUNNING`; failed or stale → run again
+     (update the same row).
+  3. every photo exists (`photoExists`) → else `409 PHOTO_MISSING`.
+  4. `reserveAiCall(deps)` → `"exceeded"` → `429 BUDGET_EXCEEDED`.
+  5. insert/update the `ai_calls` row with `ok = NULL`.
+- **Then** answer `200` with a streamed body: write `" "` every 20 s while waiting, then one JSON
+  line: `{ ok: true, result, usage }` or `{ ok: false, code, message }`. Set `c.set("dbHeld", true)`
+  and call `c.var.closeDb()` when the stream ends. Update `ai_calls` (tokens, cost, duration, ok,
+  error_code, result, finished_at) before closing.
+- `extract-lesson`: ground the raw result with `grounding.ts` (port of `LessonGrounding.kt`: NFC,
+  lowercase, non-letter/digit/mark → space, quote must match whole words, blank question/answer/quote
+  dropped, max 8), give each item `id = crypto.randomUUID()`, upsert `lesson_drafts` by `lessonId`
+  (replace items), then answer. UNREADABLE results are also stored (items empty).
+- `runGrade(deps, input)` — the `grade` task for the `help.regrade` decision (taskId
+  `"decision:<decisionId>"`, deviceId null for web). Same budget and logging.
+- Usage `model` = the model id that answered (`message.model`).
+
+## 6. Sync push (server-sync) — `POST /api/device/sync/push`
+
+- Body `PushRequest`, ≤ 100 rows, ≤ 128 KB (`Content-Length` check before parsing; else `400`).
+- `row` keys are the Room column names; values as SQLite stores them (epoch millis INTEGER,
+  booleans 0/1, enums TEXT, `*Json` columns are JSON text, `dueDate` = epoch day). Every row also
+  has `_rowid`. Validate each table's row with zod; a bad row is **not acked** and is logged by
+  table+id only (so the tablet keeps it and we can fix the server).
+- Apply in one transaction, tables in this order: profiles, check_sessions, review_sessions,
+  lessons, app_events, photos, questions, lesson_pages, review_items, attempts, review_attempts,
+  help_requests. Deletes after upserts, in reverse order.
+- **Newer-only:** write a row only when the stored `src_install` differs from `installId`, or the
+  stored `src_seq` < `seq`. Older rows are acked and ignored.
+- Ack key `${table}:${id}:${seq}` for every stored or ignored row.
+
+| Table | Upsert writes | Delete |
+|---|---|---|
+| profiles | insert only (nickname, grade) — existing row unchanged | ignored |
+| check_sessions, review_sessions | all columns | allowed |
+| photos | id, session_id, kind (no path) | allowed |
+| questions | all columns (`mathJson`→math, `unsureJson`→unsure, `confirmedMathJson`→confirmed_math, `hintsJson`→hints, booleans) | allowed (re-read makes new ids) |
+| attempts, review_attempts, app_events | all columns | allowed |
+| help_requests | kid columns: profile, session, question, reason, created_at, seen_by_kid; `status` only while the server row is OPEN and the tablet says OPEN. Never the decision columns. `notifyResult`/`notifiedAt`/`resolvedAt`/`parentNote` from the tablet are ignored | ignored |
+| lessons | kid columns: subject, title, source_text, extracted, created_at, submitted_at; on insert also status (PENDING_REVIEW, or READY/REJECTED only from bootstrap/backfill rows). Never `status`/`reviewed_at` on update | ignored |
+| lesson_pages | insert only, `page_order = _rowid` | ignored |
+| review_items | only box, due_date (epoch day → date), last_result_correct, for an existing id | ignored |
+
+- New help request (status OPEN) → `queueNotification({ kind: "HELP", targetId, text: await messageFor(...) })`.
+  New lesson PENDING_REVIEW → kind `LESSON_REVIEW` (extracted) or `LESSON_UNREAD` (not extracted).
+- `devices.last_sync_at = now` after a push.
+
+## 7. Decisions (server-sync) — `applyDecision(deps, decision, source)`
+
+- `source` = `"web"` or the device id. Used for `decided_by` and `change_feed.source`.
+- **Idempotent:** if `change_feed.decision_id` exists → answer the same `DecisionAnswer` again.
+- **First wins:** one conditional UPDATE per kind; 0 rows → `already_decided` with the winning
+  change (the change_feed row of the target's current decision). `404 NOT_FOUND` for an unknown target.
+- On success, in the same transaction: write `change_feed` (payload = `Change`), then after commit
+  `HB_KV.put("head", String(seq))`.
+
+| Kind | Condition | Writes | Change |
+|---|---|---|---|
+| lesson.approve | `status = PENDING_REVIEW` | status READY, title, subject, reviewed_at, decision_*; replace review_items: id = item.id or new UUID, position = index, box = 1, due_date null, created_order = reviewedAtMillis × 1000 + index (copy of `RoomLessonRepository.approve`) | `LESSON_DECIDED` with items |
+| lesson.reject | `status = PENDING_REVIEW` | status REJECTED, reviewed_at, decision_* | `LESSON_DECIDED`, items [] |
+| help.correct | `status = OPEN` and has a question | verdict CORRECT, patch `{status: CORRECT, outcome: BY_PARENT, hints: [], messageForKid: "Anh/chị đã xem: em làm đúng rồi!"}`, note "" | `HELP_RESOLVED` |
+| help.wrong | `status = OPEN` and has a question | verdict INCORRECT, patch `{status: INCORRECT, outcome: null, hints: <question.hints>, messageForKid: note or "Anh/chị đã xem: câu này chưa đúng."}`, note | `HELP_RESOLVED` |
+| help.regrade | `status = OPEN` and has a question | port of `ParentViewModel.regrade`: math types → `checkArithmetic` on the answer put in the blank (port `withAnswer`, `mathLine`, `MathHints.hintsFor`); CANNOT_PARSE or other types → `runGrade`. CORRECT/INCORRECT → patch like `graded(...)`, note "Anh/chị đã sửa chữ app đọc." CANNOT_GRADE or AI error → `applied: false`, nothing written, message "AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé." | `HELP_RESOLVED` |
+| help.resolve_page | `status = OPEN` and **no** question | note, verdict null, patch null | `HELP_RESOLVED` |
+| profile.update | profile exists (no first-wins: last one wins) | nickname, grade, updated_at | `PROFILE_UPDATED` |
+| pin.set | none | nothing but the feed | `PIN_SET` |
+
+- The question of a help request = `questions` row by `help_requests.question_id` (kid data). The
+  server never changes `questions`; the patch lives in `help_requests.question_patch`.
+- `POST /api/device/decisions` → 200 `DecisionAnswer`, 409 `AlreadyDecidedBody`, 404, 400.
+
+## 8. Pull — `GET /api/device/sync/pull?after=<seq>`
+
+1. `head = HB_KV.get("head")`. If `head` exists and `Number(head) <= after` → `{ changes: [], cursor: after }`
+   **without any Postgres query** (keeps Neon asleep).
+2. Else `change_feed` rows with `seq > after` and `source != <device id>`, order by seq, limit 200.
+   `cursor` = the highest seq looked at (also the caller's own rows), or `after` when none.
+3. PIN privacy: set `payload.salt/hash = null` for `PIN_SET` rows with `seq <= after` (the tablet
+   already has them). Do it in the same request, it is one UPDATE.
+
+## 9. Bootstrap (server-core) — `GET /api/device/bootstrap`
+
+`BootstrapAnswer`: all profiles, READY lessons, their review_items (dueDate as epoch day), cursor =
+`max(change_feed.seq)` or 0. No PIN, no history.
+
+## 10. Telegram (server-core)
+
+- Texts: copy `helpMessage`, `pageHelpMessage`, `lessonReviewMessage`, `unreadLessonMessage`,
+  `shortName`, `subjectName` from `feature/help/TelegramNotifier.kt`, and add one last line
+  `Mở: <PUBLIC_ORIGIN>` (help → `/help/<id>`, lesson → `/lessons/<id>`). Nicknames only, no photos.
+- Send: `POST https://api.telegram.org/bot<token>/sendMessage` `{chat_id, text}`; ok → `sent_at`.
+  Failure → `attempts + 1`, `last_error` (status only), `HB_KV.put("tg_pending", "1")`.
+- Cron: `HB_KV.get("tg_pending")` null → return (no DB). Else resend rows with `sent_at IS NULL AND attempts < 5`,
+  delete the flag when none are left.
+- P1 only: `POST /api/device/notify` (`NotifyRequest`) → `queueNotification` with the given text.
+
+## 11. Budget (server-core)
+
+- Daily: `INSERT INTO ai_budget_daily(day, calls) VALUES ($vnToday, 1) ON CONFLICT (day) DO UPDATE
+  SET calls = ai_budget_daily.calls + 1 WHERE ai_budget_daily.calls < $limit RETURNING calls` — no
+  row → exceeded.
+- Monthly: `sum(cost_micro_usd)` of `ai_calls` since the 1st of the Vietnam month ≥ limit × 1 000 000 → exceeded.
+- Postgres error → `"ok"` + `console.warn("budget_check_failed")`.
+
+## 12. Stats and streak (server-sync uses server-ai's functions)
+
+- Vietnam time everywhere (`AT TIME ZONE 'Asia/Ho_Chi_Minh'`). Week starts Monday.
+- Final result of a check question = `help_requests.question_patch` (latest RESOLVED request of the
+  question) if any, else the question's own status/outcome. firstTry = FIRST_TRY; afterHelp =
+  AFTER_HINT/AFTER_GUIDANCE; byParent = BY_PARENT; wrong = INCORRECT or NEEDS_HELP.
+- Check subject: READING → TIENG_VIET, OTHER → KHAC, others → TOAN. Review subject = lesson subject.
+- Review attempt result per (session, item): CORRECT on the first attempt = firstTry; CORRECT later =
+  afterHelp; never CORRECT = wrong.
+- Streak: `currentStreak(doneDays, today)` from `stats/streak.ts`; doneDays = Vietnam dates of
+  `completed_at` of check and review sessions.
+
+## 13. Tablet side
+
+- `Backend` (Kotlin) is the only HTTP path to the Worker. OkHttp stays on 4.12.0. readTimeout 30 s,
+  callTimeout 130 s. `BuildConfig.SERVER_URL`, `BuildConfig.DEVICE_TOKEN` from `local.properties`
+  keys `server.url`, `server.deviceToken`; debug overrides `-PserverUrl=… -PdeviceToken=…`.
+- taskId: one `UUID` per logical AI call. HomeworkAi reuses it for its own retries (TASK_RUNNING:
+  wait 10 s and try again, at most 12 times). A new tap by the child is a new task.
+- `core/ai/AiTypes.kt`: `data class PreparedImage(val photoId: String, val jpeg: ByteArray, val width: Int, val height: Int)`;
+  `ImagePreparer.prepare(file)` sets `photoId = file.nameWithoutExtension` (the id of `photos` /
+  `lesson_pages`). android-sync calls it too, for photos the SyncWorker uploads.
+- `LessonAi.extractLesson(lessonId: String, pages: List<PreparedImage>, grade: Int)`. `ExtractedItem`
+  gets `val id: String = ""`; the server always fills it. The tablet no longer runs
+  `LessonGrounding` (the server does) and stores the items with these ids (AddLessonViewModel, and
+  ParentViewModel's re-read).
+- ParentViewModel's "Sửa chữ rồi chấm lại" sends the `help.regrade` decision; it no longer calls
+  `HomeworkAi.grade` itself.
+- Photos: upload the prepared JPEG (ImagePreparer output) before the AI call; remember uploads in
+  `photo_uploads` (android-sync creates the table; android-ai uses it through a small
+  `PhotoUploads` interface in `core/remote/`, implemented by android-sync in `core/sync/`).
+- Decisions on the tablet: call `POST /api/device/decisions` first; change local data only after
+  the answer (with `applying = 1`). Network error → message "Chưa gửi được, kiểm tra mạng rồi thử
+  lại." and no change. `ALREADY_DECIDED` → apply the winner + notice "Bài này đã được xử lý trên web"
+  / "Câu này đã được xử lý trên web".
+- Outbox triggers: DELETE + plain INSERT (never INSERT OR REPLACE), `nextSeq` only grows, `applying`
+  set/cleared inside the same write transaction and reset to 0 in `onOpen`, triggers created in
+  `MIGRATION_3_4` and `Callback.onCreate`, backfill in the migration, no deletes queued for
+  lesson_pages/review_items, review_items only on UPDATE OF box/dueDate/lastResultCorrect, profiles
+  only on INSERT, lessons skip DRAFT, DRAFT → other status queues its pages.
+- SyncWorker reads outbox + rows in one read transaction (`SELECT rowid AS _rowid, *`), batches of
+  ≤ 100 rows / ≤ 128 KB, deletes only acked entries whose seq is unchanged.
+- `app_events.detail`: error class name + short code only. Never child text, never a token.
+
+## 14. Done check
+
+- server: `cd server && npm run verify` (typecheck + vitest + build). No network in tests.
+- Android: `./gradlew testDebugUnitTest lintDebug spotlessCheck` (+ `connectedDebugAndroidTest`
+  for `core.data` and `core.sync` on the emulator, integrator runs it).
+- Tests never call real Claude, Telegram, Google or Neon.

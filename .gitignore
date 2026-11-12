@@ -48,3 +48,9 @@ google-services.json
 
 # Python
 __pycache__/
+
+# server/ (Cloudflare Worker + web). Local secrets live in server/.dev.vars (ignored by the pattern above too).
+server/node_modules/
+server/dist/
+server/.wrangler/
+server/.dev.vars

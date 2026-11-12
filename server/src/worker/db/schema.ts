@@ -1,0 +1,364 @@
+// Postgres tables. Owner: the contract (server/CONTRACT.md). Agents do not change this file;
+// they ask for a change in their report, and the integrator adds it with a new migration.
+//
+// Two kinds of tables:
+// 1. Mirrors of the tablet's Room tables (kid data). The id is the tablet's UUID (text).
+//    Every mirror row has src_install + src_seq: the server writes a pushed row only when the
+//    install id differs or the seq is newer (pushes can arrive out of order).
+//    Only FKs to profiles. Other references are plain indexed columns, so kid history is never
+//    rejected because a parent row is missing or arrived in a later batch.
+// 2. Server-only tables (devices, sessions, AI calls, budget, notifications, drafts, change feed).
+//
+// Times are timestamptz. The tablet sends epoch millis; sync code converts them.
+
+import {
+  bigint,
+  bigserial,
+  boolean,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
+
+/** Columns every mirror table has. */
+const source = {
+  srcInstall: text("src_install").notNull(),
+  srcSeq: bigint("src_seq", { mode: "number" }).notNull(),
+  syncedAt: ts("synced_at").notNull().defaultNow(),
+};
+
+// ---------------------------------------------------------------------------------------------
+// Mirrors of tablet tables
+// ---------------------------------------------------------------------------------------------
+
+/** Tablet table `profiles`. Row sync only inserts; edits go through the `profile.update` decision. */
+export const profiles = pgTable("profiles", {
+  id: text("id").primaryKey(),
+  nickname: text("nickname").notNull(),
+  grade: integer("grade").notNull(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+  ...source,
+});
+
+/** Tablet table `check_sessions`. */
+export const checkSessions = pgTable(
+  "check_sessions",
+  {
+    id: text("id").primaryKey(),
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    startedAt: ts("started_at").notNull(),
+    completedAt: ts("completed_at"),
+    ...source,
+  },
+  (t) => [index("check_sessions_profile_idx").on(t.profileId, t.startedAt)],
+);
+
+/** Tablet table `photos` (no `path`: the R2 key is `photos/<id>.jpg`). */
+export const photos = pgTable(
+  "photos",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id").notNull(),
+    kind: text("kind").notNull(), // TASK | ANSWER | FIX
+    ...source,
+  },
+  (t) => [index("photos_session_idx").on(t.sessionId)],
+);
+
+/** Tablet table `questions`. Purely kid-owned: the parent's result lives in `help_requests`. */
+export const questions = pgTable(
+  "questions",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id").notNull(),
+    questionIndex: integer("question_index").notNull(),
+    label: text("label").notNull(),
+    type: text("type").notNull(), // QuestionType
+    taskText: text("task_text").notNull(),
+    passageText: text("passage_text").notNull(),
+    readAnswer: text("read_answer").notNull(),
+    math: jsonb("math").notNull(), // MathItem
+    unsure: jsonb("unsure").notNull(), // string[]
+    confirmedAnswer: text("confirmed_answer"),
+    confirmedMath: jsonb("confirmed_math"), // MathItem | null
+    readFixedByKid: boolean("read_fixed_by_kid").notNull(),
+    status: text("status").notNull(), // QuestionStatus
+    outcome: text("outcome"), // Outcome | null
+    helpLevel: integer("help_level").notNull(),
+    hints: jsonb("hints").notNull(), // string[]
+    messageForKid: text("message_for_kid").notNull(),
+    wrongAttempts: integer("wrong_attempts").notNull(),
+    ...source,
+  },
+  (t) => [index("questions_session_idx").on(t.sessionId)],
+);
+
+/** Tablet table `attempts`. */
+export const attempts = pgTable(
+  "attempts",
+  {
+    id: text("id").primaryKey(),
+    questionId: text("question_id").notNull(),
+    answer: text("answer").notNull(),
+    source: text("source").notNull(), // AttemptSource
+    correct: boolean("correct"),
+    at: ts("at").notNull(),
+    ...source,
+  },
+  (t) => [index("attempts_question_idx").on(t.questionId)],
+);
+
+/**
+ * Tablet table `help_requests` plus the decision columns.
+ * Row sync writes only the kid columns (profile, session, question, reason, created_at, seen_by_kid,
+ * and status only while the server row is still OPEN). Decisions write the rest.
+ */
+export const helpRequests = pgTable(
+  "help_requests",
+  {
+    id: text("id").primaryKey(),
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    sessionId: text("session_id"),
+    questionId: text("question_id"),
+    reason: text("reason").notNull(), // HelpReason
+    status: text("status").notNull(), // OPEN | RESOLVED
+    createdAt: ts("created_at").notNull(),
+    seenByKid: boolean("seen_by_kid").notNull(),
+    // Decision columns
+    verdict: text("verdict"), // CORRECT | INCORRECT | null (page request resolved without a question)
+    questionPatch: jsonb("question_patch"), // QuestionPatch (CONTRACT.md) | null
+    note: text("note"), // parentNote on the tablet
+    decisionId: uuid("decision_id"),
+    decidedBy: text("decided_by"), // "web" | device id
+    resolvedAt: ts("resolved_at"),
+    ...source,
+  },
+  (t) => [
+    index("help_requests_profile_idx").on(t.profileId, t.createdAt),
+    index("help_requests_status_idx").on(t.status),
+    index("help_requests_question_idx").on(t.questionId),
+  ],
+);
+
+/** Tablet table `lessons` (never DRAFT on the server). Decisions write status/reviewed_at/decision_*. */
+export const lessons = pgTable(
+  "lessons",
+  {
+    id: text("id").primaryKey(),
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    subject: text("subject").notNull(), // Subject
+    title: text("title").notNull(),
+    sourceText: text("source_text").notNull(),
+    status: text("status").notNull(), // PENDING_REVIEW | READY | REJECTED
+    extracted: boolean("extracted").notNull(),
+    createdAt: ts("created_at").notNull(),
+    submittedAt: ts("submitted_at"),
+    reviewedAt: ts("reviewed_at"),
+    decisionId: uuid("decision_id"),
+    decidedBy: text("decided_by"),
+    ...source,
+  },
+  (t) => [index("lessons_profile_idx").on(t.profileId), index("lessons_status_idx").on(t.status)],
+);
+
+/** Tablet table `lesson_pages`. Insert only. Page order = page_order (the tablet's SQLite rowid). */
+export const lessonPages = pgTable(
+  "lesson_pages",
+  {
+    id: text("id").primaryKey(),
+    lessonId: text("lesson_id").notNull(),
+    pageOrder: bigint("page_order", { mode: "number" }).notNull(),
+    ...source,
+  },
+  (t) => [index("lesson_pages_lesson_idx").on(t.lessonId, t.pageOrder)],
+);
+
+/**
+ * Final review items of READY lessons. Created by the server when a lesson is approved.
+ * The tablet only sends schedule updates (box, due_date, last_result_correct).
+ * AI proposals before approval live in `lesson_drafts.items`.
+ */
+export const reviewItems = pgTable(
+  "review_items",
+  {
+    id: text("id").primaryKey(),
+    lessonId: text("lesson_id").notNull(),
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    question: text("question").notNull(),
+    answer: text("answer").notNull(),
+    hint: text("hint").notNull(),
+    criteria: text("criteria").notNull(),
+    sourceQuote: text("source_quote").notNull(),
+    origin: text("origin").notNull(), // BOOK | GENERATED | PARENT
+    box: integer("box").notNull(),
+    dueDate: date("due_date", { mode: "string" }), // "YYYY-MM-DD", Vietnam date
+    lastResultCorrect: boolean("last_result_correct"),
+    createdOrder: bigint("created_order", { mode: "number" }).notNull(),
+    srcInstall: text("src_install"), // null until the tablet sends a schedule update
+    srcSeq: bigint("src_seq", { mode: "number" }),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("review_items_lesson_idx").on(t.lessonId), index("review_items_profile_idx").on(t.profileId)],
+);
+
+/** Tablet table `review_sessions`. */
+export const reviewSessions = pgTable(
+  "review_sessions",
+  {
+    id: text("id").primaryKey(),
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    startedAt: ts("started_at").notNull(),
+    completedAt: ts("completed_at"),
+    ...source,
+  },
+  (t) => [index("review_sessions_profile_idx").on(t.profileId, t.startedAt)],
+);
+
+/** Tablet table `review_attempts`. */
+export const reviewAttempts = pgTable(
+  "review_attempts",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id").notNull(),
+    itemId: text("item_id").notNull(),
+    answer: text("answer").notNull(),
+    source: text("source").notNull(), // AnswerSource
+    verdict: text("verdict"), // Verdict | null
+    note: text("note").notNull(),
+    at: ts("at").notNull(),
+    ...source,
+  },
+  (t) => [index("review_attempts_session_idx").on(t.sessionId), index("review_attempts_item_idx").on(t.itemId)],
+);
+
+/** New tablet table `app_events`: crashes, network errors and other app errors. */
+export const appEvents = pgTable(
+  "app_events",
+  {
+    id: text("id").primaryKey(),
+    profileId: text("profile_id"),
+    kind: text("kind").notNull(), // CRASH | NETWORK | PHOTO_SAVE | AI_CLIENT | OTHER
+    detail: text("detail").notNull(), // no child text, no secrets (CONTRACT.md)
+    appVersion: text("app_version").notNull(),
+    at: ts("at").notNull(),
+    ...source,
+  },
+  (t) => [index("app_events_at_idx").on(t.at)],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Server-only tables
+// ---------------------------------------------------------------------------------------------
+
+/** One row per tablet build token. Only the SHA-256 of the token is stored. */
+export const devices = pgTable("devices", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull().unique(), // hex SHA-256
+  createdAt: ts("created_at").notNull().defaultNow(),
+  lastSeenAt: ts("last_seen_at"),
+  lastSyncAt: ts("last_sync_at"),
+  revokedAt: ts("revoked_at"),
+});
+
+/** Web login sessions. The cookie holds a random id; the table holds only its SHA-256. */
+export const webSessions = pgTable("web_sessions", {
+  idHash: text("id_hash").primaryKey(),
+  email: text("email").notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  expiresAt: ts("expires_at").notNull(),
+  lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
+});
+
+/**
+ * Every Claude call, keyed by the tablet's taskId (or "web:<decisionId>" for a web regrade).
+ * ok = null while the call runs. result keeps the parsed answer so a retry with the same taskId
+ * gets it without a second (billed) call. error_code has only our code, never child text.
+ */
+export const aiCalls = pgTable(
+  "ai_calls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    taskId: text("task_id").notNull(),
+    deviceId: uuid("device_id"),
+    kind: text("kind").notNull(), // READ | READ_SINGLE | GRADE | EXTRACT_LESSON | GRADE_REVIEW
+    promptVersion: text("prompt_version").notNull(), // for example "read_v1"
+    model: text("model").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    costMicroUsd: bigint("cost_micro_usd", { mode: "number" }).notNull().default(0),
+    durationMs: integer("duration_ms"),
+    ok: boolean("ok"),
+    errorCode: text("error_code"),
+    result: jsonb("result"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [uniqueIndex("ai_calls_task_idx").on(t.taskId), index("ai_calls_created_idx").on(t.createdAt)],
+);
+
+/** Daily AI call counter for the budget guard. day = Vietnam date. */
+export const aiBudgetDaily = pgTable("ai_budget_daily", {
+  day: date("day", { mode: "string" }).primaryKey(),
+  calls: integer("calls").notNull(),
+});
+
+/** Telegram messages. One row per (kind, target), so each event sends at most one message. */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    kind: text("kind").notNull(), // HELP | LESSON_REVIEW | LESSON_UNREAD
+    targetId: text("target_id").notNull(),
+    text: text("text").notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    sentAt: ts("sent_at"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+  },
+  (t) => [uniqueIndex("notifications_target_idx").on(t.kind, t.targetId)],
+);
+
+/**
+ * The latest AI extraction of a lesson (grounded, items with server ids). Written by the
+ * extract-lesson task; a re-read replaces the row. Used as the proposal list when the lesson
+ * arrives as PENDING_REVIEW, and shown on the web "Duyệt bài" page.
+ */
+export const lessonDrafts = pgTable("lesson_drafts", {
+  lessonId: text("lesson_id").primaryKey(),
+  imageQuality: text("image_quality").notNull(),
+  subject: text("subject").notNull(),
+  title: text("title").notNull(),
+  sourceText: text("source_text").notNull(),
+  items: jsonb("items").notNull(), // DraftItem[] (CONTRACT.md)
+  taskId: text("task_id").notNull(),
+  extractedAt: ts("extracted_at").notNull().defaultNow(),
+});
+
+/**
+ * Every applied decision, in order. The tablet pulls rows with seq > its cursor.
+ * decision_id is unique, so a retried decision is found and answered the same way.
+ * source = "web" or the device id that made the decision; pull skips the caller's own rows.
+ */
+export const changeFeed = pgTable(
+  "change_feed",
+  {
+    seq: bigserial("seq", { mode: "number" }).primaryKey(),
+    decisionId: uuid("decision_id").notNull(),
+    kind: text("kind").notNull(), // LESSON_DECIDED | HELP_RESOLVED | PROFILE_UPDATED | PIN_SET
+    targetId: text("target_id").notNull(),
+    source: text("source").notNull(),
+    payload: jsonb("payload").notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("change_feed_decision_idx").on(t.decisionId)],
+);

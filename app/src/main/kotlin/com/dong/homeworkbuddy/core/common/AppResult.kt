@@ -34,6 +34,13 @@ sealed interface AppError {
 
     /** Any other error, for example HTTP 400 or 401. Not safe to retry without a change. */
     data class Unexpected(val detail: String) : AppError
+
+    /**
+     * Our server said no with a known error code (`server/CONTRACT.md`), for example
+     * `ALREADY_DECIDED`, `PHOTO_MISSING` or `TASK_RUNNING`. [body] is the raw JSON answer, so the caller
+     * can read extra fields (for example the decision that won).
+     */
+    data class Rejected(val code: String, val body: String) : AppError
 }
 
 inline fun <T, R> AppResult<T>.map(transform: (T) -> R): AppResult<R> = when (this) {
