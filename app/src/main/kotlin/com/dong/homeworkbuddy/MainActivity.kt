@@ -68,6 +68,10 @@ class MainActivity : ComponentActivity() {
                         }
                         container.checkRepository.profiles()
                     },
+                    // After a pull that changed something (for example a rename on the web), Home and KidMenu
+                    // read the database again. A reload never waits for the server.
+                    reloadProfiles = { container.checkRepository.profiles() },
+                    serverChanges = container.pullApplier.appliedBatches,
                     loadUnseenResults = { profileId -> container.helpRepository.unseenResolved(profileId) },
                     markResultsSeen = { ids -> container.helpRepository.markSeen(ids) },
                     loadProfile = { profileId -> container.lessonRepository.profile(profileId) },

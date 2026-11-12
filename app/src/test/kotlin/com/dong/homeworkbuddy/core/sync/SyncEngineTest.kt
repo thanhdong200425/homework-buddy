@@ -19,13 +19,15 @@ class SyncEngineTest {
     private val pins = FakePinSink()
     private val filesDir = File("files")
 
+    private val applier = PullApplier(changes, pins, reporter)
+
     private val engine = SyncEngine(
         store = store,
         remote = remote,
         uploads = uploads,
         jpegs = jpegs,
         filesDir = filesDir,
-        applier = PullApplier(changes, pins, reporter),
+        applier = applier,
         reporter = reporter,
         appVersion = "0.1.0",
     )
@@ -292,6 +294,19 @@ class SyncEngineTest {
 
         assertEquals(listOf("pull:0", "pull:200"), remote.events)
         assertEquals(210L, changes.cursor)
+    }
+
+    @Test
+    fun onlyPullPagesWithChangesMoveTheAppliedCount() = runTest {
+        // The foreground loop: a pull with a rename from the web, then two pulls with nothing new.
+        remote.pulls.addLast(AppResult.Ok(PullAnswer(listOf(entry(1, Change.ProfileUpdated("p1", "Bin", 4))), 1)))
+
+        engine.pull()
+        engine.pull()
+        engine.sync()
+
+        assertEquals(listOf("pull:0", "pull:1", "pull:1"), remote.events)
+        assertEquals(1L, applier.appliedBatches.value)
     }
 
     @Test

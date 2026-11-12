@@ -3,6 +3,10 @@ package com.dong.homeworkbuddy.core.sync
 import com.dong.homeworkbuddy.core.common.AppEventKind
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.common.ErrorReporter
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -26,11 +30,22 @@ fun interface PinSink {
  *   Why null is skipped: the server removes salt and hash after this tablet pulled past the row once.
  * - Skipped changes (see [ChangeStore.apply]) are reported to [reporter] after the commit. Why after:
  *   inside the transaction applying = 1, so the app_events row would not be synced.
+ * - [appliedBatches] goes up after the commit, so the open screen can read the new data.
  */
 class PullApplier(private val store: ChangeStore, private val pins: PinSink, private val reporter: ErrorReporter) :
     ChangeSink {
     private val pinLock = Mutex()
     private val appliedPins = mutableSetOf<String>()
+    private val batches = MutableStateFlow(0L)
+
+    /**
+     * Goes up by 1 after each pull page or decision answer that applied at least one change.
+     * Home and KidMenu read their data again when it changes (AppNavigation).
+     * - It does not change for an empty pull, or when every change was skipped.
+     * - Why a counter and not an event: a screen reads the count before it loads. Then it can see a
+     *   change that came during the load. An event sent at that time would be lost.
+     */
+    val appliedBatches: StateFlow<Long> = batches.asStateFlow()
 
     suspend fun cursor(): Long = store.pullCursor()
 
@@ -45,6 +60,8 @@ class PullApplier(private val store: ChangeStore, private val pins: PinSink, pri
     }
 
     private suspend fun afterCommit(entries: List<ChangeEntry>, skipped: List<String>) {
+        // [ChangeStore.apply] returns one kind for each skipped change.
+        if (entries.size > skipped.size) batches.update { it + 1 }
         skipped.forEach { kind -> reporter.record(AppEventKind.OTHER, "PullApplier:SKIPPED_$kind", null) }
         // Only the newest PIN counts. The older ones are replaced by it anyway.
         val pin = entries.lastOrNull { it.change is Change.PinSet } ?: return

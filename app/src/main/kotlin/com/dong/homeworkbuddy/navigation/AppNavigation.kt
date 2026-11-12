@@ -30,6 +30,7 @@ import com.dong.homeworkbuddy.feature.profile.AiNoticeScreen
 import com.dong.homeworkbuddy.feature.profile.KidMenuScreen
 import com.dong.homeworkbuddy.feature.profile.ProfileChooserScreen
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -81,6 +82,11 @@ data object AiTest : NavKey
  * - Leaving Check, Review or AddLesson goes back to the child's KidMenu.
  * - The ViewModel store decorator gives each Check, Review, AddLesson and ParentMode entry its own ViewModel.
  *   It is cleared when the entry is popped, so parent mode asks for the PIN again next time.
+ * - While Home or KidMenu is on top, it reads its data again when [serverChanges] goes up (for example
+ *   after a rename or an approved lesson on the web). KidResults does not: the parent's answers show
+ *   only when the child picks the profile.
+ * @param serverChanges goes up after the tablet applied changes from the server (PullApplier.appliedBatches).
+ * @param reloadProfiles the local profiles only, for a reload on [serverChanges]. No wait for the server.
  * @param loadUnseenResults RESOLVED help requests of this child that the child has not seen yet.
  * @param markResultsSeen called after the child taps "Tiếp tục" on KidResults.
  * @param loadProfile the child of a KidMenu entry. Null when it is gone.
@@ -95,6 +101,8 @@ data object AiTest : NavKey
 fun AppNavigation(
     /** Loads the profiles. Calls `onWaiting` each time it has to wait for the server (first start). */
     loadProfiles: suspend (onWaiting: () -> Unit) -> List<KidProfile>,
+    reloadProfiles: suspend () -> List<KidProfile>,
+    serverChanges: StateFlow<Long>,
     loadUnseenResults: suspend (profileId: String) -> List<HelpRequestDetail>,
     markResultsSeen: suspend (ids: List<String>) -> Unit,
     loadProfile: suspend (profileId: String) -> KidProfile?,
@@ -108,6 +116,8 @@ fun AppNavigation(
 ) {
     val backStack = rememberNavBackStack(Home)
     val currentLoadProfiles by rememberUpdatedState(loadProfiles)
+    val currentReloadProfiles by rememberUpdatedState(reloadProfiles)
+    val currentServerChanges by rememberUpdatedState(serverChanges)
     val currentLoadUnseen by rememberUpdatedState(loadUnseenResults)
     val currentMarkSeen by rememberUpdatedState(markResultsSeen)
     val currentLoadProfile by rememberUpdatedState(loadProfile)
@@ -138,11 +148,19 @@ fun AppNavigation(
             entryProvider = entryProvider {
                 entry<Home> {
                     // Loads again each time Home is on top: nicknames and grades can change in parent mode.
+                    // While on top, it reads the local profiles again after server changes (a rename on
+                    // the web). Only the first load waits for the server.
                     // The old list stays on screen while the new one loads.
                     val onTop = backStack.lastOrNull() == Home
                     var waitingForServer by remember { mutableStateOf(false) }
                     val profiles by produceState<List<KidProfile>?>(initialValue = null, onTop) {
-                        if (onTop) value = currentLoadProfiles { waitingForServer = true }
+                        if (onTop) {
+                            loadAndReloadOnChanges(
+                                changes = currentServerChanges,
+                                load = { value = currentLoadProfiles { waitingForServer = true } },
+                                reload = { value = currentReloadProfiles() },
+                            )
+                        }
                     }
                     ProfileChooserScreen(
                         profiles = profiles,
@@ -202,24 +220,31 @@ fun AppNavigation(
                 entry<KidMenu> { key ->
                     // Loads again each time KidMenu is on top: a review session or parent mode changes the count,
                     // and a finished check or review session changes the streak.
+                    // All three load again after server changes: a rename or an approved lesson on the web.
                     val onTop = backStack.lastOrNull() == key
                     val profile by produceState(initialValue = menuProfiles[key.profileId], key.profileId) {
-                        val loaded = currentLoadProfile(key.profileId)
-                        if (loaded != null) menuProfiles[key.profileId] = loaded
-                        value = loaded
+                        loadAndReloadOnChanges(currentServerChanges, load = {
+                            val loaded = currentLoadProfile(key.profileId)
+                            if (loaded != null) menuProfiles[key.profileId] = loaded
+                            value = loaded
+                        })
                     }
                     val dueCount by produceState(initialValue = dueCounts[key.profileId], onTop) {
                         if (onTop) {
-                            val count = currentLoadDueCount(key.profileId)
-                            dueCounts[key.profileId] = count
-                            value = count
+                            loadAndReloadOnChanges(currentServerChanges, load = {
+                                val count = currentLoadDueCount(key.profileId)
+                                dueCounts[key.profileId] = count
+                                value = count
+                            })
                         }
                     }
                     val streak by produceState(initialValue = streaks[key.profileId], onTop) {
                         if (onTop) {
-                            val loaded = loadStreakOrNull(currentLoadStreak, key.profileId)
-                            if (loaded != null) streaks[key.profileId] = loaded else streaks.remove(key.profileId)
-                            value = loaded
+                            loadAndReloadOnChanges(currentServerChanges, load = {
+                                val loaded = loadStreakOrNull(currentLoadStreak, key.profileId)
+                                if (loaded != null) streaks[key.profileId] = loaded else streaks.remove(key.profileId)
+                                value = loaded
+                            })
                         }
                     }
                     // Each choice checks that KidMenu is still on top, so a double tap opens only one screen.

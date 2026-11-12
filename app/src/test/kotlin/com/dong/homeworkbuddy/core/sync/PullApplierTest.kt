@@ -116,6 +116,49 @@ class PullApplierTest {
     }
 
     @Test
+    fun pullWithChangesMovesTheAppliedCountOnce() = runTest {
+        applier.applyPull(PullAnswer(listOf(entry(11, lesson), entry(12, help), entry(13, profile)), 13))
+
+        // One batch, not one per change: the open screen reads its data again once.
+        assertEquals(1L, applier.appliedBatches.value)
+    }
+
+    @Test
+    fun emptyPullDoesNotMoveTheAppliedCount() = runTest {
+        // The foreground loop pulls every 15 s. Most pulls bring nothing, and then no screen reloads.
+        applier.applyPull(PullAnswer(emptyList(), 25))
+        applier.applyPull(PullAnswer(emptyList(), 25))
+
+        assertEquals(0L, applier.appliedBatches.value)
+    }
+
+    @Test
+    fun pullWhereEveryChangeWasSkippedDoesNotMoveTheAppliedCount() = runTest {
+        store.failingKinds = listOf("LESSON_DECIDED", "PROFILE_UPDATED")
+
+        applier.applyPull(PullAnswer(listOf(entry(11, lesson), entry(12, profile)), 12))
+
+        assertEquals(0L, applier.appliedBatches.value)
+    }
+
+    @Test
+    fun pullWhereSomeChangesWereSkippedMovesTheAppliedCount() = runTest {
+        store.failingKinds = listOf("LESSON_DECIDED")
+
+        applier.applyPull(PullAnswer(listOf(entry(11, lesson), entry(12, profile)), 12))
+
+        assertEquals(1L, applier.appliedBatches.value)
+    }
+
+    @Test
+    fun eachDecisionAnswerMovesTheAppliedCount() = runTest {
+        applier.apply(entry(30, help))
+        applier.apply(entry(31, profile))
+
+        assertEquals(2L, applier.appliedBatches.value)
+    }
+
+    @Test
     fun skippedChangesAreReportedAfterTheCommit() = runTest {
         store.failingKinds = listOf("LESSON_DECIDED")
 
