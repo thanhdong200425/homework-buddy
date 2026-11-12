@@ -22,7 +22,7 @@ Android shared files (`AppContainer.kt`, `HomeworkBuddyApp.kt`, `MainActivity.kt
 | server-ai | `src/worker/ai/**` (not `budget.ts`), `src/worker/grading/**`, `src/worker/stats/streak.ts`, `eval/**`, `test/fixtures/**`, tests `test/ai/**`, Kotlin `app/src/test/.../shared/SharedFixturesTest.kt` |
 | server-sync | `src/worker/sync/**` (not `bootstrap.ts`), `src/worker/decisions.ts`, `src/worker/web/**`, `src/worker/stats/queries.ts`, tests `test/sync/**` |
 | web | `src/web/**`, `index.html`, tests `test/web/**` |
-| android-ai | `core/remote/**` (not `Backend.kt`), `core/ai/**`, `core/common/ErrorReporter.kt`, `feature/help/**`, `feature/review/AddLesson*`, `feature/review/LessonGrounding*` (delete), `feature/review/*Notify*`, `feature/debug/**`, `app/build.gradle.kts`, `tools/mock_claude_server.py`, their tests |
+| android-ai | `core/remote/**` (not `Backend.kt`), `core/ai/**`, `core/common/CrashFiles.kt` (new), `feature/help/**`, `feature/review/AddLesson*`, `feature/review/LessonGrounding*` (delete), `feature/review/*Notify*`, `feature/debug/**`, `app/build.gradle.kts`, `tools/mock_claude_server.py`, their tests |
 | android-sync | `core/data/**`, `core/sync/**`, `feature/parent/**`, `feature/check/RoomCheckRepository.kt` (bootstrap before seeding), their tests incl. `androidTest` |
 
 Stub files from the contract step say `OWNER:` at the top. Keep their exported names and
@@ -193,7 +193,7 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
   Failure → `attempts + 1`, `last_error` (status only), `HB_KV.put("tg_pending", "1")`.
 - Cron: `HB_KV.get("tg_pending")` null → return (no DB). Else resend rows with `sent_at IS NULL AND attempts < 5`,
   delete the flag when none are left.
-- P1 only: `POST /api/device/notify` (`NotifyRequest`) → `queueNotification` with the given text.
+- `POST /api/device/notify` is not used: leave `notifyRoutes` as an empty router.
 
 ## 11. Budget (server-core)
 
@@ -246,6 +246,15 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 - SyncWorker reads outbox + rows in one read transaction (`SELECT rowid AS _rowid, *`), batches of
   ≤ 100 rows / ≤ 128 KB, deletes only acked entries whose seq is unchanged.
 - `app_events.detail`: error class name + short code only. Never child text, never a token.
+- `core/common/ErrorReporter.kt` (contract): android-sync implements it (`RoomErrorReporter`, table
+  `app_events`); android-ai calls it from HomeworkAi/OkHttpBackend failures (kind AI_CLIENT or
+  NETWORK) and adds `CrashFiles.kt`: an UncaughtExceptionHandler that writes a small file in
+  `filesDir/crash/` (class name only) and `importCrashFiles(reporter)` called at the next start.
+- Telegram: the tablet no longer sends anything. The server sends when a help request or a pending
+  lesson arrives by sync (§6). `POST /api/device/notify` is NOT used (leave `notifyRoutes` empty).
+- Wiring (`AppContainer`, `HomeworkBuddyApp`, `MainActivity`): agents list what they need; the
+  integrator adds it. android-sync exposes `SyncScheduler.onForeground()` / `onBackground()` for
+  the 15 s pull while the app is open.
 
 ## 14. Done check
 
