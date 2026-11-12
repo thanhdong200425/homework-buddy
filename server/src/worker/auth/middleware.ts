@@ -10,7 +10,7 @@ import { devices, webSessions } from "../db/schema";
 import type { AppEnv, DeviceCtx, Env } from "../env";
 import { fail } from "../http/errors";
 import { sha256Hex } from "./crypto";
-import { cachedDevice, rememberDevice } from "./device-cache";
+import { cachedDevice, forgetDevice, rememberDevice } from "./device-cache";
 
 /** Name of the web session cookie. */
 export const SESSION_COOKIE = "hb_session";
@@ -43,7 +43,7 @@ export const deviceAuth: MiddlewareHandler<AppEnv> = (c, next) =>
 export const requireDevice: MiddlewareHandler<AppEnv> = async (c, next) => {
   const token = bearerToken(c.req.header("Authorization"));
   if (!token) return fail(c, "UNAUTHENTICATED", "Missing device token");
-  return deviceFromDb(c, next, await sha256Hex(token), false);
+  return deviceFromDb(c, next, await sha256Hex(token), "not_read");
 };
 
 /**
@@ -52,6 +52,9 @@ export const requireDevice: MiddlewareHandler<AppEnv> = async (c, next) => {
  * - KV hit → go on as that device. No Postgres query and no last_seen_at write. With an unchanged
  *   KV "head" the whole pull then needs no Postgres, so Neon can sleep while the app is open.
  * - KV miss, a bad value or a KV error → the same checks as requireDevice (Postgres first).
+ * - No key or a bad value, and Postgres says valid → refreshKvCopy puts the copy back at once.
+ *   So the next pulls hit KV again.
+ * - A KV error → no refresh. Why: in a KV outage every read fails, and we must not write on every pull.
  * - Trade-off: revoke deletes the key, but KV is eventually consistent. So a revoked tablet can
  *   still pull for about 60 s. Push, AI, decisions and photos use requireDevice: refused at once.
  */
@@ -59,23 +62,31 @@ export const requireDeviceKvFirst: MiddlewareHandler<AppEnv> = async (c, next) =
   const token = bearerToken(c.req.header("Authorization"));
   if (!token) return fail(c, "UNAUTHENTICATED", "Missing device token");
   const tokenHash = await sha256Hex(token);
-  const cached = await readKvCopy(c, tokenHash);
-  if (cached) {
-    c.set("device", cached);
+  const kv = await readKvCopy(c, tokenHash);
+  if (kv.device) {
+    c.set("device", kv.device);
     await next();
     return;
   }
   console.warn("auth_kv_first", "miss");
-  return deviceFromDb(c, next, tokenHash, true);
+  return deviceFromDb(c, next, tokenHash, kv.failed ? "failed" : "absent");
 };
 
 type DeviceRow = { id: string; name: string; revokedAt: Date | null; lastSeenAt: Date | null };
 
 /**
- * The Postgres check of requireDevice. [kvMissed] = the caller read KV already and found nothing.
- * Then a DB failure answers 503 at once: a second KV read would give the same answer.
+ * What the caller got from KV before the Postgres check:
+ * - "not_read": requireDevice did not read KV. A DB failure → the KV copy (deviceFromKv).
+ * - "absent": the pull route found no key or a bad value. A valid device → refreshKvCopy.
+ * - "failed": the pull route got a KV error. No refresh (see requireDeviceKvFirst).
  */
-async function deviceFromDb(c: Context<AppEnv>, next: Next, tokenHash: string, kvMissed: boolean) {
+type KvBefore = "not_read" | "absent" | "failed";
+
+/**
+ * The Postgres check of requireDevice. When the caller read KV already ([kvBefore] is not
+ * "not_read"), a DB failure answers 503 at once: a second KV read would give the same answer.
+ */
+async function deviceFromDb(c: Context<AppEnv>, next: Next, tokenHash: string, kvBefore: KvBefore) {
   const db = c.get("db");
   let row: DeviceRow | undefined;
   try {
@@ -88,34 +99,38 @@ async function deviceFromDb(c: Context<AppEnv>, next: Next, tokenHash: string, k
     );
   } catch (err) {
     console.warn("auth_db_step_failed", "lookup", errorCode(err));
-    if (kvMissed) return serverBusy(c);
+    if (kvBefore !== "not_read") return serverBusy(c);
     return deviceFromKv(c, next, tokenHash);
   }
   if (!row) return fail(c, "UNAUTHENTICATED", "Unknown device token");
   if (row.revokedAt) return fail(c, "DEVICE_REVOKED", "Device was revoked");
 
   const device = { id: row.id, name: row.name };
-  await markSeen(c, row, tokenHash, device);
+  if (kvBefore === "absent") await refreshKvCopy(c, row, tokenHash, device);
+  else await markSeen(c, row, tokenHash, device);
   c.set("device", device);
   await next();
 }
 
 /** The DB failed: accept the device only when KV still has its copy. Else 503 (never 401). */
 async function deviceFromKv(c: Context<AppEnv>, next: Next, tokenHash: string) {
-  const device = await readKvCopy(c, tokenHash);
+  const { device } = await readKvCopy(c, tokenHash);
   if (!device) return serverBusy(c);
   console.warn("auth_kv_fallback", "hit", device.id);
   c.set("device", device);
   await next();
 }
 
-/** The KV copy, or null for no key, a bad value or a KV error (logged with its code only). */
-async function readKvCopy(c: Context<AppEnv>, tokenHash: string): Promise<DeviceCtx | null> {
+/**
+ * The KV copy. `device` is null for no key, a bad value or a KV error.
+ * `failed` is true only for a KV error (logged with its code only).
+ */
+async function readKvCopy(c: Context<AppEnv>, tokenHash: string): Promise<{ device: DeviceCtx | null; failed: boolean }> {
   try {
-    return await cachedDevice(c.env.HB_KV, tokenHash);
+    return { device: await cachedDevice(c.env.HB_KV, tokenHash), failed: false };
   } catch (err) {
     console.warn("auth_kv_failed", "read", errorCode(err));
-    return null;
+    return { device: null, failed: true };
   }
 }
 
@@ -126,6 +141,60 @@ function serverBusy(c: Context<AppEnv>) {
 }
 
 /**
+ * Pull route only: KV had no copy (or a bad value) and Postgres says the device is valid.
+ * Put the copy back now, so the next pulls hit KV and Neon can sleep (CONTRACT §2).
+ * Why: without this, a key lost in the middle of a day stays lost until the next Vietnam day,
+ * and every pull until then reads Postgres.
+ *
+ * Order: KV put first, then `UPDATE ... WHERE id = ? AND revoked_at IS NULL RETURNING id`.
+ * - A row: the device was not revoked at the UPDATE. A later revoke deletes the key after our put.
+ * - No row: a revoke came after our SELECT. Its delete may have run before our put, so we delete again.
+ * - Why put first: with "UPDATE, then put", a revoke between the two would get its deleted key back.
+ *
+ * Best effort, like markSeen. Errors are logged and the request goes on.
+ * - The put fails → no copy to check. The normal markSeen rules run.
+ * - The UPDATE fails → keep the copy. Our SELECT said "valid" a moment ago.
+ * KV writes: one put per pull that found no key. The next pull hits KV, so this is rare.
+ */
+async function refreshKvCopy(c: Context<AppEnv>, row: DeviceRow, tokenHash: string, device: DeviceCtx): Promise<void> {
+  const kv = c.env.HB_KV;
+  try {
+    await rememberDevice(kv, tokenHash, device);
+  } catch (err) {
+    console.warn("auth_kv_failed", "write", row.id, errorCode(err));
+    return markSeen(c, row, tokenHash, device);
+  }
+
+  let stillValid: boolean;
+  try {
+    const db = c.get("db");
+    const now = c.get("now")();
+    const updated = await withDbTimeout(() =>
+      db
+        .update(devices)
+        .set({ lastSeenAt: now })
+        .where(and(eq(devices.id, row.id), isNull(devices.revokedAt)))
+        .returning({ id: devices.id }),
+    );
+    stillValid = updated.length > 0;
+  } catch (err) {
+    console.warn("auth_db_step_failed", "kv_refresh", row.id, errorCode(err));
+    return;
+  }
+  if (stillValid) {
+    console.warn("auth_kv_first", "refreshed", row.id);
+    return;
+  }
+
+  console.warn("auth_kv_first", "revoked_during_refresh", row.id);
+  try {
+    await forgetDevice(kv, tokenHash);
+  } catch (err) {
+    console.warn("auth_kv_failed", "delete", row.id, errorCode(err));
+  }
+}
+
+/**
  * Best effort: writes last_seen_at (at most once per minute) and, on the first request of a Vietnam
  * day, the KV copy of the device. A DB or KV error is logged and the request goes on.
  *
@@ -133,10 +202,13 @@ function serverBusy(c: Context<AppEnv>) {
  * last_seen_at from an earlier Vietnam day (or null) to today writes KV. The UPDATE has that
  * condition in its WHERE, so two requests at the same time cannot both win. Result: at most one KV
  * write per device per day. A failed UPDATE writes nothing (the old key lives 7 days).
+ * The pull route has one more write: refreshKvCopy, when the pull found no key.
  *
  * The KV-writing UPDATE also needs `revoked_at IS NULL`. Why: a revoke between our SELECT and this
  * UPDATE deletes the key. Without the check we would write it again, and the pull route (KV first)
  * would then accept the revoked tablet for 7 days instead of about 60 s.
+ * Known small window: a revoke that runs fully between this UPDATE and the put (a few ms, once per
+ * day) still gets its key back. refreshKvCopy uses the safe order (put first, then the UPDATE).
  */
 async function markSeen(c: Context<AppEnv>, row: DeviceRow, tokenHash: string, device: DeviceCtx): Promise<void> {
   const now = c.get("now")();

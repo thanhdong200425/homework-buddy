@@ -4,7 +4,10 @@
 import { z } from "zod";
 import type { DeviceCtx } from "../env";
 
-/** The key lives 7 days. requireDevice writes it again on the first request of each Vietnam day. */
+/**
+ * The key lives 7 days. It is written again on the first request of each Vietnam day, and by a pull
+ * that found no key (middleware.ts, refreshKvCopy).
+ */
 export const DEVICE_KV_TTL_S = 7 * 24 * 3600;
 
 /** The hex SHA-256 that devices.token_hash already holds. */

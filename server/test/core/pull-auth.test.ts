@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { sha256Hex } from "../../src/worker/auth/crypto";
 import { DEVICE_KV_TTL_S } from "../../src/worker/auth/device-cache";
+import { revokeDevice } from "../../src/worker/auth/devices";
 import { createDb, type Db } from "../../src/worker/db/client";
 import { devices } from "../../src/worker/db/schema";
 import type { AppEnv } from "../../src/worker/env";
@@ -21,6 +22,10 @@ const NAME = "Tab S10 FE";
 /** 10:00 in Vietnam. */
 const NOW = new Date("2026-11-12T03:00:00Z");
 const REVOKED_AT = new Date("2026-11-12T02:00:00Z");
+/** 09:30 in Vietnam: the same Vietnam day as NOW, so NOW is not the first request of the day. */
+const EARLIER_TODAY = new Date("2026-11-12T02:30:00Z");
+/** 10 s before NOW: inside the once-per-minute last_seen_at rule. */
+const JUST_NOW = new Date("2026-11-12T02:59:50Z");
 
 type TestEnv = ReturnType<typeof fakeEnv>;
 
@@ -103,6 +108,15 @@ const pushBody = { installId: "22222222-2222-4222-8222-222222222222", appVersion
 
 const lastSeen = async (id: string) =>
   (await base.select({ t: devices.lastSeenAt }).from(devices).where(eq(devices.id, id)))[0]!.t;
+
+const setLastSeen = (id: string, t: Date) => base.update(devices).set({ lastSeenAt: t }).where(eq(devices.id, id));
+
+/** Every console.warn line as one string: no token and no full token hash. */
+const expectSafeLogs = async () => {
+  const text = JSON.stringify(warn.mock.calls);
+  expect(text).not.toContain(TOKEN);
+  expect(text).not.toContain(await sha256Hex(TOKEN));
+};
 
 /** A TCP server in place of Postgres: counts the connections that postgres.js opens. It never answers. */
 async function countingPostgres() {
@@ -209,7 +223,7 @@ describe("pull: KV hit", () => {
 });
 
 describe("pull: KV miss → requireDevice rules (Postgres first)", () => {
-  it("valid device → 200 from Postgres; writes the KV copy (first request of the day); the next pull hits KV", async () => {
+  it("valid device → 200 from Postgres; writes the KV copy; the next pull hits KV", async () => {
     const id = await addDevice();
     const env = await envWithKv(null, "5");
     const first = counting(base);
@@ -238,6 +252,8 @@ describe("pull: KV miss → requireDevice rules (Postgres first)", () => {
   it("revoked in the DB → 401 DEVICE_REVOKED; unknown token → 401 UNAUTHENTICATED; no KV write", async () => {
     await addDevice(REVOKED_AT);
     const env = await envWithKv(null, "5");
+    const put = vi.spyOn(env.HB_KV, "put");
+    const del = vi.spyOn(env.HB_KV, "delete");
     const revoked = await pull(appWith(base), env);
     expect(revoked.status).toBe(401);
     expect(revoked.body).toMatchObject({ code: "DEVICE_REVOKED" });
@@ -248,6 +264,8 @@ describe("pull: KV miss → requireDevice rules (Postgres first)", () => {
     expect(unknown.body).toMatchObject({ code: "UNAUTHENTICATED" });
 
     expect([...env.HB_KV.data.keys()]).toEqual(["head"]);
+    expect(put).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
   });
 
   it("a bad KV value or a KV read error → Postgres decides (200 for a valid device)", async () => {
@@ -300,6 +318,144 @@ describe("pull: KV miss → requireDevice rules (Postgres first)", () => {
   });
 });
 
+describe("pull: KV copy lost in the middle of a day → put back at once", () => {
+  const kvError = () => Object.assign(new Error("KV down"), { code: "KV_ERR" });
+
+  it("no key, last_seen_at 10 s ago → 200; the copy is written (7-day TTL, id + name); the next pull uses 0 Postgres", async () => {
+    const id = await addDevice();
+    await setLastSeen(id, JUST_NOW);
+    const env = await envWithKv(null, "5");
+    const put = vi.spyOn(env.HB_KV, "put");
+    const first = counting(base);
+
+    expect(await pull(appWith(first.db), env)).toEqual({ status: 200, body: { changes: [], cursor: 5 } });
+    expect(first.used).toContain("select");
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledWith(await kvKey(), JSON.stringify({ id, name: NAME }), { expirationTtl: DEVICE_KV_TTL_S });
+    expect(DEVICE_KV_TTL_S).toBe(7 * 24 * 3600);
+    expect(JSON.stringify([...env.HB_KV.data])).not.toContain(TOKEN);
+    // The conditional UPDATE also moves last_seen_at (the once-per-minute rule does not apply here).
+    expect((await lastSeen(id))?.toISOString()).toBe(NOW.toISOString());
+    expect(warn).toHaveBeenCalledWith("auth_kv_first", "refreshed", id);
+
+    const second = counting(base);
+    expect(await pull(appWith(second.db), env)).toEqual({ status: 200, body: { changes: [], cursor: 5 } });
+    expect(second.used).toEqual([]);
+    expect(put).toHaveBeenCalledTimes(1);
+    await expectSafeLogs();
+  });
+
+  it("a bad KV value → replaced by a good copy", async () => {
+    const id = await addDevice();
+    await setLastSeen(id, EARLIER_TODAY);
+    const env = await envWithKv(null, "5");
+    env.HB_KV.data.set(await kvKey(), "{not json");
+
+    expect((await pull(appWith(base), env)).status).toBe(200);
+    expect(env.HB_KV.data.get(await kvKey())).toBe(JSON.stringify({ id, name: NAME }));
+  });
+
+  it("KV read error (KV outage) → no write on any pull; Postgres still decides (200)", async () => {
+    const id = await addDevice();
+    await setLastSeen(id, EARLIER_TODAY); // Not the first request of the day: markSeen writes no KV either.
+    const env = await envWithKv(null, "5");
+    const devKey = await kvKey();
+    const realGet = env.HB_KV.get.bind(env.HB_KV);
+    // Every read of the device copy fails. head and the PIN flag still work.
+    vi.spyOn(env.HB_KV, "get").mockImplementation((key: string) => (key === devKey ? Promise.reject(kvError()) : realGet(key)));
+    const put = vi.spyOn(env.HB_KV, "put");
+
+    for (let i = 0; i < 3; i++) {
+      expect(await pull(appWith(base), env)).toEqual({ status: 200, body: { changes: [], cursor: 5 } });
+    }
+
+    expect(put).not.toHaveBeenCalled();
+    expect(env.HB_KV.data.has(devKey)).toBe(false);
+    expect(warn).toHaveBeenCalledWith("auth_kv_failed", "read", "Error:KV_ERR");
+    // The normal once-per-minute last_seen_at rule still runs.
+    expect((await lastSeen(id))?.toISOString()).toBe(NOW.toISOString());
+  });
+
+  it("KV read error + revoked in the DB → 401 DEVICE_REVOKED, no write", async () => {
+    await addDevice(REVOKED_AT);
+    const env = await envWithKv(null, "5");
+    vi.spyOn(env.HB_KV, "get").mockRejectedValueOnce(kvError());
+    const put = vi.spyOn(env.HB_KV, "put");
+
+    const res = await pull(appWith(base), env);
+
+    expect(res.status).toBe(401);
+    expect(res.body).toMatchObject({ code: "DEVICE_REVOKED" });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("KV write error → still 200; the normal last_seen_at rule runs", async () => {
+    const id = await addDevice();
+    await setLastSeen(id, EARLIER_TODAY);
+    const env = await envWithKv(null, "5");
+    vi.spyOn(env.HB_KV, "put").mockRejectedValue(Object.assign(new Error("KV put() limit exceeded"), { code: "KV_LIMIT" }));
+
+    expect(await pull(appWith(base), env)).toEqual({ status: 200, body: { changes: [], cursor: 5 } });
+
+    expect(warn).toHaveBeenCalledWith("auth_kv_failed", "write", id, "Error:KV_LIMIT");
+    expect(env.HB_KV.data.has(await kvKey())).toBe(false);
+    expect((await lastSeen(id))?.toISOString()).toBe(NOW.toISOString());
+  });
+
+  it("the UPDATE after the put fails → still 200; the copy stays (the SELECT said valid)", async () => {
+    const id = await addDevice();
+    await setLastSeen(id, JUST_NOW);
+    const env = await envWithKv(null, "5");
+    const pgError = Object.assign(new Error(`params: ${TOKEN}`), { code: "53300" });
+    const failingUpdate = new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop !== "update") return Reflect.get(target, prop, receiver);
+        return () => {
+          throw pgError;
+        };
+      },
+    });
+
+    expect(await pull(appWith(failingUpdate), env)).toEqual({ status: 200, body: { changes: [], cursor: 5 } });
+
+    expect(env.HB_KV.data.get(await kvKey())).toBe(JSON.stringify({ id, name: NAME }));
+    expect(warn).toHaveBeenCalledWith("auth_db_step_failed", "kv_refresh", id, "Error:53300");
+    await expectSafeLogs();
+  });
+
+  // The device was valid at our SELECT. Then the web revokes it (revokeDevice deletes the key)
+  // right before or right after our put. Both times the key must end up deleted.
+  it.each(["before", "after"] as const)("a revoke right %s our put → no KV copy is left", async (when) => {
+    const id = await addDevice();
+    await setLastSeen(id, EARLIER_TODAY);
+    const env = await envWithKv(null, "5");
+    const realPut = env.HB_KV.put.bind(env.HB_KV);
+    const revoke = () => revokeDevice(base, id, REVOKED_AT, env.HB_KV);
+    const put = vi.spyOn(env.HB_KV, "put").mockImplementationOnce(async (key: string, value: string) => {
+      if (when === "before") await revoke();
+      await realPut(key, value);
+      if (when === "after") await revoke();
+    });
+    const del = vi.spyOn(env.HB_KV, "delete");
+
+    const res = await pull(appWith(base), env);
+
+    // The request passed auth before the revoke, so it goes on (like markSeen).
+    expect(res.status).toBe(200);
+    expect(put).toHaveBeenCalledTimes(1);
+    // One delete by the revoke, one by us (the conditional UPDATE found no row).
+    expect(del).toHaveBeenCalledTimes(2);
+    expect(env.HB_KV.data.has(await kvKey())).toBe(false);
+    expect(warn).toHaveBeenCalledWith("auth_kv_first", "revoked_during_refresh", id);
+
+    // The next pull misses KV, and Postgres says revoked.
+    const next = await pull(appWith(base), env);
+    expect(next.status).toBe(401);
+    expect(next.body).toMatchObject({ code: "DEVICE_REVOKED" });
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("other device routes keep Postgres first (KV copy present)", () => {
   it("revoked in the DB → 401 DEVICE_REVOKED on push, decisions, AI, photos and bootstrap", async () => {
     const id = await addDevice(REVOKED_AT);
@@ -335,6 +491,19 @@ describe("other device routes keep Postgres first (KV copy present)", () => {
     expect(res).toEqual({ status: 200, body: { acked: [] } });
     expect(used).toContain("select");
     expect((await lastSeen(id))?.toISOString()).toBe(NOW.toISOString());
+  });
+
+  it("valid device, no KV key, not the first request of the day: push writes no KV copy (only pull puts it back)", async () => {
+    const id = await addDevice();
+    await setLastSeen(id, EARLIER_TODAY);
+    const env = await envWithKv(null, "5");
+    const put = vi.spyOn(env.HB_KV, "put");
+
+    const res = await request(appWith(base), "/api/device/sync/push", json(pushBody), env);
+
+    expect(res).toEqual({ status: 200, body: { acked: [] } });
+    expect(put.mock.calls.map((call) => call[0])).not.toContain(await kvKey());
+    expect(env.HB_KV.data.has(await kvKey())).toBe(false);
   });
 
   it("POST to the pull path is not the pull route: Postgres first", async () => {
