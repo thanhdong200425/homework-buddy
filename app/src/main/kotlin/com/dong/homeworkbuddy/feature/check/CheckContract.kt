@@ -88,8 +88,12 @@ data class SessionSummary(
 interface CheckRepository {
     suspend fun profiles(): List<KidProfile>
 
-    /** M1 only: creates two sample profiles ("Bé lớp 2", "Bé lớp 4") when there are none. */
-    suspend fun ensureSampleProfiles()
+    /**
+     * Makes sure the tablet has profiles. v2: asks the server first (a reinstall gets the same profiles
+     * back); creates the two sample profiles ("Bé lớp 2", "Bé lớp 4") only on a real first install.
+     * An error (server not reachable) means: nothing was created, try again later.
+     */
+    suspend fun ensureSampleProfiles(): AppResult<Unit>
 
     suspend fun profile(id: String): KidProfile?
 

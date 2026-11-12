@@ -324,7 +324,7 @@ class RoomSyncStoreTest {
     }
 
     @Test
-    fun ensureSampleProfilesSeedsWhenOffline() = runBlocking {
+    fun ensureSampleProfilesCreatesNothingWhenOffline() = runBlocking {
         val offline = RoomCheckRepository(
             db,
             tmp.newFolder(),
@@ -332,9 +332,27 @@ class RoomSyncStoreTest {
             bootstrap = Bootstrap(remote = { AppResult.Error(AppError.Network) }, store = store),
         )
 
-        offline.ensureSampleProfiles()
+        val result = offline.ensureSampleProfiles()
 
-        assertEquals(listOf("Bé lớp 2", "Bé lớp 4"), offline.profiles().map { it.nickname })
+        // No new ids while the server cannot be asked: a reinstall would otherwise make 4 children.
+        assertEquals(AppResult.Error(AppError.Network), result)
+        assertEquals(emptyList<KidProfile>(), offline.profiles())
+        assertEquals(0, db.outboxKeys().count { it.first == "profiles" })
+    }
+
+    @Test
+    fun ensureSampleProfilesSeedsWhenTheServerIsEmpty() = runBlocking {
+        val empty = BootstrapAnswer(profiles = emptyList(), lessons = emptyList(), items = emptyList(), cursor = 0)
+        val firstInstall = RoomCheckRepository(
+            db,
+            tmp.newFolder(),
+            json,
+            bootstrap = Bootstrap(remote = { AppResult.Ok(empty) }, store = store),
+        )
+
+        firstInstall.ensureSampleProfiles()
+
+        assertEquals(listOf("Bé lớp 2", "Bé lớp 4"), firstInstall.profiles().map { it.nickname })
         // The sample profiles are kid data: they go to the server.
         assertEquals(2, db.outboxKeys().count { it.first == "profiles" })
     }

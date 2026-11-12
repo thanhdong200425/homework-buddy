@@ -65,13 +65,35 @@ class BootstrapTest {
     }
 
     @Test
-    fun networkErrorOnTheFirstStartSeeds() = runTest {
+    fun networkErrorOnTheFirstStartDoesNotSeedAndReturnsTheError() = runTest {
+        // Seeding here made new ids, and the server ended with 4 children (v2 P2 test).
         answer = AppResult.Error(AppError.Network)
 
-        bootstrap.ensureProfiles(seed)
+        val result = bootstrap.ensureProfiles(seed)
 
-        assertEquals(1, seeded)
+        assertEquals(AppResult.Error(AppError.Network), result)
+        assertEquals(0, seeded)
         assertTrue(store.restored.isEmpty())
+    }
+
+    @Test
+    fun serverErrorDoesNotSeed() = runTest {
+        answer = AppResult.Error(AppError.ServerBusy)
+
+        val result = bootstrap.ensureProfiles(seed)
+
+        assertTrue(result is AppResult.Error)
+        assertEquals(0, seeded)
+    }
+
+    @Test
+    fun noServerConfiguredSeeds() = runTest {
+        answer = AppResult.Error(AppError.MissingConfig)
+
+        val result = bootstrap.ensureProfiles(seed)
+
+        assertEquals(AppResult.Ok(Unit), result)
+        assertEquals(1, seeded)
     }
 
     @Test

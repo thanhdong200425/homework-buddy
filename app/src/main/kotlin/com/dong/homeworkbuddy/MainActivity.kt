@@ -19,6 +19,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.feature.character.Streaks
 import com.dong.homeworkbuddy.feature.check.CheckFlowScreen
 import com.dong.homeworkbuddy.feature.check.CheckFlowViewModel
@@ -35,6 +36,7 @@ import com.dong.homeworkbuddy.feature.review.ReviewStep
 import com.dong.homeworkbuddy.feature.review.ReviewViewModel
 import com.dong.homeworkbuddy.navigation.AppNavigation
 import com.dong.homeworkbuddy.ui.theme.HomeworkBuddyTheme
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,8 +59,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             HomeworkBuddyTheme {
                 AppNavigation(
-                    loadProfiles = {
-                        container.checkRepository.ensureSampleProfiles()
+                    loadProfiles = { onWaiting ->
+                        // v2: the first start after a (re)install needs the server (same profiles back).
+                        // Try again every 5 s until it answers; nothing is created meanwhile.
+                        while (container.checkRepository.ensureSampleProfiles() is AppResult.Error) {
+                            onWaiting()
+                            delay(PROFILE_RETRY_MS)
+                        }
                         container.checkRepository.profiles()
                     },
                     loadUnseenResults = { profileId -> container.helpRepository.unseenResolved(profileId) },
@@ -169,6 +176,9 @@ private fun ReviewRoute(container: AppContainer, profileId: String, onExit: () -
         )
     }
 }
+
+/** How long Home waits before it asks the server again for the profiles (first start only). */
+private const val PROFILE_RETRY_MS = 5_000L
 
 // The same scrims as androidx.activity's default for the navigation bar (3-button mode).
 private val NAV_BAR_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)

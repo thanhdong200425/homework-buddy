@@ -93,7 +93,8 @@ data object AiTest : NavKey
  */
 @Composable
 fun AppNavigation(
-    loadProfiles: suspend () -> List<KidProfile>,
+    /** Loads the profiles. Calls `onWaiting` each time it has to wait for the server (first start). */
+    loadProfiles: suspend (onWaiting: () -> Unit) -> List<KidProfile>,
     loadUnseenResults: suspend (profileId: String) -> List<HelpRequestDetail>,
     markResultsSeen: suspend (ids: List<String>) -> Unit,
     loadProfile: suspend (profileId: String) -> KidProfile?,
@@ -139,11 +140,13 @@ fun AppNavigation(
                     // Loads again each time Home is on top: nicknames and grades can change in parent mode.
                     // The old list stays on screen while the new one loads.
                     val onTop = backStack.lastOrNull() == Home
+                    var waitingForServer by remember { mutableStateOf(false) }
                     val profiles by produceState<List<KidProfile>?>(initialValue = null, onTop) {
-                        if (onTop) value = currentLoadProfiles()
+                        if (onTop) value = currentLoadProfiles { waitingForServer = true }
                     }
                     ProfileChooserScreen(
                         profiles = profiles,
+                        waitingForServer = waitingForServer && profiles == null,
                         onPick = { profile ->
                             if (!picking && backStack.lastOrNull() == Home) {
                                 picking = true

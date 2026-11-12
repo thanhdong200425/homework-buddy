@@ -35,7 +35,7 @@ class FakeCheckRepository(
 
     override suspend fun profiles(): List<KidProfile> = profileList
 
-    override suspend fun ensureSampleProfiles() = Unit
+    override suspend fun ensureSampleProfiles(): AppResult<Unit> = AppResult.Ok(Unit)
 
     override suspend fun profile(id: String): KidProfile? = profileList.firstOrNull { it.id == id }
 

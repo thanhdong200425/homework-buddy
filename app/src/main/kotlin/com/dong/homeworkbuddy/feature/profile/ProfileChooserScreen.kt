@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
  * @param profiles null while loading.
  * @param onOpenParent parent mode. Opens after holding the title for 3 seconds, not on a normal tap.
  * @param onOpenTech the technical test screen. The button shows only in debug builds.
+ * @param waitingForServer true while the first start waits for the server (shows a Wi-Fi hint).
  */
 @Composable
 fun ProfileChooserScreen(
@@ -58,6 +59,7 @@ fun ProfileChooserScreen(
     onOpenParent: () -> Unit,
     onOpenTech: () -> Unit,
     modifier: Modifier = Modifier,
+    waitingForServer: Boolean = false,
     showTechButton: Boolean = BuildConfig.DEBUG,
 ) {
     Box(modifier.fillMaxSize().padding(KidSize.ScreenPadding)) {
@@ -68,7 +70,20 @@ fun ProfileChooserScreen(
         ) {
             HoldToOpenTitle(onOpen = onOpenParent)
             when {
-                profiles == null -> CircularProgressIndicator(Modifier.size(96.dp), strokeWidth = 8.dp)
+                profiles == null -> Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(96.dp), strokeWidth = 8.dp)
+                    // First start after a (re)install: the profiles come from the server.
+                    if (waitingForServer) {
+                        Text(
+                            "Đang kết nối máy chủ. Em nhờ anh/chị kiểm tra Wi-Fi nhé.",
+                            style = MaterialTheme.typography.headlineSmall,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
 
                 profiles.isEmpty() -> Text(
                     "Chưa có hồ sơ nào. Em nhờ anh/chị tạo nhé.",

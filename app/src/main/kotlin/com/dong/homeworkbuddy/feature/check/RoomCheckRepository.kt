@@ -43,7 +43,7 @@ class RoomCheckRepository(
      * Profiles already there → nothing changes. Else the server's profiles come back ([Bootstrap]), or,
      * when the server has none or cannot be reached, the two sample profiles are made.
      */
-    override suspend fun ensureSampleProfiles() {
+    override suspend fun ensureSampleProfiles(): AppResult<Unit> {
         val seed: suspend () -> Unit = {
             db.profileDao().insertIfEmpty(
                 listOf(
@@ -52,7 +52,11 @@ class RoomCheckRepository(
                 ),
             )
         }
-        if (bootstrap == null) seed() else bootstrap.ensureProfiles(seed)
+        if (bootstrap == null) {
+            seed()
+            return AppResult.Ok(Unit)
+        }
+        return bootstrap.ensureProfiles(seed)
     }
 
     override suspend fun profile(id: String): KidProfile? = db.profileDao().byId(id)?.toKidProfile()
