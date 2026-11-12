@@ -33,6 +33,29 @@ signatures; replace the bodies.
 - **Device:** `Authorization: Bearer <token>`. Token = 32 random bytes, base64url. Server stores
   hex SHA-256 in `devices.token_hash`. Revoked or unknown → `401 DEVICE_REVOKED` / `401 UNAUTHENTICATED`.
   `requireDevice` updates `devices.last_seen_at` at most once per minute (fewer DB writes).
+  - `last_seen_at` is best effort: a failed or slow (> 3 s) UPDATE is logged and the request goes on.
+- **Device auth when Postgres is down** (DB first, KV only when the DB fails):
+  - `requireDevice` looks up `devices` by token hash in Postgres. It waits at most 3 s (`withDbTimeout`).
+  - DB says no row → `401 UNAUTHENTICATED`. DB says revoked → `401 DEVICE_REVOKED`. Never use KV for these.
+  - DB throws or takes longer than 3 s → read KV `dev:<token hash>`. Found → go on as that device
+    (same `c.var.device`). Not found, a bad value, or a KV error → `503 AI_BUSY` ("server busy, try later").
+  - **Never answer 401 because the DB failed.** Why: the tablet maps 401 to `MissingConfig`. After a
+    reinstall, `MissingConfig` makes it create sample profiles, and that made duplicate children on the server.
+  - A missing or malformed `Authorization` header is still `401` (no DB is needed to know that).
+- **KV copy of a device:** key `dev:<hex SHA-256 of the token>`, value `{ "id": <device id>, "name": <name> }`,
+  `expirationTtl` 7 days. Never the raw token.
+  - Written only by the request whose `last_seen_at` UPDATE moves it from null or an earlier
+    Asia/Ho_Chi_Minh day to today. The UPDATE has this condition in its WHERE, so only one request
+    wins. So: at most 1 KV write per device per day (the KV free plan allows 1000 writes per day).
+  - A failed UPDATE or a KV write error writes nothing. The key from an earlier day still lives up to 7 days.
+  - Revoke (`POST /api/web/devices/:id/revoke`) deletes the key in the same request (`RETURNING token_hash`).
+    Revoke needs Postgres. A KV error → `500`; trying again is safe (the first `revoked_at` stays).
+  - KV is eventually consistent: other Cloudflare locations can still read a deleted key for about
+    60 s. So while the DB is down, a just-revoked tablet may still pass for about a minute.
+- **What works with the DB down and a KV hit:** photo upload (R2 only, §4) and the AI routes (§5).
+  Sync push, pull with new changes, decisions and bootstrap answer `5xx`; the tablet retries later and
+  its outbox keeps the data. Pull with an unchanged KV `head` needs no DB (§8).
+- `requireWebSession` (web) has no fallback: the web dashboard needs Postgres.
 - **Web:** Google Identity Services ID token → `POST /api/web/auth/google`. Verify with `jose`
   (`createRemoteJWKSet("https://www.googleapis.com/oauth2/v3/certs")`), `aud = GOOGLE_CLIENT_ID`,
   `iss ∈ {accounts.google.com, https://accounts.google.com}`, `email_verified = true`,
@@ -99,11 +122,27 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 - **Before calling Claude** (normal status codes):
   1. zod body → `400 INVALID_BODY`.
   2. `ai_calls` by `task_id`: finished ok → answer the saved result again (200 envelope, same usage);
-     running (`ok IS NULL`, created < 3 min ago) → `409 TASK_RUNNING`; failed or stale → run again
-     (update the same row).
+     running (`ok IS NULL`, created < 5 min ago, `RUNNING_WINDOW_MS`) → `409 TASK_RUNNING`; failed or
+     stale → run again (update the same row). Why 5 min: longer than the worst SDK time
+     (120 s × 2 attempts), so a retry never starts a second billed call while the first one runs.
   3. every photo exists (`photoExists`) → else `409 PHOTO_MISSING`.
   4. `reserveAiCall(deps)` → `"exceeded"` → `429 BUDGET_EXCEEDED`.
   5. insert/update the `ai_calls` row with `ok = NULL`.
+- **Postgres error or timeout on the AI path** (the kids can still work when Neon is down):
+  - Each DB step waits at most 3 s (`DB_STEP_TIMEOUT_MS`, `withDbTimeout` in `ai/tasks.ts`). An error
+    or a timeout never stops the task.
+  - Step 2 (lookup) fails → skip steps 4 and 5. Claude is called with no `ai_calls` row, so this call
+    has no idempotency and is not saved.
+  - Step 3 (photos, R2) always runs: a missing photo is still `409 PHOTO_MISSING`.
+  - Step 4 (budget) takes longer than 3 s → counts as `"ok"`, skip step 5 (no row).
+    `reserveAiCall` itself answers `"ok"` on a Postgres error (§11).
+  - Step 5 (insert/update the row) fails → Claude is called with no row.
+  - The final `ai_calls` save fails → the child still gets the answer. The row stays `ok = NULL`
+    and becomes stale after 5 min.
+  - `extract-lesson`: the `lesson_drafts` upsert must work (the web review needs it). An error or
+    timeout there → `{ ok: false, code: "INTERNAL" }`.
+  - Log: `ai_db_step_failed <step> <kind> <taskId> <ErrorName[:code]>`. Never the error message
+    (drizzle puts SQL values, so child text, into it).
 - **Then** answer `200` with a streamed body: write `" "` every 20 s while waiting, then one JSON
   line: `{ ok: true, result, usage }` or `{ ok: false, code, message }`. Set `c.set("dbHeld", true)`
   and call `c.var.closeDb()` when the stream ends. Update `ai_calls` (tokens, cost, duration, ok,
@@ -174,6 +213,8 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 
 1. `head = HB_KV.get("head")`. If `head` exists and `Number(head) <= after` → `{ changes: [], cursor: after }`
    **without any Postgres query** (keeps Neon asleep).
+   Note: `requireDevice` still reads `devices` first (§2), so a normal pull still wakes Neon.
+   With the DB down and a KV hit, this path needs no DB at all.
 2. Else `change_feed` rows with `seq > after` and `source != <device id>`, order by seq, limit 200.
    `cursor` = the highest seq looked at (also the caller's own rows), or `after` when none.
 3. PIN privacy: set `payload.salt/hash = null` for `PIN_SET` rows with `seq <= after` (the tablet

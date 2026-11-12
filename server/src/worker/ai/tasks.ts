@@ -26,9 +26,10 @@ export const RUNNING_WINDOW_MS = 5 * 60_000;
 
 /**
  * The longest wait for one Postgres step on the AI path. After that we go on without the database.
- * Why: postgres.js waits up to 30 s to connect (and retries a closed connection for 30 s) and has no
- * query limit. Claude can take 120 s and the tablet waits 130 s in total, so the database must not
- * use that time. The connection is already open here (requireDevice used it), so 3 s is a lot.
+ * Why: db/client.ts limits connect and query to 5 s each, but a hanging server can still cost about
+ * 10 s (query limit + cancel). Claude can take 120 s and the tablet waits 130 s in total, so the
+ * database must not use that time. The connection is usually open here (requireDevice used it),
+ * so 3 s is a lot.
  */
 export const DB_STEP_TIMEOUT_MS = 3_000;
 

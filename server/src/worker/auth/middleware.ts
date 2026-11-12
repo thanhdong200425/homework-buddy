@@ -1,12 +1,15 @@
 // OWNER: server-core. Auth for /api/device/* (device token) and /api/web/* (session cookie + CSRF).
-import { and, eq, gt } from "drizzle-orm";
-import type { Context, MiddlewareHandler } from "hono";
+import { and, eq, gt, isNull, lt, or } from "drizzle-orm";
+import type { Context, MiddlewareHandler, Next } from "hono";
 import { getCookie } from "hono/cookie";
+import { vnDay } from "../ai/budget";
+import { withDbTimeout } from "../ai/tasks";
 import type { Db } from "../db/client";
 import { devices, webSessions } from "../db/schema";
-import type { AppEnv, Env } from "../env";
+import type { AppEnv, DeviceCtx, Env } from "../env";
 import { fail } from "../http/errors";
 import { sha256Hex } from "./crypto";
+import { cachedDevice, rememberDevice } from "./device-cache";
 
 /** Name of the web session cookie. */
 export const SESSION_COOKIE = "hb_session";
@@ -14,27 +17,123 @@ export const SESSION_COOKIE = "hb_session";
 /** last_seen_at is written at most once per minute (fewer DB writes). */
 const LAST_SEEN_EVERY_MS = 60_000;
 
-/** /api/device/*: `Authorization: Bearer <token>`, SHA-256 lookup in devices, sets c.var.device. */
+/**
+ * /api/device/*: `Authorization: Bearer <token>`, SHA-256 lookup in devices, sets c.var.device.
+ *
+ * - Postgres first. Each DB step waits at most DB_STEP_TIMEOUT_MS (3 s).
+ * - DB says "no row" or "revoked" → 401. Never the KV copy for these.
+ * - DB throws or is too slow → the KV copy `dev:<hash>` (device-cache.ts). Found → go on as that
+ *   device. Not found or a KV error → 503 AI_BUSY.
+ * - Never 401 because the DB failed. Why: the tablet maps 401 to MissingConfig, and after a
+ *   reinstall MissingConfig makes it create sample profiles (duplicate children on the server).
+ */
 export const requireDevice: MiddlewareHandler<AppEnv> = async (c, next) => {
   const token = bearerToken(c.req.header("Authorization"));
   if (!token) return fail(c, "UNAUTHENTICATED", "Missing device token");
 
   const db = c.get("db");
-  const [row] = await db
-    .select({ id: devices.id, name: devices.name, revokedAt: devices.revokedAt, lastSeenAt: devices.lastSeenAt })
-    .from(devices)
-    .where(eq(devices.tokenHash, await sha256Hex(token)))
-    .limit(1);
+  const tokenHash = await sha256Hex(token);
+  let row: DeviceRow | undefined;
+  try {
+    [row] = await withDbTimeout(() =>
+      db
+        .select({ id: devices.id, name: devices.name, revokedAt: devices.revokedAt, lastSeenAt: devices.lastSeenAt })
+        .from(devices)
+        .where(eq(devices.tokenHash, tokenHash))
+        .limit(1),
+    );
+  } catch (err) {
+    console.warn("auth_db_step_failed", "lookup", errorCode(err));
+    return deviceFromKv(c, next, tokenHash);
+  }
   if (!row) return fail(c, "UNAUTHENTICATED", "Unknown device token");
   if (row.revokedAt) return fail(c, "DEVICE_REVOKED", "Device was revoked");
 
-  const now = c.get("now")();
-  if (isStale(row.lastSeenAt, now)) {
-    await db.update(devices).set({ lastSeenAt: now }).where(eq(devices.id, row.id));
-  }
-  c.set("device", { id: row.id, name: row.name });
+  const device = { id: row.id, name: row.name };
+  await markSeen(c, row, tokenHash, device);
+  c.set("device", device);
   await next();
 };
+
+type DeviceRow = { id: string; name: string; revokedAt: Date | null; lastSeenAt: Date | null };
+
+/** The DB failed: accept the device only when KV still has its copy. Else 503 (never 401). */
+async function deviceFromKv(c: Context<AppEnv>, next: Next, tokenHash: string) {
+  let device: DeviceCtx | null = null;
+  try {
+    device = await cachedDevice(c.env.HB_KV, tokenHash);
+  } catch (err) {
+    console.warn("auth_kv_failed", "read", errorCode(err));
+  }
+  if (!device) {
+    console.warn("auth_kv_fallback", "miss");
+    return fail(c, "AI_BUSY", "Server is busy, try again later");
+  }
+  console.warn("auth_kv_fallback", "hit", device.id);
+  c.set("device", device);
+  await next();
+}
+
+/**
+ * Best effort: writes last_seen_at (at most once per minute) and, on the first request of a Vietnam
+ * day, the KV copy of the device. A DB or KV error is logged and the request goes on.
+ *
+ * KV write rule (the free plan allows 1000 writes per day): only the request whose UPDATE moves
+ * last_seen_at from an earlier Vietnam day (or null) to today writes KV. The UPDATE has that
+ * condition in its WHERE, so two requests at the same time cannot both win. Result: at most one KV
+ * write per device per day. A failed UPDATE writes nothing (the old key lives 7 days).
+ */
+async function markSeen(c: Context<AppEnv>, row: DeviceRow, tokenHash: string, device: DeviceCtx): Promise<void> {
+  const now = c.get("now")();
+  if (!isStale(row.lastSeenAt, now)) return;
+  const dayStart = vnDayStart(now);
+  const firstToday = row.lastSeenAt === null || row.lastSeenAt.getTime() < dayStart.getTime();
+  const where = firstToday
+    ? and(eq(devices.id, row.id), or(isNull(devices.lastSeenAt), lt(devices.lastSeenAt, dayStart)))
+    : eq(devices.id, row.id);
+
+  let won = false;
+  try {
+    const db = c.get("db");
+    const updated = await withDbTimeout(() =>
+      db.update(devices).set({ lastSeenAt: now }).where(where).returning({ id: devices.id }),
+    );
+    won = firstToday && updated.length > 0;
+  } catch (err) {
+    console.warn("auth_db_step_failed", "last_seen", row.id, errorCode(err));
+    return;
+  }
+  if (!won) return;
+  try {
+    await rememberDevice(c.env.HB_KV, tokenHash, device);
+  } catch (err) {
+    // For example the daily KV write limit. The key from an earlier day still works.
+    console.warn("auth_kv_failed", "write", row.id, errorCode(err));
+  }
+}
+
+/** 00:00 in Asia/Ho_Chi_Minh (UTC+7, no DST) of the Vietnam day of [now]. */
+function vnDayStart(now: Date): Date {
+  return new Date(`${vnDay(now)}T00:00:00+07:00`);
+}
+
+/** SQLSTATE ("53300") or a driver code ("CONNECT_TIMEOUT"). Free text is never logged. */
+const SAFE_CODE = /^[A-Z0-9_]{1,32}$/;
+
+/**
+ * Error name plus a safe code, like ai/tasks.ts. Never the message: drizzle puts the SQL and its
+ * values into it.
+ */
+function errorCode(err: unknown): string {
+  const codeOf = (e: unknown): string | null => {
+    const code = (e as { code?: unknown } | null | undefined)?.code;
+    return typeof code === "string" && SAFE_CODE.test(code) ? code : null;
+  };
+  if (!(err instanceof Error)) return typeof err;
+  // drizzle wraps the driver error in DrizzleQueryError: the code is on `cause`.
+  const code = codeOf(err) ?? codeOf(err.cause);
+  return code ? `${err.name}:${code}` : err.name;
+}
 
 /** /api/web/* (not /api/web/auth/*): session cookie, CSRF check on writes, sets c.var.session. */
 export const requireWebSession: MiddlewareHandler<AppEnv> = async (c, next) => {

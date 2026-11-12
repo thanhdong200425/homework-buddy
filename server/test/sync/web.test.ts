@@ -336,7 +336,7 @@ describe("settings", () => {
 
   it("POST /devices/:id/revoke → 204, unknown or not a uuid → 404", async () => {
     expect((await call(`/devices/${DEVICE_ID}/revoke`, { method: "POST" })).status).toBe(204);
-    expect(revokeDevice).toHaveBeenCalledWith(db, DEVICE_ID, NOW);
+    expect(revokeDevice).toHaveBeenCalledWith(db, DEVICE_ID, NOW, env.HB_KV);
     expect((await call(`/devices/${uuid(99)}/revoke`, { method: "POST" })).status).toBe(404);
     expect((await call("/devices/not-a-uuid/revoke", { method: "POST" })).status).toBe(404);
   });

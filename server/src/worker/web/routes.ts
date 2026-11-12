@@ -474,7 +474,8 @@ webRoutes.post("/devices/:id/revoke", async (c) => {
   const id = c.req.param("id");
   // devices.id is a uuid column: another text would be a Postgres error, so it is simply unknown.
   if (!z.uuid().safeParse(id).success) return fail(c, "NOT_FOUND", "Unknown device");
-  const done = await revokeDevice(c.var.db, id, c.var.now());
+  // Also deletes the device's KV copy (auth fallback when Postgres is down).
+  const done = await revokeDevice(c.var.db, id, c.var.now(), c.env.HB_KV);
   if (!done) return fail(c, "NOT_FOUND", "Unknown device");
   return c.body(null, 204);
 });
