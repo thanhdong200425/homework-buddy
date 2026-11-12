@@ -14,8 +14,8 @@
     {
       "binding": "HYPERDRIVE",
       "id": "REPLACE_WITH_HYPERDRIVE_ID",
-      // Local dev: the Neon "dev" branch. Put the real string only in your local shell variable
-      // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE. Never commit a password here.
+      // Local dev: the Docker Postgres (hb-pg-dev), not Neon. You can override it with the shell
+      // variable CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE. Never commit a real password here.
       "localConnectionString": "postgres://user:password@localhost:5432/homework_buddy"
     }
   ],
@@ -27,5 +27,7 @@
     "AI_DAILY_CALL_LIMIT": "300",
     "AI_MONTHLY_USD_LIMIT": "5"
   },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // Old versions would stay on public preview URLs with the same secrets and database. Turn them off.
+  "preview_urls": false
 }

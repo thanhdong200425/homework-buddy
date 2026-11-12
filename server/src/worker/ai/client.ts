@@ -117,9 +117,15 @@ export function readMessage<T>(message: Message, resultSchema: z.ZodType<T>): Cl
  * - 429 → AI_RATE_LIMITED.
  * - 5xx (529 overloaded, 503, 504 are subclasses of InternalServerError), overloaded_error,
  *   408, connection errors and timeouts → AI_BUSY.
+ * - The Console spend limit (429 with error_code enforced_spend_limit_reached) or no credit left
+ *   (billing_error) → BUDGET_EXCEEDED. Checked first: the spend limit error is a RateLimitError.
+ *   Why: the web then shows the real reason, not "answer could not be read".
  * - Anything else (400, 401, 403, 404, our own bugs) → AI_BAD_RESPONSE.
  */
 export function codeForError(err: unknown): ErrorCode {
+  if (err instanceof APIError && (err.errorCode === "enforced_spend_limit_reached" || err.type === "billing_error")) {
+    return "BUDGET_EXCEEDED";
+  }
   if (err instanceof RateLimitError) return "AI_RATE_LIMITED";
   if (err instanceof InternalServerError) return "AI_BUSY";
   if (err instanceof APIConnectionError) return "AI_BUSY"; // also APIConnectionTimeoutError

@@ -105,6 +105,17 @@ describe("codeForError", () => {
     expect(codeForError(new APIConnectionTimeoutError())).toBe("AI_BUSY");
   });
 
+  it("Console spend limit or no credit → BUDGET_EXCEEDED", () => {
+    const spendLimit = {
+      type: "error",
+      error: { type: "rate_limit_error", message: "x", details: { error_code: "enforced_spend_limit_reached" } },
+    };
+    expect(codeForError(APIError.generate(429, spendLimit, "x", headers))).toBe("BUDGET_EXCEEDED");
+    expect(codeForError(APIError.generate(400, body("billing_error"), "x", headers))).toBe("BUDGET_EXCEEDED");
+    // A normal 429 stays a rate limit.
+    expect(codeForError(APIError.generate(429, body("rate_limit_error"), "x", headers))).toBe("AI_RATE_LIMITED");
+  });
+
   it("other errors → AI_BAD_RESPONSE", () => {
     expect(codeForError(new BadRequestError(400, body("invalid_request_error"), "x", headers))).toBe("AI_BAD_RESPONSE");
     expect(codeForError(APIError.generate(401, body("authentication_error"), "x", headers))).toBe("AI_BAD_RESPONSE");
