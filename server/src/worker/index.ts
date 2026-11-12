@@ -2,7 +2,7 @@
 // must be mounted or changed here.
 import { Hono } from "hono";
 import { aiRoutes } from "./ai/routes";
-import { requireDevice, requireWebSession } from "./auth/middleware";
+import { deviceAuth, requireWebSession } from "./auth/middleware";
 import { authRoutes } from "./auth/routes";
 import { createDb } from "./db/client";
 import type { AppEnv, Env } from "./env";
@@ -17,6 +17,8 @@ export function buildApp() {
   const app = new Hono<AppEnv>();
 
   // One Postgres client per request (Workers cannot share I/O between requests).
+  // postgres.js connects only on the first query, and closing an unused client does no I/O.
+  // So a request that never queries (pull with nothing new) never opens a connection.
   app.use("/api/*", async (c, next) => {
     if (!c.get("db")) {
       const { db, close } = createDb(c.env);
@@ -28,7 +30,8 @@ export function buildApp() {
     if (!c.get("dbHeld")) c.executionCtx.waitUntil(c.get("closeDb")());
   });
 
-  app.use("/api/device/*", requireDevice);
+  // Pull: KV copy first. Every other device route: Postgres first (CONTRACT §2).
+  app.use("/api/device/*", deviceAuth);
   app.use("/api/web/*", async (c, next) => {
     if (c.req.path.startsWith("/api/web/auth/")) return next();
     return requireWebSession(c, next);

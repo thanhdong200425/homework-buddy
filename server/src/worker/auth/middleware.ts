@@ -1,4 +1,5 @@
 // OWNER: server-core. Auth for /api/device/* (device token) and /api/web/* (session cookie + CSRF).
+// Device routes read Postgres first. Only GET /api/device/sync/pull reads the KV copy first.
 import { and, eq, gt, isNull, lt, or } from "drizzle-orm";
 import type { Context, MiddlewareHandler, Next } from "hono";
 import { getCookie } from "hono/cookie";
@@ -17,6 +18,18 @@ export const SESSION_COOKIE = "hb_session";
 /** last_seen_at is written at most once per minute (fewer DB writes). */
 const LAST_SEEN_EVERY_MS = 60_000;
 
+/** The only route that checks the KV copy first (CONTRACT §2, §8). */
+export const PULL_PATH = "/api/device/sync/pull";
+
+/**
+ * The auth for /api/device/* (index.ts mounts only this one).
+ * - `GET /api/device/sync/pull` → requireDeviceKvFirst.
+ * - Every other device route → requireDevice (Postgres first).
+ * Why one middleware: Hono runs every matching `use`, so a second one for pull would run both.
+ */
+export const deviceAuth: MiddlewareHandler<AppEnv> = (c, next) =>
+  c.req.method === "GET" && c.req.path === PULL_PATH ? requireDeviceKvFirst(c, next) : requireDevice(c, next);
+
 /**
  * /api/device/*: `Authorization: Bearer <token>`, SHA-256 lookup in devices, sets c.var.device.
  *
@@ -30,9 +43,40 @@ const LAST_SEEN_EVERY_MS = 60_000;
 export const requireDevice: MiddlewareHandler<AppEnv> = async (c, next) => {
   const token = bearerToken(c.req.header("Authorization"));
   if (!token) return fail(c, "UNAUTHENTICATED", "Missing device token");
+  return deviceFromDb(c, next, await sha256Hex(token), false);
+};
 
-  const db = c.get("db");
+/**
+ * Only for `GET /api/device/sync/pull`: the KV copy first, Postgres only on a miss.
+ *
+ * - KV hit → go on as that device. No Postgres query and no last_seen_at write. With an unchanged
+ *   KV "head" the whole pull then needs no Postgres, so Neon can sleep while the app is open.
+ * - KV miss, a bad value or a KV error → the same checks as requireDevice (Postgres first).
+ * - Trade-off: revoke deletes the key, but KV is eventually consistent. So a revoked tablet can
+ *   still pull for about 60 s. Push, AI, decisions and photos use requireDevice: refused at once.
+ */
+export const requireDeviceKvFirst: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const token = bearerToken(c.req.header("Authorization"));
+  if (!token) return fail(c, "UNAUTHENTICATED", "Missing device token");
   const tokenHash = await sha256Hex(token);
+  const cached = await readKvCopy(c, tokenHash);
+  if (cached) {
+    c.set("device", cached);
+    await next();
+    return;
+  }
+  console.warn("auth_kv_first", "miss");
+  return deviceFromDb(c, next, tokenHash, true);
+};
+
+type DeviceRow = { id: string; name: string; revokedAt: Date | null; lastSeenAt: Date | null };
+
+/**
+ * The Postgres check of requireDevice. [kvMissed] = the caller read KV already and found nothing.
+ * Then a DB failure answers 503 at once: a second KV read would give the same answer.
+ */
+async function deviceFromDb(c: Context<AppEnv>, next: Next, tokenHash: string, kvMissed: boolean) {
+  const db = c.get("db");
   let row: DeviceRow | undefined;
   try {
     [row] = await withDbTimeout(() =>
@@ -44,6 +88,7 @@ export const requireDevice: MiddlewareHandler<AppEnv> = async (c, next) => {
     );
   } catch (err) {
     console.warn("auth_db_step_failed", "lookup", errorCode(err));
+    if (kvMissed) return serverBusy(c);
     return deviceFromKv(c, next, tokenHash);
   }
   if (!row) return fail(c, "UNAUTHENTICATED", "Unknown device token");
@@ -53,25 +98,31 @@ export const requireDevice: MiddlewareHandler<AppEnv> = async (c, next) => {
   await markSeen(c, row, tokenHash, device);
   c.set("device", device);
   await next();
-};
-
-type DeviceRow = { id: string; name: string; revokedAt: Date | null; lastSeenAt: Date | null };
+}
 
 /** The DB failed: accept the device only when KV still has its copy. Else 503 (never 401). */
 async function deviceFromKv(c: Context<AppEnv>, next: Next, tokenHash: string) {
-  let device: DeviceCtx | null = null;
-  try {
-    device = await cachedDevice(c.env.HB_KV, tokenHash);
-  } catch (err) {
-    console.warn("auth_kv_failed", "read", errorCode(err));
-  }
-  if (!device) {
-    console.warn("auth_kv_fallback", "miss");
-    return fail(c, "AI_BUSY", "Server is busy, try again later");
-  }
+  const device = await readKvCopy(c, tokenHash);
+  if (!device) return serverBusy(c);
   console.warn("auth_kv_fallback", "hit", device.id);
   c.set("device", device);
   await next();
+}
+
+/** The KV copy, or null for no key, a bad value or a KV error (logged with its code only). */
+async function readKvCopy(c: Context<AppEnv>, tokenHash: string): Promise<DeviceCtx | null> {
+  try {
+    return await cachedDevice(c.env.HB_KV, tokenHash);
+  } catch (err) {
+    console.warn("auth_kv_failed", "read", errorCode(err));
+    return null;
+  }
+}
+
+/** DB failed and no KV copy: 503, never 401 (see requireDevice). */
+function serverBusy(c: Context<AppEnv>) {
+  console.warn("auth_kv_fallback", "miss");
+  return fail(c, "AI_BUSY", "Server is busy, try again later");
 }
 
 /**
@@ -82,6 +133,10 @@ async function deviceFromKv(c: Context<AppEnv>, next: Next, tokenHash: string) {
  * last_seen_at from an earlier Vietnam day (or null) to today writes KV. The UPDATE has that
  * condition in its WHERE, so two requests at the same time cannot both win. Result: at most one KV
  * write per device per day. A failed UPDATE writes nothing (the old key lives 7 days).
+ *
+ * The KV-writing UPDATE also needs `revoked_at IS NULL`. Why: a revoke between our SELECT and this
+ * UPDATE deletes the key. Without the check we would write it again, and the pull route (KV first)
+ * would then accept the revoked tablet for 7 days instead of about 60 s.
  */
 async function markSeen(c: Context<AppEnv>, row: DeviceRow, tokenHash: string, device: DeviceCtx): Promise<void> {
   const now = c.get("now")();
@@ -89,7 +144,11 @@ async function markSeen(c: Context<AppEnv>, row: DeviceRow, tokenHash: string, d
   const dayStart = vnDayStart(now);
   const firstToday = row.lastSeenAt === null || row.lastSeenAt.getTime() < dayStart.getTime();
   const where = firstToday
-    ? and(eq(devices.id, row.id), or(isNull(devices.lastSeenAt), lt(devices.lastSeenAt, dayStart)))
+    ? and(
+        eq(devices.id, row.id),
+        isNull(devices.revokedAt),
+        or(isNull(devices.lastSeenAt), lt(devices.lastSeenAt, dayStart)),
+      )
     : eq(devices.id, row.id);
 
   let won = false;

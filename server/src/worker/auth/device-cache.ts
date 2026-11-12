@@ -1,4 +1,5 @@
-// OWNER: server-core. A KV copy of each valid device, used only when Postgres is down (CONTRACT §2).
+// OWNER: server-core. A KV copy of each valid device (CONTRACT §2). Used first by the pull route, and
+// by the other device routes only when Postgres is down.
 // Key `dev:<token hash>` → `{ "id": <device id>, "name": <name> }`. Never the raw token.
 import { z } from "zod";
 import type { DeviceCtx } from "../env";

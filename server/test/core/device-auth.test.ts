@@ -215,6 +215,29 @@ describe("requireDevice", () => {
       expect(put).toHaveBeenCalledTimes(1);
     });
 
+    it("a revoke between the SELECT and the UPDATE: no KV copy is written again", async () => {
+      const id = await addDevice(db, TOKEN);
+      const env = fakeEnv();
+      // The SELECT saw a valid device. Then the web revokes it (revokeDevice deletes the key)
+      // before our UPDATE runs.
+      const revokeFirst = async () => {
+        await revokeDevice(db, id, new Date("2026-11-12T02:59:59Z"), env.HB_KV);
+      };
+      const racing = new Proxy(db, {
+        get(target, prop, receiver) {
+          if (prop !== "update") return Reflect.get(target, prop, receiver);
+          return (...args: Parameters<Db["update"]>) => delayed(target.update(...args), revokeFirst);
+        },
+      });
+
+      const res = await call(appWith(racing, () => now), `Bearer ${TOKEN}`, env);
+
+      // The request passed auth before the revoke, so it goes on. But the key must stay deleted:
+      // else the pull route (KV first) would accept the revoked tablet for 7 days.
+      expect(res.status).toBe(200);
+      expect(env.HB_KV.data.has(await kvKey())).toBe(false);
+    });
+
     it("a KV write error does not fail the request", async () => {
       const id = await addDevice(db, TOKEN);
       const env = fakeEnv();

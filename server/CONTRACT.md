@@ -34,6 +34,15 @@ signatures; replace the bodies.
   hex SHA-256 in `devices.token_hash`. Revoked or unknown → `401 DEVICE_REVOKED` / `401 UNAUTHENTICATED`.
   `requireDevice` updates `devices.last_seen_at` at most once per minute (fewer DB writes).
   - `last_seen_at` is best effort: a failed or slow (> 3 s) UPDATE is logged and the request goes on.
+- **Pull exception: KV first** (`requireDeviceKvFirst`, only `GET /api/device/sync/pull`):
+  - Read KV `dev:<token hash>` first. A valid copy → go on as that device. No Postgres query, no `last_seen_at` write.
+  - No key, a bad value or a KV error → the normal `requireDevice` checks below (Postgres first).
+    If the DB then fails → `503 AI_BUSY` at once (KV was already read, so no second read).
+  - Why: with an unchanged `head`, the whole pull then needs no Postgres, so Neon can sleep while the app is open (§8).
+  - Revoke window: a revoked tablet can still **pull** for about 60 s (KV is eventually consistent).
+    Push, AI, decisions, photos and bootstrap read Postgres first, so they refuse it at once.
+  - `last_seen_at` ("Thấy lần cuối" on the web) moves only with the other device routes or with a pull
+    that missed KV. A tablet that only pulls does not move it. `last_sync_at` is written by push only (§6).
 - **Device auth when Postgres is down** (DB first, KV only when the DB fails):
   - `requireDevice` looks up `devices` by token hash in Postgres. It waits at most 3 s (`withDbTimeout`).
   - DB says no row → `401 UNAUTHENTICATED`. DB says revoked → `401 DEVICE_REVOKED`. Never use KV for these.
@@ -47,11 +56,16 @@ signatures; replace the bodies.
   - Written only by the request whose `last_seen_at` UPDATE moves it from null or an earlier
     Asia/Ho_Chi_Minh day to today. The UPDATE has this condition in its WHERE, so only one request
     wins. So: at most 1 KV write per device per day (the KV free plan allows 1000 writes per day).
+  - That UPDATE also needs `revoked_at IS NULL`. Why: a revoke between our SELECT and the UPDATE must not
+    get its deleted key written again (the pull route would then accept the revoked tablet for 7 days).
   - A failed UPDATE or a KV write error writes nothing. The key from an earlier day still lives up to 7 days.
+  - A pull with a KV hit does not refresh the key. The first non-pull request of a day does. If only
+    pulls happen for 7 days, the key expires; the next pull uses Postgres once and writes it again.
   - Revoke (`POST /api/web/devices/:id/revoke`) deletes the key in the same request (`RETURNING token_hash`).
     Revoke needs Postgres. A KV error → `500`; trying again is safe (the first `revoked_at` stays).
   - KV is eventually consistent: other Cloudflare locations can still read a deleted key for about
-    60 s. So while the DB is down, a just-revoked tablet may still pass for about a minute.
+    60 s. So a just-revoked tablet may still pull for about a minute. While the DB is down, it may
+    also pass on the other device routes for about a minute.
 - **What works with the DB down and a KV hit:** photo upload (R2 only, §4) and the AI routes (§5).
   Sync push, pull with new changes, decisions and bootstrap answer `5xx`; the tablet retries later and
   its outbox keeps the data. Pull with an unchanged KV `head` needs no DB (§8).
@@ -65,8 +79,9 @@ signatures; replace the bodies.
 - **CSRF:** every non-GET `/api/web/*` request (also `/auth/logout`) needs header `X-HB: 1` and an
   `Origin` equal to `PUBLIC_ORIGIN` (or `http://localhost:8787` when `PUBLIC_ORIGIN` is localhost).
   Else `403 FORBIDDEN`.
-- `index.ts` applies `requireDevice` to `/api/device/*` and `requireWebSession` to `/api/web/*`
-  except `/api/web/auth/*`. Routers assume `c.var.device` / `c.var.session` are set.
+- `index.ts` applies `deviceAuth` to `/api/device/*`: `requireDeviceKvFirst` for `GET /api/device/sync/pull`,
+  `requireDevice` for every other device route (only one of them runs). It applies `requireWebSession`
+  to `/api/web/*` except `/api/web/auth/*`. Routers assume `c.var.device` / `c.var.session` are set.
 
 ## 3. Errors
 
@@ -213,8 +228,17 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 
 1. `head = HB_KV.get("head")`. If `head` exists and `Number(head) <= after` → `{ changes: [], cursor: after }`
    **without any Postgres query** (keeps Neon asleep).
-   Note: `requireDevice` still reads `devices` first (§2), so a normal pull still wakes Neon.
-   With the DB down and a KV hit, this path needs no DB at all.
+   - Auth for pull reads the KV copy of the device first (§2). So a pull with no news and a KV hit makes
+     **0 Postgres queries in total** (auth + pull) and opens no Postgres connection.
+     Why no connection: postgres.js connects only on the first query, and closing an unused client does no I/O.
+   - Only exception: the KV PIN flag `pin_redact` is due → one UPDATE (once per PIN change, step 3).
+   - Before this rule, every pull read `devices` (and wrote `last_seen_at` once per minute), so Neon
+     never slept while the app was open.
+   - KV per pull with a KV hit: 3 reads (`dev:<token hash>`, `head`, `pin_redact`), 0 writes.
+     A KV miss: the same 3 reads plus the Postgres auth of §2 (and at most 1 KV write per device per day).
+   - Budget, 3 h of app use per day: 720 pulls (every 15 s) + about 96 background pulls (every 15 min)
+     → about 2,500 KV reads per day. The KV free plan allows 100,000 reads and 1,000 writes per day.
+   - With the DB down and a KV hit, this path needs no DB at all.
 2. Else `change_feed` rows with `seq > after` and `source != <device id>`, order by seq, limit 200.
    `cursor` = the highest seq looked at (also the caller's own rows), or `after` when none.
 3. PIN privacy: set `payload.salt/hash = null` for `PIN_SET` rows with `seq <= after` (the tablet
