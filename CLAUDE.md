@@ -13,6 +13,9 @@ older sibling, Neon Postgres (Hyperdrive) and R2 for photos.
 
 ## Rules
 
+- Family use only for now. If the user talks about sharing the app, giving it to another family, or
+  selling it, first remind them of `docs/before-sharing.md` (rotate the old keys, real signing key,
+  per-user sign-in, children's data rules).
 - Do not invent product behavior. If the plan does not say it, ask.
 - Errors are values: repositories and clients return `AppResult<T>` (`core/common/AppResult.kt`).
   Never throw across layers.
