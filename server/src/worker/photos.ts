@@ -84,6 +84,9 @@ async function signatureOk(env: Env, id: string, exp: string, sig: string, now: 
   if (expSeconds < Math.floor(now.getTime() / 1000)) return false;
   const sigBytes = fromBase64url(sig);
   if (!sigBytes || sigBytes.byteLength !== 32) return false;
+  // Only the one canonical spelling: the last base64url character has 2 unused bits, so 4 spellings
+  // decode to the same bytes. Not a security hole (same HMAC), but one URL per signature is cleaner.
+  if (base64url(sigBytes) !== sig) return false;
   // crypto.subtle.verify compares in constant time.
   return crypto.subtle.verify("HMAC", await hmacKey(env.IMAGE_URL_SECRET), sigBytes, signedText(id, expSeconds));
 }

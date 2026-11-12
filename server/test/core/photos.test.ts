@@ -117,7 +117,12 @@ describe("signedImageUrl and GET /img/:id/:exp/:sig", () => {
     await env.PHOTOS.put("photos/p2.jpg", JPEG);
     const [, , id, exp, sig] = pathOf(await signedImageUrl(env, "p1", now)).split("/");
     const flipped = (sig![0] === "A" ? "B" : "A") + sig!.slice(1);
+    // Same bytes, other spelling: flip one of the 2 unused low bits of the last character.
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const last = alphabet.indexOf(sig!.slice(-1));
+    const sameBytes = sig!.slice(0, -1) + alphabet[last ^ 1];
     for (const path of [
+      `/img/${id}/${exp}/${sameBytes}`,
       `/img/${id}/${exp}/${flipped}`,
       `/img/p2/${exp}/${sig}`,
       `/img/${id}/${Number(exp) + 60}/${sig}`,

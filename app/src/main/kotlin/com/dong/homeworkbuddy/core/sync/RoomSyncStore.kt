@@ -87,25 +87,34 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
 
     override suspend fun pullCursor(): Long = syncDao.pullCursor() ?: 0
 
+    /**
+     * One write transaction per change (applying = 1 set and cleared inside it), then one for the cursor.
+     * - Why not one transaction with a nested one per change: with the Android SQLite driver, a failed
+     *   nested transaction marks the outer one for rollback. One bad change then rolled back the whole
+     *   pull, the cursor never moved, and the tablet would fail on the same change forever.
+     * - Safe to repeat: if the app dies before the cursor is saved, the same changes come again, and
+     *   each apply checks the state first (lesson PENDING_REVIEW, request OPEN; a profile update is the
+     *   same both times).
+     */
     override suspend fun apply(entries: List<ChangeEntry>, cursor: Long?): List<String> {
         if (entries.isEmpty() && (cursor == null || cursor == pullCursor())) return emptyList()
-        return db.withWriteTransaction {
-            syncDao.setApplying(true)
-            val skipped = mutableListOf<String>()
-            for (entry in entries) {
-                try {
-                    // A savepoint per change: a failing change is rolled back alone.
-                    withNestedTransaction<Unit> { applyOne(entry.change) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    skipped += kindOf(entry.change)
+        val skipped = mutableListOf<String>()
+        for (entry in entries) {
+            try {
+                db.withWriteTransaction {
+                    syncDao.setApplying(true)
+                    applyOne(entry.change)
+                    syncDao.setApplying(false)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The transaction rolled back, so applying is 0 again.
+                skipped += kindOf(entry.change)
             }
-            if (cursor != null) syncDao.setPullCursor(cursor)
-            syncDao.setApplying(false)
-            skipped
         }
+        if (cursor != null) db.withWriteTransaction { syncDao.setPullCursor(cursor) }
+        return skipped
     }
 
     private suspend fun applyOne(change: Change) {
