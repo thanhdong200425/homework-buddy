@@ -6,7 +6,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { reserveAiCall } from "../../src/worker/ai/budget";
 import { PROMPT_TEXT } from "../../src/worker/ai/prompt-text";
 import { createAiRoutes, KEEP_ALIVE_MS } from "../../src/worker/ai/routes";
@@ -588,5 +588,141 @@ describe("streamed body", () => {
 
     expect(status).toBe(409);
     expect(held).toBeUndefined();
+  });
+});
+
+describe("database failures (the kids can still work when Postgres is down)", () => {
+  // Child text that must never reach a log line.
+  const CHILD_TEXT = "em làm 27 + 18 = 35";
+  const pgError = () => Object.assign(new Error(`could not extend file, params: ${CHILD_TEXT}`), { code: "53100" });
+
+  /** The real test db, but the given methods fail the way Postgres does (an error with a SQLSTATE). */
+  function failingDb(...methods: ("select" | "insert" | "update")[]): Db {
+    return new Proxy(db, {
+      get(target, prop, receiver) {
+        if ((methods as (string | symbol)[]).includes(prop)) {
+          return () => {
+            throw pgError();
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  }
+
+  function appWith(dbForApp: Db, anthropic: Anthropic) {
+    return mountForTest(createAiRoutes({ keepAliveMs: 60_000 }), "/ai", { db: dbForApp, device: DEVICE, anthropic });
+  }
+
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  /** Every console.warn line as one string, to check that no child text is logged. */
+  const warnText = () => JSON.stringify(warn.mock.calls);
+
+  it("db down → AI read still calls Claude and returns ok", async () => {
+    // A closed PGlite: every query fails with a real driver error.
+    const down = await createTestDb();
+    await down.client.close();
+    const fake = fakeAnthropic(() => message(READ_RESULT, { inputTokens: 1_000, outputTokens: 200 }));
+    const env = await envWithPhotos("t1", "t2", "a1");
+    const body = readBody();
+
+    const { status, json } = await post(appWith(down.db, fake.client), "read", body, env);
+
+    expect(status).toBe(200);
+    expect(json).toEqual({
+      ok: true,
+      result: READ_RESULT,
+      usage: { inputTokens: 1_000, outputTokens: 200, costMicroUsd: 200, durationMs: expect.any(Number), model: "claude-haiku-5-5" },
+    });
+    expect(fake.calls).toHaveLength(1);
+    // The photos are still checked (R2). The budget is skipped: on a Postgres error it is "ok" anyway.
+    expect(vi.mocked(photoExists)).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(reserveAiCall)).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith("ai_db_step_failed", "lookup", "READ", body.taskId, expect.any(String));
+    // Only the lookup was tried: no insert and no final save on a database that is down.
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("db down → a missing photo is still 409 PHOTO_MISSING (R2 checks do not need Postgres)", async () => {
+    const fake = fakeAnthropic(() => message(READ_RESULT));
+    const env = await envWithPhotos("t1", "t2");
+
+    const { status, json } = await post(appWith(failingDb("select", "insert", "update"), fake.client), "read", readBody(), env);
+
+    expect(status).toBe(409);
+    expect(json.code).toBe("PHOTO_MISSING");
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("db fails only on the final save → result still returned", async () => {
+    const fake = fakeAnthropic(() => message(GRADE_RESULT, { inputTokens: 500, outputTokens: 100 }));
+    const body = { taskId: uuid(), grade: 2, type: "OTHER", taskText: "27 + 18 = ?", passageText: "", answer: CHILD_TEXT };
+
+    const { status, json } = await post(appWith(failingDb("update"), fake.client), "grade", body, fakeEnv());
+
+    expect(status).toBe(200);
+    expect(json).toEqual({
+      ok: true,
+      result: GRADE_RESULT,
+      usage: { inputTokens: 500, outputTokens: 100, costMicroUsd: 100, durationMs: expect.any(Number), model: "claude-haiku-5-5" },
+    });
+    expect(fake.calls).toHaveLength(1);
+    // The insert worked, the save did not: the row stays ok = NULL (stale after the running window).
+    const [row] = await rows();
+    expect(row).toMatchObject({ taskId: body.taskId, ok: null, inputTokens: 0 });
+    expect(warn).toHaveBeenCalledWith("ai_db_step_failed", "save", "GRADE", body.taskId, "Error:53100");
+    expect(warnText()).not.toContain(CHILD_TEXT);
+  });
+
+  it("db fails only on the insert → Claude is still called, no row, no save", async () => {
+    const fake = fakeAnthropic(() => message(GRADE_RESULT));
+    const body = { taskId: uuid(), grade: 2, type: "OTHER", taskText: "", passageText: "", answer: CHILD_TEXT };
+
+    const { status, json } = await post(appWith(failingDb("insert"), fake.client), "grade", body, fakeEnv());
+
+    expect(status).toBe(200);
+    expect(json).toMatchObject({ ok: true, result: GRADE_RESULT });
+    expect(fake.calls).toHaveLength(1);
+    // The lookup worked, so the budget was checked as usual.
+    expect(vi.mocked(reserveAiCall)).toHaveBeenCalledTimes(1);
+    expect(await rows()).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith("ai_db_step_failed", "claim", "GRADE", body.taskId, "Error:53100");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warnText()).not.toContain(CHILD_TEXT);
+  });
+
+  it("db fails on the re-run update of a failed row → Claude is still called", async () => {
+    const taskId = uuid();
+    await db.insert(aiCalls).values({ taskId, kind: "GRADE", promptVersion: "grade_v1", model: "claude-haiku-5-5", ok: false, errorCode: "AI_BUSY" });
+    const fake = fakeAnthropic(() => message(GRADE_RESULT));
+    const body = { taskId, grade: 2, type: "OTHER", taskText: "", passageText: "", answer: "x" };
+
+    const { json } = await post(appWith(failingDb("update"), fake.client), "grade", body, fakeEnv());
+
+    expect(json).toMatchObject({ ok: true, result: GRADE_RESULT });
+    expect(fake.calls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith("ai_db_step_failed", "claim", "GRADE", taskId, "Error:53100");
+    // No row is ours, so there is no second (save) update.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect((await rows())[0]).toMatchObject({ ok: false, errorCode: "AI_BUSY" });
+  });
+
+  it("a Claude error with the db down is still the normal error envelope", async () => {
+    const fake = fakeAnthropic(() => {
+      throw new OverloadedError(529, { type: "error", error: { type: "overloaded_error" } }, "busy", new Headers());
+    });
+    const body = { taskId: uuid(), grade: 2, type: "OTHER", taskText: "", passageText: "", answer: "x" };
+
+    const { status, json } = await post(appWith(failingDb("select", "insert", "update"), fake.client), "grade", body, fakeEnv());
+
+    expect(status).toBe(200);
+    expect(json).toEqual({ ok: false, code: "AI_BUSY", message: expect.any(String) });
   });
 });

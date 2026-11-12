@@ -1,9 +1,9 @@
 // runGrade: the grade task for the help.regrade decision (no HTTP, no streaming).
 import type Anthropic from "@anthropic-ai/sdk";
 import type { PGlite } from "@electric-sql/pglite";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { reserveAiCall } from "../../src/worker/ai/budget";
-import { runGrade } from "../../src/worker/ai/tasks";
+import { DB_STEP_TIMEOUT_MS, runGrade } from "../../src/worker/ai/tasks";
 import type { Db } from "../../src/worker/db/client";
 import { aiCalls } from "../../src/worker/db/schema";
 import type { Deps } from "../../src/worker/env";
@@ -101,5 +101,58 @@ describe("runGrade", () => {
 
     expect(outcome).toEqual({ ok: false, code: "AI_TRUNCATED", message: expect.any(String) });
     expect((await db.select().from(aiCalls))[0]).toMatchObject({ ok: false, errorCode: "AI_TRUNCATED" });
+  });
+});
+
+describe("runGrade with a database that does not answer", () => {
+  /** Every query waits forever (a network that went silent). Builder calls return the same object. */
+  function hangingDb(): Db {
+    const never: unknown = new Proxy(() => {}, {
+      get: (_target, prop) => (prop === "then" ? () => {} : () => never),
+      apply: () => never,
+    });
+    return never as Db;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("waits at most DB_STEP_TIMEOUT_MS once, then calls Claude and returns the result", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fake = fakeAnthropic(() => message(GRADE_RESULT));
+    const slow: Deps = { db: hangingDb(), env: fakeEnv(), now: () => new Date(), waitUntil: () => {}, anthropic: fake.client };
+    const req = input();
+
+    const pending = runGrade(slow, req);
+    await vi.advanceTimersByTimeAsync(DB_STEP_TIMEOUT_MS);
+    // No second wait: after the lookup timed out, the budget, the insert and the save are skipped.
+    // If the code waited again, this await would never finish and the test would time out.
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({ ok: true, result: GRADE_RESULT });
+    expect(fake.calls).toHaveLength(1);
+    expect(vi.mocked(reserveAiCall)).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith("ai_db_step_failed", "lookup", "GRADE", req.taskId, "DbTimeoutError");
+  });
+
+  it("a slow budget check counts as ok after DB_STEP_TIMEOUT_MS", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(reserveAiCall).mockImplementation(() => new Promise(() => {}));
+    const fake = fakeAnthropic(() => message(GRADE_RESULT));
+    const req = input();
+
+    const pending = runGrade(deps(fake.client), req);
+    await vi.advanceTimersByTimeAsync(DB_STEP_TIMEOUT_MS);
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({ ok: true, result: GRADE_RESULT });
+    expect(fake.calls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith("ai_db_step_failed", "budget", "GRADE", req.taskId, "DbTimeoutError");
+    // The database is treated as down for this call: no ai_calls row.
+    expect(await db.select().from(aiCalls)).toHaveLength(0);
   });
 });

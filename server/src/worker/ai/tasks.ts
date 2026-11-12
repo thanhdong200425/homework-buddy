@@ -24,6 +24,14 @@ export type TaskOutcome<T> =
 // second billed call while the first one still runs.
 export const RUNNING_WINDOW_MS = 5 * 60_000;
 
+/**
+ * The longest wait for one Postgres step on the AI path. After that we go on without the database.
+ * Why: postgres.js waits up to 30 s to connect (and retries a closed connection for 30 s) and has no
+ * query limit. Claude can take 120 s and the tablet waits 130 s in total, so the database must not
+ * use that time. The connection is already open here (requireDevice used it), so 3 s is a lot.
+ */
+export const DB_STEP_TIMEOUT_MS = 3_000;
+
 /** Who asks. taskId = the tablet's UUID, or "decision:<decisionId>" for a regrade. */
 export interface TaskCaller {
   taskId: string;
@@ -38,14 +46,20 @@ export type Prepared<Out> =
   | { type: "cached"; outcome: { ok: true; result: Out; usage: AiUsage } }
   /** A check failed before Claude: answer with the normal status of the code. */
   | { type: "error"; code: ErrorCode; message: string }
-  /** The ai_calls row is ours (ok = NULL). Run the call now. */
-  | { type: "ready"; callId: string };
+  /**
+   * Run the call now. callId = our ai_calls row (ok = NULL).
+   * null = the database failed before Claude: no idempotency and no ai_calls row for this call.
+   */
+  | { type: "ready"; callId: string | null };
 
 /**
  * The checks before Claude, in the contract order:
  * 2. ai_calls by taskId (finished ok → cached, running → TASK_RUNNING, failed/stale → run again),
  * 3. every photo exists, 4. the budget, 5. insert/update the ai_calls row with ok = NULL.
  * (1. the zod body check is done by the caller.)
+ *
+ * A Postgres error or timeout never stops the task (the plan: the kids can still work when Neon is
+ * down). We log a warning and skip the database steps after it. Then callId is null.
  */
 export async function prepareTask<Req>(
   deps: Deps,
@@ -54,7 +68,14 @@ export async function prepareTask<Req>(
   caller: TaskCaller,
 ): Promise<Prepared<unknown>> {
   const now = deps.now();
-  const [row] = await deps.db.select().from(aiCalls).where(eq(aiCalls.taskId, caller.taskId)).limit(1);
+  let dbOk = true;
+  let row: typeof aiCalls.$inferSelect | undefined;
+  try {
+    [row] = await withDbTimeout(() => deps.db.select().from(aiCalls).where(eq(aiCalls.taskId, caller.taskId)).limit(1));
+  } catch (err) {
+    warnDbStep("lookup", def.kind, caller.taskId, err);
+    dbOk = false;
+  }
 
   if (row) {
     // One taskId is one task. Another kind means a bug on the tablet: do not mix the results.
@@ -84,33 +105,57 @@ export async function prepareTask<Req>(
   const exists = await Promise.all(ids.map((id) => photoExists(deps.env, id)));
   if (exists.some((ok) => !ok)) return { type: "error", code: "PHOTO_MISSING", message: MESSAGES.PHOTO_MISSING };
 
-  if ((await reserveAiCall(deps)) === "exceeded") {
-    return { type: "error", code: "BUDGET_EXCEEDED", message: MESSAGES.BUDGET_EXCEEDED };
+  // reserveAiCall answers "ok" on a Postgres error (CONTRACT §11). After a failed lookup the answer
+  // would be "ok" too, only later, so we skip it.
+  if (dbOk) {
+    let budget: "ok" | "exceeded" = "ok";
+    try {
+      budget = await withDbTimeout(() => reserveAiCall(deps));
+    } catch (err) {
+      // Only a timeout comes here: reserveAiCall catches its own errors.
+      warnDbStep("budget", def.kind, caller.taskId, err);
+      dbOk = false;
+    }
+    if (budget === "exceeded") return { type: "error", code: "BUDGET_EXCEEDED", message: MESSAGES.BUDGET_EXCEEDED };
   }
+
+  // Without a lookup we do not know if a row exists, so we must not insert one (it could answer a
+  // wrong TASK_RUNNING). The call runs without a row.
+  if (!dbOk) return { type: "ready", callId: null };
 
   const fields = { deviceId: caller.deviceId, kind: def.kind, promptVersion: def.prompt, createdAt: now };
   let claimed: { id: string }[];
-  if (!row) {
-    // ON CONFLICT DO NOTHING: when two requests with the same taskId arrive together, only one runs.
-    claimed = await deps.db
-      .insert(aiCalls)
-      .values({ taskId: caller.taskId, model: MODEL, ...fields })
-      .onConflictDoNothing({ target: aiCalls.taskId })
-      .returning({ id: aiCalls.id });
-  } else {
-    // Run again in the same row. Tokens and cost are NOT reset: the failed call was billed too,
-    // so the row keeps the total of every call for this taskId (the monthly budget sums this column).
-    const staleBefore = new Date(now.getTime() - RUNNING_WINDOW_MS);
-    claimed = await deps.db
-      .update(aiCalls)
-      .set({ ...fields, ok: null, errorCode: null, result: null, durationMs: null, finishedAt: null })
-      .where(
-        and(
-          eq(aiCalls.id, row.id),
-          or(eq(aiCalls.ok, false), and(isNull(aiCalls.ok), lt(aiCalls.createdAt, staleBefore))),
-        ),
-      )
-      .returning({ id: aiCalls.id });
+  try {
+    if (!row) {
+      // ON CONFLICT DO NOTHING: when two requests with the same taskId arrive together, only one runs.
+      claimed = await withDbTimeout(() =>
+        deps.db
+          .insert(aiCalls)
+          .values({ taskId: caller.taskId, model: MODEL, ...fields })
+          .onConflictDoNothing({ target: aiCalls.taskId })
+          .returning({ id: aiCalls.id }),
+      );
+    } else {
+      // Run again in the same row. Tokens and cost are NOT reset: the failed call was billed too,
+      // so the row keeps the total of every call for this taskId (the monthly budget sums this column).
+      const staleBefore = new Date(now.getTime() - RUNNING_WINDOW_MS);
+      const rowId = row.id;
+      claimed = await withDbTimeout(() =>
+        deps.db
+          .update(aiCalls)
+          .set({ ...fields, ok: null, errorCode: null, result: null, durationMs: null, finishedAt: null })
+          .where(
+            and(
+              eq(aiCalls.id, rowId),
+              or(eq(aiCalls.ok, false), and(isNull(aiCalls.ok), lt(aiCalls.createdAt, staleBefore))),
+            ),
+          )
+          .returning({ id: aiCalls.id }),
+      );
+    }
+  } catch (err) {
+    warnDbStep("claim", def.kind, caller.taskId, err);
+    return { type: "ready", callId: null };
   }
   const callId = claimed[0]?.id;
   if (!callId) return { type: "error", code: "TASK_RUNNING", message: MESSAGES.TASK_RUNNING };
@@ -120,12 +165,13 @@ export async function prepareTask<Req>(
 /**
  * Calls Claude for a prepared task, runs `finish`, and writes the ai_calls row.
  * Never throws: every problem becomes `{ ok: false, code }`.
+ * callId null = no ai_calls row (the database failed before): nothing is saved.
  */
 export async function executeTask<Req, Res, Out = Res>(
   deps: Deps,
   def: TaskDef<Req, Res>,
   req: Req,
-  callId: string,
+  callId: string | null,
   caller: TaskCaller,
   finish?: Finish<Req, Res, Out>,
 ): Promise<TaskOutcome<Out>> {
@@ -165,26 +211,32 @@ export async function executeTask<Req, Res, Out = Res>(
   const durationMs = Math.max(0, finishedAt.getTime() - startedAt.getTime());
   // Cost with the model we asked for (always Haiku 5.5), like ClaudeClient.kt.
   const cost = costMicroUsd(MODEL, inputTokens, outputTokens);
+  if (callId === null) {
+    return outcome.ok ? { ...outcome, usage: usageOf(model, inputTokens, outputTokens, durationMs) } : outcome;
+  }
+  const rowId = callId;
   try {
-    const [saved] = await deps.db
-      .update(aiCalls)
-      .set({
-        model,
-        inputTokens: sql`${aiCalls.inputTokens} + ${inputTokens}`,
-        outputTokens: sql`${aiCalls.outputTokens} + ${outputTokens}`,
-        costMicroUsd: sql`${aiCalls.costMicroUsd} + ${cost}`,
-        durationMs,
-        ok: outcome.ok,
-        errorCode: outcome.ok ? null : outcome.code,
-        result: outcome.ok ? (outcome.result as unknown) : null,
-        finishedAt,
-      })
-      .where(eq(aiCalls.id, callId))
-      .returning({
-        inputTokens: aiCalls.inputTokens,
-        outputTokens: aiCalls.outputTokens,
-        costMicroUsd: aiCalls.costMicroUsd,
-      });
+    const [saved] = await withDbTimeout(() =>
+      deps.db
+        .update(aiCalls)
+        .set({
+          model,
+          inputTokens: sql`${aiCalls.inputTokens} + ${inputTokens}`,
+          outputTokens: sql`${aiCalls.outputTokens} + ${outputTokens}`,
+          costMicroUsd: sql`${aiCalls.costMicroUsd} + ${cost}`,
+          durationMs,
+          ok: outcome.ok,
+          errorCode: outcome.ok ? null : outcome.code,
+          result: outcome.ok ? (outcome.result as unknown) : null,
+          finishedAt,
+        })
+        .where(eq(aiCalls.id, rowId))
+        .returning({
+          inputTokens: aiCalls.inputTokens,
+          outputTokens: aiCalls.outputTokens,
+          costMicroUsd: aiCalls.costMicroUsd,
+        }),
+    );
     // The answer carries the row totals, so a later cached answer (same taskId) has the same usage.
     if (outcome.ok && saved) {
       outcome = {
@@ -195,8 +247,8 @@ export async function executeTask<Req, Res, Out = Res>(
       outcome = { ...outcome, usage: usageOf(model, inputTokens, outputTokens, durationMs) };
     }
   } catch (err) {
-    // The child still gets the answer. The row stays ok = NULL and becomes stale after 3 minutes.
-    console.error("ai_call_update_failed", def.kind, err instanceof Error ? err.name : typeof err);
+    // The child still gets the answer. The row stays ok = NULL and becomes stale after RUNNING_WINDOW_MS.
+    warnDbStep("save", def.kind, caller.taskId, err);
     if (outcome.ok) outcome = { ...outcome, usage: usageOf(model, inputTokens, outputTokens, durationMs) };
   }
   return outcome;
@@ -204,6 +256,53 @@ export async function executeTask<Req, Res, Out = Res>(
 
 function usageOf(model: string, inputTokens: number, outputTokens: number, durationMs: number): AiUsage {
   return { inputTokens, outputTokens, costMicroUsd: costMicroUsd(MODEL, inputTokens, outputTokens), durationMs, model };
+}
+
+/** A database step that took longer than DB_STEP_TIMEOUT_MS. */
+export class DbTimeoutError extends Error {
+  constructor() {
+    super("Database step timed out");
+    this.name = "DbTimeoutError";
+  }
+}
+
+/**
+ * Runs one database step. It throws when the step throws or takes longer than DB_STEP_TIMEOUT_MS.
+ * A slow query keeps running in the background; closeDb ends it when the request is done.
+ */
+export async function withDbTimeout<T>(run: () => PromiseLike<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DbTimeoutError()), DB_STEP_TIMEOUT_MS);
+  });
+  try {
+    // .then(run): an error while building the query also becomes a rejection.
+    return await Promise.race([Promise.resolve().then(run), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** SQLSTATE ("53300") or a postgres.js code ("CONNECT_TIMEOUT"). Free text is never logged. */
+const SAFE_CODE = /^[A-Z0-9_]{1,32}$/;
+
+/**
+ * Logs a failed database step with ids and codes only.
+ * Never the error message: drizzle puts the SQL and its values (child text) into it.
+ */
+function warnDbStep(step: "lookup" | "budget" | "claim" | "save", kind: string, taskId: string, err: unknown): void {
+  console.warn("ai_db_step_failed", step, kind, taskId, errorCode(err));
+}
+
+function errorCode(err: unknown): string {
+  const codeOf = (e: unknown): string | null => {
+    const code = (e as { code?: unknown } | null | undefined)?.code;
+    return typeof code === "string" && SAFE_CODE.test(code) ? code : null;
+  };
+  if (!(err instanceof Error)) return typeof err;
+  // drizzle wraps the driver error in DrizzleQueryError: the code is on `cause`.
+  const code = codeOf(err) ?? codeOf(err.cause);
+  return code ? `${err.name}:${code}` : err.name;
 }
 
 /**
@@ -230,10 +329,14 @@ export async function finishExtractLesson(
     taskId: caller.taskId,
     extractedAt: deps.now(),
   };
-  await deps.db
-    .insert(lessonDrafts)
-    .values({ lessonId: req.lessonId, ...values })
-    .onConflictDoUpdate({ target: lessonDrafts.lessonId, set: values });
+  // The web review needs this row, so a failure here stays INTERNAL (as before). The time limit
+  // only stops a slow database from using the tablet's waiting time.
+  await withDbTimeout(() =>
+    deps.db
+      .insert(lessonDrafts)
+      .values({ lessonId: req.lessonId, ...values })
+      .onConflictDoUpdate({ target: lessonDrafts.lessonId, set: values }),
+  );
   return extract;
 }
 
