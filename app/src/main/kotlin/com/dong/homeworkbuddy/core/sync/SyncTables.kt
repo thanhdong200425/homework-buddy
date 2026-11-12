@@ -25,7 +25,10 @@ enum class SyncOps {
     /** Only new rows. profiles: edits go through the profile.update decision. lesson_pages: never changed. */
     INSERT_ONLY,
 
-    /** review_items: only an update of box, dueDate or lastResultCorrect. The server makes the items. */
+    /**
+     * review_items: only an update of box, dueDate or lastResultCorrect. The server makes the items.
+     * The push still sends the whole row (RoomSyncStore), so the server can adopt v1 items.
+     */
     SCHEDULE_ONLY,
 }
 
@@ -37,7 +40,7 @@ enum class SyncOps {
  */
 data class SyncTable(val name: String, val rank: Int, val ops: SyncOps = SyncOps.ALL, val skipWhen: String? = null)
 
-/** The columns of a review_items row that the tablet changes and sends. */
+/** The columns of a review_items row that the tablet changes. Only an update of these queues the row. */
 val SCHEDULE_COLUMNS = listOf("box", "dueDate", "lastResultCorrect")
 
 /** Only the server decides about lessons; a DRAFT is still on the child's screen and is never sent. */

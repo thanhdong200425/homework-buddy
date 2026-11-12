@@ -87,9 +87,22 @@ class RoomSyncStoreTest {
         val a = batch.rows.single { it.table == "attempts" }.row.jsonObject
         assertEquals(JsonPrimitive(1_500L), a["at"]) // epoch millis
         assertEquals(JsonNull, a["correct"])
-        // review_items: only the schedule.
+        // review_items: the whole row (the server adopts v1 items with it, CONTRACT §6).
         val i = batch.rows.single { it.table == "review_items" }.row.jsonObject
-        assertEquals(setOf("_rowid", "id", "box", "dueDate", "lastResultCorrect"), i.keys)
+        assertEquals(
+            setOf(
+                "_rowid", "id", "lessonId", "profileId", "position", "question", "answer", "hint", "criteria",
+                "sourceQuote", "origin", "box", "dueDate", "lastResultCorrect", "createdOrder",
+            ),
+            i.keys,
+        )
+        assertEquals(JsonPrimitive("l1"), i["lessonId"])
+        assertEquals(JsonPrimitive("Hỏi"), i["question"])
+        assertEquals(JsonPrimitive("Đáp"), i["answer"])
+        assertEquals(JsonPrimitive("BOOK"), i["origin"]) // enums by name
+        assertEquals(JsonPrimitive(0L), i["position"])
+        assertEquals(JsonPrimitive(0L), i["createdOrder"])
+        assertEquals(JsonPrimitive(2L), i["box"])
         assertEquals(JsonPrimitive(20_405L), i["dueDate"])
         assertEquals(JsonPrimitive(1L), i["lastResultCorrect"])
     }

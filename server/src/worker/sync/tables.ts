@@ -19,6 +19,7 @@ import {
   PhotoKind,
   QuestionStatus,
   QuestionType,
+  ReviewOrigin,
   type SyncTableName,
   Subject,
   Verdict,
@@ -126,11 +127,23 @@ export const ROW_SCHEMAS = {
 
   lesson_pages: z.object({ id, lessonId: id, _rowid: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }),
 
+  // The schedule is always there. The app since the v1-adopt fix also sends the other columns (the
+  // whole row). An older app sent only the schedule, so the other columns are optional.
+  // fullReviewItem() tells the two shapes apart.
   review_items: z.object({
     id,
     box: int32,
     dueDate: epochDayOrNull,
     lastResultCorrect: bool01OrNull,
+    lessonId: id.optional(),
+    position: int32.optional(),
+    question: text.optional(),
+    answer: text.optional(),
+    hint: text.optional(),
+    criteria: text.optional(),
+    sourceQuote: text.optional(),
+    origin: ReviewOrigin.optional(),
+    createdOrder: z.number().int().optional(),
   }),
 
   attempts: z.object({
@@ -162,6 +175,10 @@ export const ROW_SCHEMAS = {
     status: HelpStatus,
     createdAt: millis,
     seenByKid: bool01,
+    // Read only for a v1 row that arrives already RESOLVED (push.ts upsertHelp). The tablet always
+    // sends them; optional so a row without them is still valid.
+    resolvedAt: millisOrNull.optional(),
+    parentNote: text.optional(),
   }),
 } satisfies Record<SyncTableName, z.ZodType>;
 
@@ -227,4 +244,29 @@ export function questionValues(r: RowOf<"questions">) {
     messageForKid: r.messageForKid,
     wrongAttempts: r.wrongAttempts,
   };
+}
+
+/** A review_items row with every column (the whole Room row). */
+export type FullReviewItem = { [K in keyof RowOf<"review_items">]-?: Exclude<RowOf<"review_items">[K], undefined> };
+
+/**
+ * review_items: the whole row, or null for the old schedule-only shape (an older app, or a row
+ * with a missing column). Only a whole row can be adopted as v1 data (push.ts adoptV1Items).
+ */
+export function fullReviewItem(r: RowOf<"review_items">): FullReviewItem | null {
+  const { lessonId, position, question, answer, hint, criteria, sourceQuote, origin, createdOrder } = r;
+  if (
+    lessonId === undefined ||
+    position === undefined ||
+    question === undefined ||
+    answer === undefined ||
+    hint === undefined ||
+    criteria === undefined ||
+    sourceQuote === undefined ||
+    origin === undefined ||
+    createdOrder === undefined
+  ) {
+    return null;
+  }
+  return { ...r, lessonId, position, question, answer, hint, criteria, sourceQuote, origin, createdOrder };
 }

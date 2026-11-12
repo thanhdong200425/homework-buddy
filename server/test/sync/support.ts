@@ -123,7 +123,27 @@ export const room = {
     ...over,
   }),
   page: (id: string, lessonId: string, rowid: number) => ({ _rowid: rowid, id, lessonId, path: `lessons/${lessonId}/${id}.jpg` }),
+  /** The old schedule-only shape of a review_items row (an older app). */
   schedule: (id: string, over: Record<string, unknown> = {}) => ({ _rowid: 1, id, box: 2, dueDate: 20_405, lastResultCorrect: 1, ...over }),
+  /** The whole review_items row, as the app sends it now. */
+  item: (id: string, lessonId: string, profileId: string, over: Record<string, unknown> = {}) => ({
+    _rowid: 1,
+    id,
+    lessonId,
+    profileId,
+    position: 0,
+    question: `Câu ${id}?`,
+    answer: `Đáp án ${id}`,
+    hint: "Đọc lại đoạn 2",
+    criteria: "Có chữ nước",
+    sourceQuote: "Cây cần nước",
+    origin: "BOOK",
+    box: 2,
+    dueDate: 20_405,
+    lastResultCorrect: 1,
+    createdOrder: 1_762_000_000_000_000,
+    ...over,
+  }),
   reviewSession: (id: string, profileId: string, over: Record<string, unknown> = {}) => ({
     _rowid: 1,
     id,

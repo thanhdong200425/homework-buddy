@@ -51,6 +51,7 @@ import { aiUsage, doneDaysByProfile, kidStats, overviewRows, sessionSummaries, v
 import { currentStreak } from "../stats/streak";
 import { readJson } from "../sync/routes";
 import {
+  draftItemsOf,
   type HelpWithName,
   helpResult,
   helpSummary,
@@ -317,7 +318,7 @@ webRoutes.get("/lessons/:id", async (c) => {
     // AI proposals only while the parent still has to decide, and only for a lesson the AI read.
     draft:
       row.l.status === "PENDING_REVIEW" && row.l.extracted && draft
-        ? { imageQuality: draft.imageQuality as NonNullable<Detail["draft"]>["imageQuality"], items: draft.items as NonNullable<Detail["draft"]>["items"] }
+        ? { imageQuality: draft.imageQuality as NonNullable<Detail["draft"]>["imageQuality"], items: draftItemsOf(draft.items) }
         : null,
     items: row.l.status === "READY" ? itemRows.map(reviewItemDto) : [],
   };

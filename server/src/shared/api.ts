@@ -406,7 +406,8 @@ export type SyncTableName = z.infer<typeof SyncTableName>;
 /**
  * One outbox entry. op "U" = upsert (row is the full SQLite row: values exactly as stored,
  * INTEGER/TEXT/null, plus `_rowid`), op "D" = delete (row = null).
- * review_items rows carry only id + box + dueDate + lastResultCorrect (+ `_rowid`).
+ * review_items rows are the whole row too. An older app sent only id + box + dueDate + lastResultCorrect
+ * (+ `_rowid`); the server still accepts that shape (CONTRACT.md §6).
  */
 export const PushRow = z.object({
   table: SyncTableName,

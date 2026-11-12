@@ -33,7 +33,8 @@ val SyncJson: Json = Json {
 
 /**
  * One outbox entry. [op] "U": [row] is the full SQLite row (values as stored, plus `_rowid`).
- * [op] "D": [row] is JSON null. review_items rows carry only id + box + dueDate + lastResultCorrect + `_rowid`.
+ * [op] "D": [row] is JSON null. review_items rows are the whole row too (the server adopts v1 items with it,
+ * server/CONTRACT.md §6). An older app sent only id + box + dueDate + lastResultCorrect + `_rowid`.
  * [row] is a JsonElement (an object or JsonNull) so it is always written, also when it is null.
  */
 @Serializable

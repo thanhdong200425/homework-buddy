@@ -6,7 +6,7 @@
 //   stored src_seq < seq. Older rows are acked and ignored.
 import { eq, getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
-import type { PushRequest, SyncTableName } from "../../shared/api";
+import type { DraftItem, PushRequest, SyncTableName } from "../../shared/api";
 import type { Db } from "../db/client";
 import {
   appEvents,
@@ -14,6 +14,7 @@ import {
   checkSessions,
   devices,
   helpRequests,
+  lessonDrafts,
   lessonPages,
   lessons,
   photos,
@@ -24,7 +25,16 @@ import {
   reviewSessions,
 } from "../db/schema";
 import type { NotificationKind } from "../notify/telegram";
-import { DELETABLE, HAS_PROFILE_FK, PUSH_ORDER, questionValues, ROW_SCHEMAS, type RowOf } from "./tables";
+import {
+  DELETABLE,
+  type FullReviewItem,
+  fullReviewItem,
+  HAS_PROFILE_FK,
+  PUSH_ORDER,
+  questionValues,
+  ROW_SCHEMAS,
+  type RowOf,
+} from "./tables";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -99,7 +109,7 @@ export async function applyPush(db: Db, deviceId: string, req: PushRequest, now:
 
     for (const table of PUSH_ORDER) {
       if (upserts[table].length === 0) continue;
-      notify.push(...(await upsertTable(tx, table, upserts, install, now)));
+      notify.push(...(await upsertTable(tx, table, upserts, install, now, deviceId)));
     }
     for (const table of [...PUSH_ORDER].reverse()) {
       const list = deletes.get(table);
@@ -192,6 +202,7 @@ async function upsertTable(
   b: Buckets,
   install: string,
   now: Date,
+  deviceId: string,
 ): Promise<PushResult["notify"]> {
   switch (table) {
     case "profiles":
@@ -220,12 +231,13 @@ async function upsertTable(
     case "lessons":
       return upsertLessons(tx, b.lessons, install, now);
     case "help_requests":
-      return upsertHelp(tx, b.help_requests, install, now);
+      return upsertHelp(tx, b.help_requests, install, now, deviceId);
     case "lesson_pages":
       await insertPages(tx, b.lesson_pages, install, now);
       return [];
     case "review_items":
-      await updateSchedules(tx, b.review_items, install, now);
+      // Never a notification: adopted v1 items and drafts are old data.
+      await upsertReviewItems(tx, b.review_items, install, now);
       return [];
   }
 }
@@ -283,12 +295,27 @@ async function upsertLessons(tx: Tx, rows: Upsert<"lessons">[], install: string,
 /**
  * help_requests: kid columns only. status is written on insert. On update it never changes: the
  * contract allows it only while the server row is OPEN and the tablet says OPEN, which changes nothing.
- * The decision columns and the tablet's notifyResult/notifiedAt/resolvedAt/parentNote are never written.
+ * The decision columns are never written on update.
+ * - Insert of a row that is not OPEN = v1 data (a v2 tablet always pushes a new request as OPEN).
+ *   Then v1Decision() fills the decision columns once, from the tablet's row (CONTRACT §6).
  */
-async function upsertHelp(tx: Tx, rows: Upsert<"help_requests">[], install: string, now: Date) {
+async function upsertHelp(tx: Tx, rows: Upsert<"help_requests">[], install: string, now: Date, deviceId: string) {
   const written = await tx
     .insert(helpRequests)
-    .values(rows.map((r) => ({ ...r.value, ...src(install, r.seq, now) })))
+    .values(
+      rows.map(({ value: v, seq }) => ({
+        id: v.id,
+        profileId: v.profileId,
+        sessionId: v.sessionId,
+        questionId: v.questionId,
+        reason: v.reason,
+        status: v.status,
+        createdAt: v.createdAt,
+        seenByKid: v.seenByKid,
+        ...(v.status === "OPEN" ? {} : v1Decision(v, deviceId)),
+        ...src(install, seq, now),
+      })),
+    )
     .onConflictDoUpdate({
       target: helpRequests.id,
       set: {
@@ -310,6 +337,28 @@ async function upsertHelp(tx: Tx, rows: Upsert<"help_requests">[], install: stri
     .map((r) => ({ kind: "HELP" as NotificationKind, targetId: r.id }));
 }
 
+/**
+ * The decision columns of a help request that was resolved on a v1 tablet (insert only).
+ * - verdict: from the question's final status. questions are pushed before help_requests (rank 2 < 4
+ *   on the tablet, and PUSH_ORDER here), so the server has the question. CORRECT → CORRECT,
+ *   INCORRECT → INCORRECT, anything else (or no question row) → null ("Đã xem" on the web).
+ * - decided_by: the pushing device, so the web shows "trên <device name>".
+ * - decision_id and question_patch stay null: no v2 decision was made, and the question row already
+ *   has the final status (v1 changed the question itself).
+ */
+function v1Decision(v: RowOf<"help_requests">, deviceId: string) {
+  return {
+    verdict:
+      v.questionId === null
+        ? null
+        : sql<string | null>`(SELECT CASE ${questions.status} WHEN 'CORRECT' THEN 'CORRECT' WHEN 'INCORRECT' THEN 'INCORRECT' END
+            FROM ${questions} WHERE ${questions.id} = ${v.questionId})`,
+    note: v.parentNote ?? "",
+    resolvedAt: v.resolvedAt ?? null,
+    decidedBy: deviceId,
+  };
+}
+
 /** lesson_pages: insert only. The page order is the tablet's SQLite rowid (the save order). */
 async function insertPages(tx: Tx, rows: Upsert<"lesson_pages">[], install: string, now: Date) {
   await tx
@@ -321,10 +370,164 @@ async function insertPages(tx: Tx, rows: Upsert<"lesson_pages">[], install: stri
 }
 
 /**
- * review_items: the server creates the items (approval). The tablet only sends the schedule
- * (box, due_date, last_result_correct) of an existing id. An unknown id changes nothing (acked).
- * src_install is null until the first schedule update, so null counts as "differs".
+ * review_items (CONTRACT §6). The server creates the items (approval); the tablet sends the whole row.
+ * 1. An id the server has: only the schedule (box, due_date, last_result_correct), newer-only.
+ *    The other columns of the row are ignored, so a server-created item never changes.
+ * 2. An unknown id with the whole row: maybe v1 data, see adoptV1Items.
+ * 3. An unknown id in the old schedule-only shape: nothing changes (acked).
  */
+async function upsertReviewItems(tx: Tx, rows: Upsert<"review_items">[], install: string, now: Date) {
+  const found = await tx
+    .select({ id: reviewItems.id })
+    .from(reviewItems)
+    .where(inArray(reviewItems.id, rows.map((r) => r.value.id)));
+  const known = new Set(found.map((r) => r.id));
+  const knownRows = rows.filter((r) => known.has(r.value.id));
+  if (knownRows.length > 0) await updateSchedules(tx, knownRows, install, now);
+
+  const unknown: Adoptable[] = [];
+  for (const r of rows) {
+    if (known.has(r.value.id)) continue;
+    const item = fullReviewItem(r.value);
+    if (item) unknown.push({ seq: r.seq, item });
+  }
+  if (unknown.length > 0) await adoptV1Items(tx, unknown, install, now);
+}
+
+/**
+ * Marks a lesson_drafts row that adoptV1Items built from a v1 tablet's items (the AI task writes its
+ * own task id, a UUID). Only such a row may get more items from a later push.
+ */
+export const V1_DRAFT_TASK = "v1-tablet";
+
+type Adoptable = { seq: number; item: FullReviewItem };
+
+/**
+ * Unknown review items with the whole row: v1 data that the server never saw (CONTRACT §6 "Adopt v1 data").
+ * - Lesson READY and decision_id null (decided on a v1 tablet): insert the items with all columns.
+ *   Only lesson.approve creates items, and it always sets decision_id. So such a lesson has no
+ *   server-created item, only items adopted here. ON CONFLICT DO NOTHING: never overwrite a row.
+ * - Lesson PENDING_REVIEW with no lesson_drafts row, or a draft built here before: put the items in
+ *   the draft (the web "Duyệt bài" page). Not in review_items: the approval creates them later.
+ * - Anything else (REJECTED, decided by a v2 decision, an AI draft exists): ignored.
+ * - Unknown lesson: ignored and logged (id only). The tablet pushes lessons (rank 1) before
+ *   review_items (rank 2) and deletes only acked rows, so the lesson is already here, or it is in
+ *   the same batch (PUSH_ORDER writes lessons first). It is missing only when the lesson row itself
+ *   was not acked (bad row). Why not keep the items unacked: unacked rows stay first in the outbox
+ *   order, so many of them would block every later push.
+ * - The lesson rows are locked (FOR UPDATE) until the commit: a decision on the same lesson waits,
+ *   so it never runs between our status check and our write.
+ */
+async function adoptV1Items(tx: Tx, rows: Adoptable[], install: string, now: Date) {
+  const lessonIds = [...new Set(rows.map((r) => r.item.lessonId))];
+  const found = await tx
+    .select({
+      id: lessons.id,
+      profileId: lessons.profileId,
+      status: lessons.status,
+      decisionId: lessons.decisionId,
+      subject: lessons.subject,
+      title: lessons.title,
+      sourceText: lessons.sourceText,
+      draftTask: lessonDrafts.taskId,
+      draftItems: lessonDrafts.items,
+    })
+    .from(lessons)
+    .leftJoin(lessonDrafts, eq(lessonDrafts.lessonId, lessons.id))
+    .where(inArray(lessons.id, lessonIds))
+    .for("update", { of: lessons });
+  const byId = new Map(found.map((l) => [l.id, l]));
+
+  const ready: (typeof reviewItems.$inferInsert)[] = [];
+  const drafts = new Map<string, { lesson: (typeof found)[number]; items: FullReviewItem[] }>();
+  for (const { seq, item } of rows) {
+    const lesson = byId.get(item.lessonId);
+    if (!lesson) {
+      console.warn("sync_item_unknown_lesson", item.id);
+      continue;
+    }
+    if (lesson.status === "READY" && lesson.decisionId === null) {
+      ready.push({
+        id: item.id,
+        lessonId: lesson.id,
+        // The lesson's child, like the tablet's ReviewItemDto.toEntity: the item follows its lesson.
+        profileId: lesson.profileId,
+        position: item.position,
+        question: item.question,
+        answer: item.answer,
+        hint: item.hint,
+        criteria: item.criteria,
+        sourceQuote: item.sourceQuote,
+        origin: item.origin,
+        box: item.box,
+        dueDate: item.dueDate,
+        lastResultCorrect: item.lastResultCorrect,
+        createdOrder: item.createdOrder,
+        srcInstall: install,
+        srcSeq: seq,
+        updatedAt: now,
+      });
+    } else if (lesson.status === "PENDING_REVIEW" && (lesson.draftTask === null || lesson.draftTask === V1_DRAFT_TASK)) {
+      const entry = drafts.get(lesson.id) ?? { lesson, items: [] };
+      entry.items.push(item);
+      drafts.set(lesson.id, entry);
+    }
+  }
+
+  if (ready.length > 0) await tx.insert(reviewItems).values(ready).onConflictDoNothing({ target: reviewItems.id });
+
+  for (const { lesson, items } of drafts.values()) {
+    const merged = mergeDraftItems(lesson.draftItems, items);
+    const values = {
+      lessonId: lesson.id,
+      imageQuality: "CLEAR",
+      subject: lesson.subject,
+      title: lesson.title,
+      sourceText: lesson.sourceText,
+      items: merged,
+      taskId: V1_DRAFT_TASK,
+      extractedAt: now,
+    };
+    await tx
+      .insert(lessonDrafts)
+      .values(values)
+      // An AI draft written meanwhile (a re-read) wins: then this changes nothing.
+      .onConflictDoUpdate({ target: lessonDrafts.lessonId, set: values, setWhere: eq(lessonDrafts.taskId, V1_DRAFT_TASK) });
+  }
+}
+
+/**
+ * The draft items of a v1 lesson: the ones from earlier pushes plus [items], one per id (the newest
+ * push wins), in the tablet's position order.
+ * - The items of one lesson can come in several pushes and in any order (≤ 100 rows per push), so
+ *   each stored item keeps `position`. The web route sends only the DraftItem fields.
+ * - Same fields as the AI task writes (DraftItem in api.ts). The tablet item id stays, so an approval
+ *   from this draft keeps the ids that the tablet already has.
+ * - origin PARENT cannot be in a v1 draft (v1 drafts come only from the AI). DraftItem allows only
+ *   BOOK/GENERATED, so PARENT becomes GENERATED and the web page still works.
+ */
+function mergeDraftItems(stored: unknown, items: FullReviewItem[]) {
+  type Stored = DraftItem & { position: number };
+  const byId = new Map<string, Stored>();
+  if (Array.isArray(stored)) {
+    for (const old of stored as Stored[]) byId.set(old.id, old);
+  }
+  for (const it of items) {
+    byId.set(it.id, {
+      id: it.id,
+      question: it.question,
+      answer: it.answer,
+      hint: it.hint,
+      criteria: it.criteria,
+      sourceQuote: it.sourceQuote,
+      origin: it.origin === "PARENT" ? "GENERATED" : it.origin,
+      position: it.position,
+    });
+  }
+  return [...byId.values()].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
+}
+
+/** Schedule of items the server already has. src_install is null until the first update, so null counts as "differs". */
 async function updateSchedules(tx: Tx, rows: Upsert<"review_items">[], install: string, now: Date) {
   const values = sql.join(
     rows.map(

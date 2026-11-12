@@ -119,7 +119,8 @@ export const attempts = pgTable(
 /**
  * Tablet table `help_requests` plus the decision columns.
  * Row sync writes only the kid columns (profile, session, question, reason, created_at, seen_by_kid,
- * and status only while the server row is still OPEN). Decisions write the rest.
+ * and status only while the server row is still OPEN). Decisions write the rest. Only exception: a v1
+ * row inserted already RESOLVED gets its decision columns once from the tablet row (CONTRACT.md §6).
  */
 export const helpRequests = pgTable(
   "help_requests",
@@ -182,8 +183,9 @@ export const lessonPages = pgTable(
 );
 
 /**
- * Final review items of READY lessons. Created by the server when a lesson is approved.
- * The tablet only sends schedule updates (box, due_date, last_result_correct).
+ * Final review items of READY lessons. Created by the server when a lesson is approved, or adopted
+ * from a v1 tablet push for a lesson approved before v2 (CONTRACT.md §6 "Adopt v1 data").
+ * After that, a push changes only the schedule (box, due_date, last_result_correct).
  * AI proposals before approval live in `lesson_drafts.items`.
  */
 export const reviewItems = pgTable(

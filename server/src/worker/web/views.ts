@@ -1,6 +1,6 @@
 // OWNER: server-sync. Builds the web-api.ts shapes from Postgres rows. No database access here.
 import type { z } from "zod";
-import type { MathItem, QuestionPatch } from "../../shared/api";
+import type { DraftItem, MathItem, QuestionPatch } from "../../shared/api";
 import type { AttemptView, HelpResult, HelpSummary, PhotoRef, QuestionView } from "../../shared/web-api";
 import type { attempts, helpRequests, questions } from "../db/schema";
 import { MATH_TYPES } from "../decisions";
@@ -132,4 +132,21 @@ export function mathCheckOf(q: QuestionRow): MathCheck | null {
 
 export function patchOf(value: unknown): QuestionPatch | null {
   return (value ?? null) as QuestionPatch | null;
+}
+
+/**
+ * lesson_drafts.items as DraftItem[]: only the DraftItem fields.
+ * Why: a draft built from v1 tablet items also stores `position` (sync/push.ts mergeDraftItems).
+ */
+export function draftItemsOf(value: unknown): DraftItem[] {
+  if (!Array.isArray(value)) return [];
+  return (value as DraftItem[]).map((it) => ({
+    id: it.id,
+    question: it.question,
+    answer: it.answer,
+    hint: it.hint,
+    criteria: it.criteria,
+    sourceQuote: it.sourceQuote,
+    origin: it.origin,
+  }));
 }

@@ -210,7 +210,7 @@ describe("POST /sync/push", () => {
     ]);
   });
 
-  it("review_items: only box, due_date and last_result_correct of an existing id", async () => {
+  it("review_items (old schedule-only shape): only box, due_date and last_result_correct of an existing id", async () => {
     await acked([U("profiles", room.profile("p1"), 1)]);
     await db.insert(s.reviewItems).values({
       id: "ri1",

@@ -51,7 +51,7 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         val rows = HashMap<String, JsonObject>()
         for ((table, group) in entries.filter { it.op == OP_UPSERT }.groupBy { it.table }) {
             val marks = group.joinToString(", ") { "?" }
-            usePrepared("SELECT ${columnsOf(table)} FROM $table WHERE id IN ($marks)") { st ->
+            usePrepared("SELECT $ROW_COLUMNS FROM $table WHERE id IN ($marks)") { st ->
                 group.forEachIndexed { index, entry -> st.bindText(index + 1, entry.rowId) }
                 while (st.step()) {
                     val row = readRow(st)
@@ -212,13 +212,6 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
 
     private data class Entry(val table: String, val rowId: String, val op: String, val seq: Long)
 
-    /** review_items: only the schedule (the server owns the rest). Other tables: the whole row. */
-    private fun columnsOf(table: String): String = if (table == "review_items") {
-        "rowid AS _rowid, id, ${SCHEDULE_COLUMNS.joinToString(", ")}"
-    } else {
-        "rowid AS _rowid, *"
-    }
-
     /** Values exactly as SQLite stores them: INTEGER, REAL, TEXT or null. */
     private fun readRow(st: SQLiteStatement): JsonObject {
         val values = LinkedHashMap<String, JsonPrimitive>()
@@ -249,6 +242,15 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
     private companion object {
         const val OP_UPSERT = "U"
         const val OP_DELETE = "D"
+
+        /**
+         * The whole row of every table, also review_items.
+         * Why review_items too: the server owns the items of v2 lessons and uses only the schedule of
+         * an id it knows. But items made on a v1 tablet are unknown to it; with the whole row, the server
+         * can keep them (server/CONTRACT.md §6 "Adopt v1 data"). The trigger still queues only schedule
+         * updates (SyncOps.SCHEDULE_ONLY); the MIGRATION_3_4 backfill queues every item.
+         */
+        const val ROW_COLUMNS = "rowid AS _rowid, *"
 
         // Column type codes from SQLite (sqlite3_column_type).
         const val SQLITE_INTEGER = 1

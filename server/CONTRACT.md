@@ -38,6 +38,9 @@ signatures; replace the bodies.
   - Read KV `dev:<token hash>` first. A valid copy → go on as that device. No Postgres query, no `last_seen_at` write.
   - No key, a bad value or a KV error → the normal `requireDevice` checks below (Postgres first).
     If the DB then fails → `503 AI_BUSY` at once (KV was already read, so no second read).
+  - No key or a bad value, and Postgres says the device is valid → write the KV copy again in the same
+    request ("pull refresh", see "KV copy of a device" below). So the next pulls hit KV again.
+  - A KV read error → no pull refresh. Why: in a KV outage every read fails, and we must not write on every pull.
   - Why: with an unchanged `head`, the whole pull then needs no Postgres, so Neon can sleep while the app is open (§8).
   - Revoke window: a revoked tablet can still **pull** for about 60 s (KV is eventually consistent).
     Push, AI, decisions, photos and bootstrap read Postgres first, so they refuse it at once.
@@ -53,12 +56,27 @@ signatures; replace the bodies.
   - A missing or malformed `Authorization` header is still `401` (no DB is needed to know that).
 - **KV copy of a device:** key `dev:<hex SHA-256 of the token>`, value `{ "id": <device id>, "name": <name> }`,
   `expirationTtl` 7 days. Never the raw token.
-  - Written only by the request whose `last_seen_at` UPDATE moves it from null or an earlier
-    Asia/Ho_Chi_Minh day to today. The UPDATE has this condition in its WHERE, so only one request
-    wins. So: at most 1 KV write per device per day (the KV free plan allows 1000 writes per day).
-  - That UPDATE also needs `revoked_at IS NULL`. Why: a revoke between our SELECT and the UPDATE must not
+  - Written in two cases only (the KV free plan allows 1000 writes per day):
+    1. **Daily:** the request whose `last_seen_at` UPDATE moves it from null or an earlier
+       Asia/Ho_Chi_Minh day to today. The UPDATE has this condition in its WHERE, so only one request
+       wins. So: at most 1 daily KV write per device per day.
+    2. **Pull refresh:** a pull that found no key (or a bad value) and a valid device in Postgres.
+  - The daily UPDATE also needs `revoked_at IS NULL`. Why: a revoke between our SELECT and the UPDATE must not
     get its deleted key written again (the pull route would then accept the revoked tablet for 7 days).
-  - A failed UPDATE or a KV write error writes nothing. The key from an earlier day still lives up to 7 days.
+    Known small window: a revoke that runs fully between this UPDATE and the KV put (a few ms) still gets its key back.
+  - A failed daily UPDATE or a KV write error writes nothing. The key from an earlier day still lives up to 7 days.
+  - Pull refresh order: KV put first, then
+    `UPDATE devices SET last_seen_at = now WHERE id = ? AND revoked_at IS NULL RETURNING id`.
+    - A row → done. A later revoke deletes the key after our put.
+    - No row → a revoke came after our SELECT → delete the key again. The request still goes on (it passed auth).
+    - Why this order: after every put, a delete follows when a revoke happens at any time (the revoke's
+      delete or ours). So the pull refresh never brings back the key of a revoked device.
+    - The put fails → logged, the request goes on, the normal `last_seen_at` rule runs.
+    - The UPDATE fails → logged, the key stays (the SELECT said "valid" a moment ago).
+  - Pull refresh writes: 1 put per pull that found no key. The next pull hits KV, so this is rare
+    (KV eviction, a new token, a local dev restart). KV is eventually consistent: a pull that reaches
+    another Cloudflare location in the next ~60 s may miss and write once more.
+    Worst case (KV keeps saying "no key" after each put, not expected): 1 write per pull.
   - A pull with a KV hit does not refresh the key. The first non-pull request of a day does. If only
     pulls happen for 7 days, the key expires; the next pull uses Postgres once and writes it again.
   - Revoke (`POST /api/web/devices/:id/revoke`) deletes the key in the same request (`RETURNING token_hash`).
@@ -191,10 +209,51 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 | photos | id, session_id, kind (no path) | allowed |
 | questions | all columns (`mathJson`→math, `unsureJson`→unsure, `confirmedMathJson`→confirmed_math, `hintsJson`→hints, booleans) | allowed (re-read makes new ids) |
 | attempts, review_attempts, app_events | all columns | allowed |
-| help_requests | kid columns: profile, session, question, reason, created_at, seen_by_kid; `status` only while the server row is OPEN and the tablet says OPEN. Never the decision columns. `notifyResult`/`notifiedAt`/`resolvedAt`/`parentNote` from the tablet are ignored | ignored |
+| help_requests | kid columns: profile, session, question, reason, created_at, seen_by_kid; `status` only while the server row is OPEN and the tablet says OPEN. Never the decision columns on update. An insert with status ≠ OPEN is v1 data: see "Adopt v1 data" below. `notifyResult`/`notifiedAt` are ignored | ignored |
 | lessons | kid columns: subject, title, source_text, extracted, created_at, submitted_at; on insert also status (PENDING_REVIEW, or READY/REJECTED only from bootstrap/backfill rows). Never `status`/`reviewed_at` on update | ignored |
 | lesson_pages | insert only, `page_order = _rowid` | ignored |
-| review_items | only box, due_date (epoch day → date), last_result_correct, for an existing id | ignored |
+| review_items | an existing id: only box, due_date (epoch day → date), last_result_correct. An unknown id with the whole row: see "Adopt v1 data" below. An unknown id in the old schedule-only shape: nothing | ignored |
+
+- **review_items row shape:** the tablet sends the whole Room row (all columns + `_rowid`).
+  An older app sent only `id, box, dueDate, lastResultCorrect`. The server accepts both: the other
+  columns are optional. A row with a missing column counts as the old shape.
+
+**Adopt v1 data.** A v1 tablet made data before the server existed. `MIGRATION_3_4` sends it as backfill.
+These rules let the server keep it. They never touch data that a v2 decision made.
+
+- **review_items, lesson READY with `decision_id IS NULL`** (decided on a v1 tablet):
+  - Insert the unknown items with every column (question, answer, hint, criteria, source_quote, origin,
+    position, created_order, the schedule, src_install/src_seq). `profile_id` = the lesson's profile.
+  - `ON CONFLICT (id) DO NOTHING`: never overwrite an item.
+  - Why this is safe: only `lesson.approve` creates items, and it always sets `decision_id`. So such a
+    lesson has no server-created item, only items adopted by this rule.
+  - A later push of the same id is a known id: only the schedule changes (newer-only).
+- **review_items, lesson PENDING_REVIEW with no `lesson_drafts` row** (read by the AI on a v1 tablet):
+  - Build the `lesson_drafts` row from these items: the DraftItem fields, the tablet item ids,
+    `image_quality = CLEAR`, subject/title/source_text from the lesson, `task_id = "v1-tablet"`.
+  - The items of one lesson can come in several pushes. A draft with `task_id = "v1-tablet"` gets the
+    new items too (one per id, sorted by the tablet's `position`). Each stored item keeps `position`;
+    the web route sends only the DraftItem fields.
+  - An AI draft (any other `task_id`) is never changed. Not inserted into review_items: a later
+    `lesson.approve` creates them, and it keeps the draft ids (the tablet has the same ids).
+- **Other unknown items** (REJECTED, decided by a v2 decision, an AI draft exists): acked and ignored.
+- **Unknown lesson:** the items are acked and ignored (logged by item id). Why this is safe: the tablet
+  sends lessons (rank 1) before review_items (rank 2) and deletes only acked rows. So the lesson is
+  already on the server, or in the same batch (lessons are written first). It is missing only when
+  the lesson row itself was not acked (a bad row). Keeping the items unacked would be worse: unacked
+  rows stay first in the outbox order and could block every later push.
+- The adopting push locks the lesson rows (`FOR UPDATE`) until the commit, so a decision on the same
+  lesson runs before or after it, never in the middle.
+- **help_requests inserted with status ≠ OPEN** (resolved on a v1 tablet; a v2 tablet always inserts OPEN):
+  - `resolved_at` = the tablet's `resolvedAt`, `note` = `parentNote`, `decided_by` = the pushing device id
+    (the web shows "trên <device name>").
+  - `verdict` from the question's final status when the server has the question: CORRECT → CORRECT,
+    INCORRECT → INCORRECT, else null. questions (rank 2) come before help_requests (rank 4).
+  - `decision_id` and `question_patch` stay null (the v1 question row already has the final status).
+  - Only on insert. Later updates never change these columns.
+- Adopting v1 data never queues a Telegram message. (A new PENDING_REVIEW lesson or OPEN request from
+  the backfill still gets its normal message, as above.)
+- Bootstrap (§9) returns adopted items like any other item of a READY lesson.
 
 - New help request (status OPEN) → `queueNotification({ kind: "HELP", targetId, text: await messageFor(...) })`.
   New lesson PENDING_REVIEW → kind `LESSON_REVIEW` (extracted) or `LESSON_UNREAD` (not extracted).
@@ -240,7 +299,8 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
    - Before this rule, every pull read `devices` (and wrote `last_seen_at` once per minute), so Neon
      never slept while the app was open.
    - KV per pull with a KV hit: 3 reads (`dev:<token hash>`, `head`, `pin_redact`), 0 writes.
-     A KV miss: the same 3 reads plus the Postgres auth of §2 (and at most 1 KV write per device per day).
+     A KV miss: the same 3 reads plus the Postgres auth of §2, and 1 KV write that puts the device copy
+     back (§2 "pull refresh"; no write after a KV read error). The next pull then hits KV again.
    - Budget, 3 h of app use per day: 720 pulls (every 15 s) + about 96 background pulls (every 15 min)
      → about 2,500 KV reads per day. The KV free plan allows 100,000 reads and 1,000 writes per day.
    - With the DB down and a KV hit, this path needs no DB at all.
@@ -251,7 +311,7 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 
 ## 9. Bootstrap (server-core) — `GET /api/device/bootstrap`
 
-`BootstrapAnswer`: all profiles, READY lessons, their review_items (dueDate as epoch day), every
+`BootstrapAnswer`: all profiles, READY lessons, their review_items (dueDate as epoch day, also items adopted from v1, §6), every
 reward grant (`grants`, used and not used, §15), cursor = `max(change_feed.seq)` or 0. No PIN, no
 history. The tablet saves restored grants with `seenByKid = true` (no popup for old rewards).
 
@@ -317,8 +377,10 @@ history. The tablet saves restored grants with `seenByKid = true` (no popup for 
   `MIGRATION_3_4` and `Callback.onCreate`, backfill in the migration, no deletes queued for
   lesson_pages/review_items, review_items only on UPDATE OF box/dueDate/lastResultCorrect, profiles
   only on INSERT, lessons skip DRAFT, DRAFT → other status queues its pages.
-- SyncWorker reads outbox + rows in one read transaction (`SELECT rowid AS _rowid, *`), batches of
-  ≤ 100 rows / ≤ 128 KB, deletes only acked entries whose seq is unchanged.
+- SyncWorker reads outbox + rows in one read transaction (`SELECT rowid AS _rowid, *`, also for
+  review_items: the whole row, so the server can adopt v1 items, §6), batches of ≤ 100 rows / ≤ 128 KB,
+  deletes only acked entries whose seq is unchanged. The review_items trigger rule does not change:
+  only a schedule update queues a row (the backfill queues all rows).
 - `app_events.detail`: error class name + short code only. Never child text, never a token.
 - `core/common/ErrorReporter.kt` (contract): android-sync implements it (`RoomErrorReporter`, table
   `app_events`); android-ai calls it from HomeworkAi/OkHttpBackend failures (kind AI_CLIENT or
