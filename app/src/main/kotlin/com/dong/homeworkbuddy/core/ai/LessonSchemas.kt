@@ -2,11 +2,11 @@ package com.dong.homeworkbuddy.core.ai
 
 import com.dong.homeworkbuddy.core.common.AppResult
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 
-// M3 contract, AI part: what Claude returns when it reads lesson pages and when it grades a review answer.
-// Same rules as Schemas.kt: every field is required, every object has additionalProperties = false,
-// and "not used" is "" or an empty list. Change this file only on purpose: data, logic and UI use it.
+// M3 contract, AI part: what the server returns when Claude reads lesson pages and when it grades a
+// review answer. Same shapes as `LessonExtract` and `ReviewGrade` in server/src/shared/api.ts.
+// The JSON schemas live on the server (server/src/worker/ai/schemas/). Change this file only on
+// purpose: data, logic and UI use it.
 
 /** School subjects of the Kết nối tri thức books for grades 2 and 4. */
 @Serializable
@@ -39,8 +39,17 @@ data class ExtractedItem(
     val sourceQuote: String,
     /** BOOK or GENERATED. */
     val origin: ReviewOrigin,
+    /**
+     * The id the server gave this item (a UUID). The tablet stores the item with this id, so a later
+     * approval (on the tablet or on the web) talks about the same item. "" only in old data and tests.
+     */
+    val id: String = "",
 )
 
+/**
+ * The lesson that the server read. The server already dropped the items that the lesson text
+ * does not support (grounding, at most 8 items), and every item has an [ExtractedItem.id].
+ */
 @Serializable
 data class LessonExtract(
     val imageQuality: ImageQuality,
@@ -77,41 +86,18 @@ data class ReviewGradeInput(
 )
 
 /**
- * The M3 AI calls. HomeworkAi implements it (prompts extract_lesson_v1 and grade_review_v1).
- * - Model: always Claude Haiku 5.5 (the user's rule). No model parameter here either.
+ * The M3 AI calls. HomeworkAi implements them with our server (prompts extract_lesson_v1 and grade_review_v1).
+ * - Model: always Claude Haiku 5.5 (the user's rule). The server picks it; there is no model parameter.
  * - Errors are values, like every other AI call.
  */
 interface LessonAi {
-    /** Reads 1–4 printed book pages of one lesson and writes review questions. */
-    suspend fun extractLesson(pages: List<PreparedImage>, grade: Int): AppResult<LessonExtract>
+    /**
+     * Reads 1–4 printed book pages of lesson [lessonId] and writes review questions.
+     * The server keeps the result as the lesson's draft (lesson_drafts), so it can send the parent
+     * the questions when the lesson arrives by sync.
+     */
+    suspend fun extractLesson(lessonId: String, pages: List<PreparedImage>, grade: Int): AppResult<LessonExtract>
 
     /** Grades one review answer that the child confirmed. */
     suspend fun gradeReview(input: ReviewGradeInput): AppResult<ReviewGrade>
-}
-
-/** JSON schemas for the M3 structured-output requests. Keep them in sync with the classes above. */
-object LessonJsonSchemas {
-    val extract: JsonObject = JsonSchemas.obj(
-        "imageQuality" to JsonSchemas.enumOf(ImageQuality.entries.map { it.name }),
-        "subject" to JsonSchemas.enumOf(Subject.entries.map { it.name }),
-        "title" to JsonSchemas.string(),
-        "sourceText" to JsonSchemas.string(),
-        "items" to JsonSchemas.arrayOf(
-            JsonSchemas.obj(
-                "question" to JsonSchemas.string(),
-                "answer" to JsonSchemas.string(),
-                "hint" to JsonSchemas.string(),
-                "criteria" to JsonSchemas.string(),
-                "sourceQuote" to JsonSchemas.string(),
-                // PARENT is only for parent mode, so Claude cannot return it.
-                "origin" to JsonSchemas.enumOf(listOf(ReviewOrigin.BOOK.name, ReviewOrigin.GENERATED.name)),
-            ),
-        ),
-    )
-
-    val reviewGrade: JsonObject = JsonSchemas.obj(
-        "verdict" to JsonSchemas.enumOf(Verdict.entries.map { it.name }),
-        "messageForKid" to JsonSchemas.string(),
-        "cannotGradeReason" to JsonSchemas.string(),
-    )
 }

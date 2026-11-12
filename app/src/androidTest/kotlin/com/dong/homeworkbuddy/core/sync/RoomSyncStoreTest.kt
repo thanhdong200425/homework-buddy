@@ -1,0 +1,341 @@
+package com.dong.homeworkbuddy.core.sync
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.dong.homeworkbuddy.core.ai.MathBlank
+import com.dong.homeworkbuddy.core.ai.MathItem
+import com.dong.homeworkbuddy.core.ai.ReviewOrigin
+import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.common.AppError
+import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.data.AppDatabase
+import com.dong.homeworkbuddy.feature.check.KidProfile
+import com.dong.homeworkbuddy.feature.check.Outcome
+import com.dong.homeworkbuddy.feature.check.QuestionStatus
+import com.dong.homeworkbuddy.feature.check.RoomCheckRepository
+import com.dong.homeworkbuddy.feature.help.HelpStatus
+import com.dong.homeworkbuddy.feature.review.LessonStatus
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import java.time.Instant
+import java.time.LocalDate
+
+/** [RoomSyncStore] on a real database: the batch read, the ack delete, and how server changes are applied. */
+@RunWith(AndroidJUnit4::class)
+class RoomSyncStoreTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val json = Json { ignoreUnknownKeys = true }
+    private lateinit var db: AppDatabase
+    private lateinit var store: RoomSyncStore
+
+    @Before
+    fun setUp() {
+        db = AppDatabase.inMemory(context)
+        store = RoomSyncStore(db, json)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    private suspend fun baseRows() {
+        db.profileDao().insertAll(listOf(profile()))
+        db.checkSessionDao().insert(session())
+        db.questionDao().insertAll(listOf(question()))
+    }
+
+    // ---------- readBatch / deleteAcked ----------
+
+    @Test
+    fun batchHasTheRowsAsStoredParentsFirst() = runBlocking {
+        baseRows()
+        db.attemptDao().insert(attempt(correct = null))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1")))
+        db.reviewItemDao().updateSchedule("i1", 2, LocalDate.ofEpochDay(20_405), true)
+
+        val batch = store.readBatch(100)
+
+        assertEquals(db.syncDao().state()!!.installId, batch.installId)
+        assertEquals("profiles", batch.rows.first().table)
+        assertEquals("attempts", batch.rows.last().table)
+        val q = batch.rows.single { it.table == "questions" }.row.jsonObject
+        assertEquals(JsonPrimitive("q1"), q["id"])
+        assertTrue(q.containsKey("_rowid"))
+        assertEquals(JsonPrimitive(0L), q["questionIndex"])
+        assertEquals(JsonPrimitive(MATH_JSON), q["mathJson"]) // JSON columns stay JSON text
+        assertEquals(JsonPrimitive(0L), q["readFixedByKid"]) // booleans as 0/1
+        assertEquals(JsonPrimitive("NEEDS_HELP"), q["status"]) // enums by name
+        assertEquals(JsonNull, q["outcome"])
+        val a = batch.rows.single { it.table == "attempts" }.row.jsonObject
+        assertEquals(JsonPrimitive(1_500L), a["at"]) // epoch millis
+        assertEquals(JsonNull, a["correct"])
+        // review_items: only the schedule.
+        val i = batch.rows.single { it.table == "review_items" }.row.jsonObject
+        assertEquals(setOf("_rowid", "id", "box", "dueDate", "lastResultCorrect"), i.keys)
+        assertEquals(JsonPrimitive(20_405L), i["dueDate"])
+        assertEquals(JsonPrimitive(1L), i["lastResultCorrect"])
+    }
+
+    @Test
+    fun batchLimitAndDeleteOfAMissingRow() = runBlocking {
+        baseRows()
+        db.attemptDao().insert(attempt())
+        // The row goes away while applying = 1 (no delete entry), so the old U entry has no row now.
+        db.syncDao().setApplying(true)
+        db.exec("DELETE FROM attempts WHERE id = 'a1'")
+        db.syncDao().setApplying(false)
+
+        assertEquals(2, store.readBatch(2).rows.size)
+        val missing = store.readBatch(100).rows.single { it.table == "attempts" }
+        assertEquals("D", missing.op)
+        assertEquals(JsonNull, missing.row)
+    }
+
+    @Test
+    fun deleteAckedKeepsAnEntryThatChangedAfterTheRead() = runBlocking {
+        baseRows()
+        val batch = store.readBatch(100)
+        db.questionDao().update(question(label = "Bài 1b")) // during the push
+
+        store.deleteAcked(batch.rows)
+
+        assertEquals(listOf(Triple("questions", "q1", "U")), db.outboxKeys())
+    }
+
+    // ---------- apply ----------
+
+    private fun resolved(helpId: String = "h1", patch: QuestionPatch? = correctPatch) =
+        ChangeEntry(5, "d-$helpId", Change.HelpResolved(helpId, "q1", "ghi chú", 7_000, patch))
+
+    private val correctPatch = QuestionPatch(
+        status = PatchStatus.CORRECT,
+        outcome = Outcome.BY_PARENT,
+        confirmedAnswer = "27 + 18 = 45",
+        confirmedMath = MathItem("27", "+", "18", "45", MathBlank.RESULT),
+        messageForKid = "Anh/chị đã xem: em làm đúng rồi!",
+        hints = emptyList(),
+    )
+
+    @Test
+    fun helpResolvedPatchesTheQuestionResolvesAndQueuesNothing() = runBlocking {
+        baseRows()
+        db.helpRequestDao().insert(helpRequest())
+        db.exec("DELETE FROM sync_outbox")
+
+        val skipped = store.apply(listOf(resolved()), cursor = 5)
+
+        assertTrue(skipped.isEmpty())
+        val q = db.questionDao().byId("q1")!!
+        assertEquals(QuestionStatus.CORRECT, q.status)
+        assertEquals(Outcome.BY_PARENT, q.outcome)
+        assertEquals("27 + 18 = 45", q.confirmedAnswer)
+        assertEquals("[]", q.hintsJson)
+        val h = db.helpRequestDao().byId("h1")!!
+        assertEquals(HelpStatus.RESOLVED, h.status)
+        assertEquals("ghi chú", h.parentNote)
+        assertEquals(Instant.ofEpochMilli(7_000), h.resolvedAt)
+        assertEquals(5L, store.pullCursor())
+        assertTrue(db.outboxKeys().isEmpty())
+        assertEquals(false, db.syncDao().state()!!.applying)
+    }
+
+    @Test
+    fun helpResolvedChangesNothingWhenTheRequestIsNotOpen() = runBlocking {
+        baseRows()
+        db.helpRequestDao().insert(helpRequest(status = HelpStatus.RESOLVED))
+
+        store.apply(listOf(resolved()), cursor = null)
+
+        assertEquals(QuestionStatus.NEEDS_HELP, db.questionDao().byId("q1")!!.status)
+        assertEquals("", db.helpRequestDao().byId("h1")!!.parentNote)
+    }
+
+    @Test
+    fun pageRequestIsResolvedWithoutAQuestion() = runBlocking {
+        baseRows()
+        db.helpRequestDao().insert(helpRequest(questionId = null))
+
+        store.apply(listOf(resolved(patch = null)), cursor = null)
+
+        assertEquals(HelpStatus.RESOLVED, db.helpRequestDao().byId("h1")!!.status)
+        assertEquals(QuestionStatus.NEEDS_HELP, db.questionDao().byId("q1")!!.status)
+    }
+
+    @Test
+    fun lessonReadyReplacesTheDraftsWithTheServersItems() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.PENDING_REVIEW))
+        db.reviewItemDao().insertAll(listOf(item("draft-1")))
+        db.exec("DELETE FROM sync_outbox")
+        val change = Change.LessonDecided(
+            lessonId = "l1",
+            status = DecidedStatus.READY,
+            title = "Bài 1",
+            subject = Subject.TOAN,
+            reviewedAt = 8_000,
+            items = listOf(
+                serverItem("srv-1", position = 0, createdOrder = 8_000_000),
+                serverItem("srv-2", position = 1, createdOrder = 8_000_001),
+            ),
+        )
+
+        store.apply(listOf(ChangeEntry(9, "d9", change)), cursor = null)
+
+        val lesson = db.lessonDao().byId("l1")!!
+        assertEquals(LessonStatus.READY, lesson.status)
+        assertEquals("Bài 1", lesson.title)
+        assertEquals(Subject.TOAN, lesson.subject)
+        assertEquals(Instant.ofEpochMilli(8_000), lesson.reviewedAt)
+        assertEquals(listOf("srv-1", "srv-2"), db.reviewItemDao().forLesson("l1").map { it.id })
+        assertTrue(db.outboxKeys().isEmpty())
+    }
+
+    @Test
+    fun lessonRejectedKeepsTheDraftsAndAReadyLessonDoesNotChange() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(id = "l1", status = LessonStatus.PENDING_REVIEW))
+        db.lessonDao().insert(lesson(id = "l2", status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("draft-1", "l1"), item("card-1", "l2")))
+
+        store.apply(
+            listOf(
+                ChangeEntry(1, "a", rejected("l1")),
+                ChangeEntry(2, "b", rejected("l2")),
+            ),
+            cursor = null,
+        )
+
+        assertEquals(LessonStatus.REJECTED, db.lessonDao().byId("l1")!!.status)
+        assertEquals(listOf("draft-1"), db.reviewItemDao().forLesson("l1").map { it.id })
+        assertEquals(LessonStatus.READY, db.lessonDao().byId("l2")!!.status)
+        assertEquals(listOf("card-1"), db.reviewItemDao().forLesson("l2").map { it.id })
+    }
+
+    @Test
+    fun profileUpdatedChangesNicknameAndGrade() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+
+        store.apply(listOf(ChangeEntry(1, "a", Change.ProfileUpdated("p1", "Bông", 3))), cursor = 1)
+
+        assertEquals("Bông", db.profileDao().byId("p1")!!.nickname)
+        assertEquals(3, db.profileDao().byId("p1")!!.grade)
+    }
+
+    @Test
+    fun failingChangeIsRolledBackAloneAndTheRestIsSaved() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.PENDING_REVIEW))
+        // Two items with the same id: the insert fails inside the change.
+        val dup = serverItem("x", position = 0, createdOrder = 1)
+        val ready = Change.LessonDecided("l1", DecidedStatus.READY, "T", Subject.TOAN, 1, listOf(dup, dup))
+        val bad = ChangeEntry(1, "a", ready)
+        val good = ChangeEntry(2, "b", Change.ProfileUpdated("p1", "Bông", 3))
+
+        val skipped = store.apply(listOf(bad, good), cursor = 2)
+
+        assertEquals(listOf("LESSON_DECIDED"), skipped)
+        assertEquals(LessonStatus.PENDING_REVIEW, db.lessonDao().byId("l1")!!.status)
+        assertEquals("Bông", db.profileDao().byId("p1")!!.nickname)
+        assertEquals(2L, store.pullCursor())
+        assertEquals(false, db.syncDao().state()!!.applying)
+    }
+
+    private fun serverItem(id: String, position: Int, createdOrder: Long) = ReviewItemDto(
+        id = id,
+        lessonId = "l1",
+        profileId = "p1",
+        position = position,
+        question = "Q$position",
+        answer = "A$position",
+        hint = "",
+        criteria = "",
+        sourceQuote = "",
+        origin = ReviewOrigin.BOOK,
+        box = 1,
+        dueDate = null,
+        lastResultCorrect = null,
+        createdOrder = createdOrder,
+    )
+
+    private fun rejected(lessonId: String) =
+        Change.LessonDecided(lessonId, DecidedStatus.REJECTED, "", Subject.KHAC, 1, emptyList())
+
+    // ---------- bootstrap ----------
+
+    private val serverData = BootstrapAnswer(
+        profiles = listOf(BootstrapProfile("p1", "Na", 2), BootstrapProfile("p2", "Bin", 4)),
+        lessons = listOf(
+            BootstrapLesson("l1", "p1", Subject.TIENG_VIET, "Bài 1", "Văn bản", true, 1_000, 2_000, 3_000),
+            BootstrapLesson("lx", "missing", Subject.TOAN, "?", "", false, 1, null, null),
+        ),
+        items = listOf(
+            ReviewItemDto("i1", "l1", "p1", 0, "Q", "A", "", "", "", ReviewOrigin.BOOK, 2, 20_405, true, 3_000_000),
+            ReviewItemDto("ix", "lx", "p1", 0, "Q", "A", "", "", "", ReviewOrigin.BOOK, 1, null, null, 1),
+        ),
+        cursor = 77,
+    )
+
+    @Test
+    fun restoreWritesProfilesLessonsItemsAndCursorWithoutOutbox() = runBlocking {
+        assertTrue(store.restore(serverData))
+
+        assertEquals(listOf("p1", "p2"), db.profileDao().all().map { it.id })
+        assertEquals(LessonStatus.READY, db.lessonDao().byId("l1")!!.status)
+        assertNull(db.lessonDao().byId("lx")) // its profile is not there
+        val restored = db.reviewItemDao().forLesson("l1").single()
+        assertEquals(2, restored.box)
+        assertEquals(LocalDate.ofEpochDay(20_405), restored.dueDate)
+        assertEquals(true, restored.lastResultCorrect)
+        assertEquals(77L, store.pullCursor())
+        assertTrue(db.outboxKeys().isEmpty())
+        assertFalse(store.restore(serverData)) // profiles are there now
+    }
+
+    @Test
+    fun ensureSampleProfilesUsesBootstrapFirst() = runBlocking {
+        val withServer = RoomCheckRepository(
+            db,
+            tmp.newFolder(),
+            json,
+            bootstrap = Bootstrap(remote = { AppResult.Ok(serverData) }, store = store),
+        )
+
+        withServer.ensureSampleProfiles()
+
+        assertEquals(listOf(KidProfile("p1", "Na", 2), KidProfile("p2", "Bin", 4)), withServer.profiles())
+    }
+
+    @Test
+    fun ensureSampleProfilesSeedsWhenOffline() = runBlocking {
+        val offline = RoomCheckRepository(
+            db,
+            tmp.newFolder(),
+            json,
+            bootstrap = Bootstrap(remote = { AppResult.Error(AppError.Network) }, store = store),
+        )
+
+        offline.ensureSampleProfiles()
+
+        assertEquals(listOf("Bé lớp 2", "Bé lớp 4"), offline.profiles().map { it.nickname })
+        // The sample profiles are kid data: they go to the server.
+        assertEquals(2, db.outboxKeys().count { it.first == "profiles" })
+    }
+}

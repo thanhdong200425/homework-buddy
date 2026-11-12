@@ -1,0 +1,220 @@
+package com.dong.homeworkbuddy.core.sync
+
+import com.dong.homeworkbuddy.core.ai.MathBlank
+import com.dong.homeworkbuddy.core.ai.MathItem
+import com.dong.homeworkbuddy.core.ai.ReviewOrigin
+import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.common.AppError
+import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.feature.check.Outcome
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// The JSON must match server/src/shared/api.ts exactly: the zod schemas reject other shapes.
+class SyncApiTest {
+    private val backend = RecordingBackend()
+    private val api = SyncApi(backend)
+
+    private fun lastBody(): JsonObject = Json.parseToJsonElement(backend.calls.last().body!!).jsonObject
+
+    @Test
+    fun approveHasKindAndLeavesOutAMissingItemId() = runTest {
+        backend.enqueue("""{"applied":true,"change":null,"message":null}""")
+
+        api.decide(
+            Decision.LessonApprove(
+                decisionId = "d1",
+                lessonId = "l1",
+                title = "Bài 1",
+                subject = Subject.TIENG_VIET,
+                items = listOf(
+                    DecisionItem(
+                        question = "Hỏi",
+                        answer = "Đáp",
+                        hint = "",
+                        criteria = "",
+                        sourceQuote = "",
+                        origin = ReviewOrigin.PARENT,
+                    ),
+                    DecisionItem("srv-1", "Hỏi 2", "Đáp 2", "G", "T", "Q", ReviewOrigin.BOOK),
+                ),
+            ),
+        )
+
+        assertEquals(
+            RecordingBackend.Call("POST", "/api/device/decisions", backend.calls.single().body),
+            backend.calls.single(),
+        )
+        val body = lastBody()
+        assertEquals("lesson.approve", body["kind"]!!.jsonPrimitive.content)
+        assertEquals("d1", body["decisionId"]!!.jsonPrimitive.content)
+        assertEquals("TIENG_VIET", body["subject"]!!.jsonPrimitive.content)
+        val items = body["items"]!!.jsonArray
+        // zod: id is optional, so null is not allowed. A missing id must be left out.
+        assertFalse(items[0].jsonObject.containsKey("id"))
+        assertEquals("srv-1", items[1].jsonObject["id"]!!.jsonPrimitive.content)
+        assertEquals("PARENT", items[0].jsonObject["origin"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun everyDecisionKindHasTheContractName() = runTest {
+        val decisions = listOf(
+            Decision.LessonReject("d", "l") to "lesson.reject",
+            Decision.HelpCorrect("d", "h") to "help.correct",
+            Decision.HelpWrong("d", "h", "ghi chú") to "help.wrong",
+            Decision.HelpRegrade("d", "h", "45") to "help.regrade",
+            Decision.HelpResolvePage("d", "h", "") to "help.resolve_page",
+            Decision.ProfileUpdate("d", "p", "Na", 2) to "profile.update",
+        )
+        for ((decision, kind) in decisions) {
+            backend.enqueue("""{"applied":true,"change":null,"message":null}""")
+            api.decide(decision)
+            assertEquals(kind, lastBody()["kind"]!!.jsonPrimitive.content)
+        }
+        assertEquals(
+            "45",
+            Json.parseToJsonElement(backend.calls[3].body!!).jsonObject["answer"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun pushWritesNullRowForADelete() = runTest {
+        backend.enqueue("""{"acked":["questions:q1:7"]}""")
+        val row = JsonObject(mapOf("_rowid" to JsonPrimitive(3), "id" to JsonPrimitive("a1"), "correct" to JsonNull))
+
+        val answer = api.push(
+            PushRequest(
+                installId = "i1",
+                appVersion = "0.1.0",
+                rows = listOf(PushRow("questions", "q1", "D", 7, JsonNull), PushRow("attempts", "a1", "U", 8, row)),
+            ),
+        )
+
+        assertEquals(AppResult.Ok(PushAnswer(listOf("questions:q1:7"))), answer)
+        assertEquals("/api/device/sync/push", backend.calls.single().path)
+        val rows = lastBody()["rows"]!!.jsonArray
+        assertTrue(rows[0].jsonObject.containsKey("row"))
+        assertEquals(JsonNull, rows[0].jsonObject["row"])
+        assertEquals(JsonNull, rows[1].jsonObject["row"]!!.jsonObject["correct"])
+        assertEquals(7L, rows[0].jsonObject["seq"]!!.jsonPrimitive.content.toLong())
+        assertEquals("i1", lastBody()["installId"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun pullReadsEveryChangeKind() = runTest {
+        backend.enqueue(
+            """
+            {"changes":[
+              {"seq":11,"decisionId":"00000000-0000-4000-8000-000000000001","change":{"kind":"LESSON_DECIDED",
+                "lessonId":"l1","status":"READY","title":"Bài 1","subject":"TOAN","reviewedAt":1000,
+                "items":[{"id":"i1","lessonId":"l1","profileId":"p1","position":0,"question":"Q","answer":"A",
+                  "hint":"","criteria":"","sourceQuote":"","origin":"GENERATED","box":1,"dueDate":null,
+                  "lastResultCorrect":null,"createdOrder":1000000}]}},
+              {"seq":12,"decisionId":"00000000-0000-4000-8000-000000000002","change":{"kind":"HELP_RESOLVED",
+                "helpId":"h1","questionId":"q1","note":"","resolvedAt":2000,
+                "questionPatch":{"status":"CORRECT","outcome":"BY_PARENT","messageForKid":"Đúng","hints":[]}}},
+              {"seq":13,"decisionId":"00000000-0000-4000-8000-000000000003","change":{"kind":"HELP_RESOLVED",
+                "helpId":"h2","questionId":null,"note":"Đã xem","resolvedAt":3000,"questionPatch":null}},
+              {"seq":14,"decisionId":"00000000-0000-4000-8000-000000000004","change":{"kind":"PROFILE_UPDATED",
+                "profileId":"p1","nickname":"Bông","grade":3}},
+              {"seq":15,"decisionId":"00000000-0000-4000-8000-000000000005","change":{"kind":"PIN_SET",
+                "salt":null,"hash":null,"iterations":120000}}
+            ],"cursor":15,"extra":"ignored"}
+            """.trimIndent(),
+        )
+
+        val answer = (api.pull(10) as AppResult.Ok).value
+
+        assertEquals("/api/device/sync/pull?after=10", backend.calls.single().path)
+        assertEquals(15L, answer.cursor)
+        val lesson = answer.changes[0].change as Change.LessonDecided
+        assertEquals(DecidedStatus.READY, lesson.status)
+        assertEquals(Subject.TOAN, lesson.subject)
+        assertNull(lesson.items.single().dueDate)
+        val help = answer.changes[1].change as Change.HelpResolved
+        assertEquals(
+            QuestionPatch(PatchStatus.CORRECT, Outcome.BY_PARENT, null, null, "Đúng", emptyList()),
+            help.questionPatch,
+        )
+        assertNull((answer.changes[2].change as Change.HelpResolved).questionPatch)
+        assertEquals(Change.ProfileUpdated("p1", "Bông", 3), answer.changes[3].change)
+        assertEquals(Change.PinSet(null, null, 120_000), answer.changes[4].change)
+    }
+
+    @Test
+    fun patchWithConfirmedMathIsRead() = runTest {
+        backend.enqueue(
+            """{"applied":true,"message":null,"change":{"seq":1,"decisionId":"x","change":{"kind":"HELP_RESOLVED",
+              "helpId":"h1","questionId":"q1","note":"Anh/chị đã sửa chữ app đọc.","resolvedAt":5,
+              "questionPatch":{"status":"INCORRECT","outcome":null,"confirmedAnswer":"27 + 18 = 46",
+              "confirmedMath":{"left":"27","op":"+","right":"18","result":"46","blank":"RESULT"},
+              "messageForKid":"Chưa đúng","hints":["a","b"]}}}}
+            """.trimIndent(),
+        )
+
+        val answer = (api.decide(Decision.HelpRegrade("x", "h1", "46")) as AppResult.Ok).value
+
+        val patch = (answer.change!!.change as Change.HelpResolved).questionPatch!!
+        assertEquals("27 + 18 = 46", patch.confirmedAnswer)
+        assertEquals(MathItem("27", "+", "18", "46", MathBlank.RESULT), patch.confirmedMath)
+        assertNull(patch.outcome)
+    }
+
+    @Test
+    fun bootstrapIsRead() = runTest {
+        backend.enqueue(
+            """{"profiles":[{"id":"p1","nickname":"Na","grade":2}],
+              "lessons":[{"id":"l1","profileId":"p1","subject":"TIENG_VIET","title":"T","sourceText":"S",
+                "extracted":true,"createdAt":1,"submittedAt":2,"reviewedAt":null}],
+              "items":[],"cursor":42}""",
+        )
+
+        val answer = (api.bootstrap() as AppResult.Ok).value
+
+        assertEquals("/api/device/bootstrap", backend.calls.single().path)
+        assertEquals(listOf(BootstrapProfile("p1", "Na", 2)), answer.profiles)
+        assertNull(answer.lessons.single().reviewedAt)
+        assertEquals(42L, answer.cursor)
+    }
+
+    @Test
+    fun answerOfTheWrongShapeIsBadResponse() = runTest {
+        backend.enqueue("""{"acked":"not a list"}""")
+
+        val answer = api.push(PushRequest("i", "v", emptyList()))
+
+        assertTrue((answer as AppResult.Error).error is AppError.BadResponse)
+    }
+
+    @Test
+    fun errorsPassThrough() = runTest {
+        backend.enqueue(AppError.Network)
+
+        assertEquals(AppResult.Error(AppError.Network), api.pull(0))
+    }
+
+    @Test
+    fun winnerOfAlreadyDecided() {
+        val body = """{"code":"ALREADY_DECIDED","message":"x","winner":{"seq":9,"decisionId":"w",
+            "change":{"kind":"LESSON_DECIDED","lessonId":"l1","status":"REJECTED","title":"T","subject":"KHAC",
+            "reviewedAt":7,"items":[]}}}"""
+
+        val winner = SyncApi.winnerOf(AppError.Rejected("ALREADY_DECIDED", body))
+
+        assertEquals(9L, winner!!.seq)
+        assertEquals(DecidedStatus.REJECTED, (winner.change as Change.LessonDecided).status)
+        assertNull(SyncApi.winnerOf(AppError.Rejected("ALREADY_DECIDED", """{"code":"ALREADY_DECIDED"}""")))
+        assertNull(SyncApi.winnerOf(AppError.Rejected("ALREADY_DECIDED", "not json")))
+    }
+}

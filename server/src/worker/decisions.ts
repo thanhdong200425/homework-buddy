@@ -1,13 +1,559 @@
-// OWNER: server-sync. Stub from the contract step; replace the body.
-import type { ChangeEntry, Decision, DecisionAnswer } from "../shared/api";
-import type { Deps } from "./env";
+// OWNER: server-sync. Every parent decision (web and tablet) goes through applyDecision (CONTRACT.md §7).
+// - Idempotent: a decisionId that is already in change_feed gets the same answer again.
+// - First wins: one conditional UPDATE per kind. 0 rows → already_decided with the winning change.
+// - The change_feed row is written in the same transaction as the change. After the commit, the KV
+//   key "head" gets the new seq, so the tablet's pull sees that something is new.
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import type { Context } from "hono";
+import {
+  type Change,
+  type ChangeEntry,
+  type Decision,
+  type DecisionAnswer,
+  type DecisionItem,
+  type MathItem,
+  type QuestionPatch,
+  type ReviewItemDto,
+} from "../shared/api";
+import { runGrade } from "./ai/tasks";
+import type { Db } from "./db/client";
+import { changeFeed, helpRequests, lessons, profiles, questions, reviewItems } from "./db/schema";
+import { depsOf } from "./deps";
+import type { AppEnv, Deps, Env } from "./env";
+import { checkArithmetic, hintsFor, mathLine, withAnswer } from "./grading/arithmetic";
+import { fail } from "./http/errors";
 
 export type DecisionResult =
   | { kind: "applied"; answer: DecisionAnswer }
   | { kind: "already_decided"; winner: ChangeEntry }
   | { kind: "not_found" };
 
-/** Applies one decision for the web ("web") or a tablet (device id). First decision wins. */
-export async function applyDecision(_deps: Deps, _decision: Decision, _source: string): Promise<DecisionResult> {
-  throw new Error("applyDecision: not implemented");
+// Texts from ParentViewModel.kt (companion object). Keep them exactly the same.
+export const KID_CORRECT = "Anh/chị đã xem: em làm đúng rồi!";
+export const KID_WRONG = "Anh/chị đã xem: câu này chưa đúng.";
+export const REGRADE_NOTE = "Anh/chị đã sửa chữ app đọc.";
+export const CANNOT_GRADE_MESSAGE = "AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé.";
+
+/** Question types that the code can grade (ParentViewModel.MATH_TYPES). */
+export const MATH_TYPES: ReadonlySet<string> = new Set(["ARITHMETIC", "FILL_BLANK", "COMPARE"]);
+
+/** Leitner box of a new card (ReviewScheduler.FIRST_BOX). */
+const FIRST_BOX = 1;
+/** RoomLessonRepository.CREATED_ORDER_STEP: room for 1000 items per lesson in the same millisecond. */
+const CREATED_ORDER_STEP = 1000;
+
+/** KV key with the newest change_feed seq. */
+export const HEAD_KEY = "head";
+/**
+ * KV key with the seq of the newest PIN_SET row that still has salt + hash. pull uses it to clear
+ * them even when nothing new is in the feed (CONTRACT.md §8.3).
+ */
+export const PIN_FLAG_KEY = "pin_redact";
+
+/**
+ * Advisory lock for change_feed writes, held until the commit.
+ * Why: seq comes from a sequence when the row is inserted, not at commit. Without the lock, seq 8 could
+ * commit before seq 7. A pull in between would move the cursor to 8, and the tablet would never get 7.
+ */
+const FEED_LOCK = 7_340_001;
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type QuestionRow = typeof questions.$inferSelect;
+
+/** A decision that is not valid after trimming (for example only spaces). Routes answer 400. */
+export class InvalidDecisionError extends Error {
+  override name = "InvalidDecisionError";
 }
+
+/**
+ * Trims the texts like ParentViewModel does before it saves anything, so the web and the tablet
+ * give the same result. null = nothing valid is left (for example a nickname of only spaces).
+ * - lesson.approve: like onApproveLesson: trim title and item texts, drop items without question or answer.
+ * - help.wrong / help.resolve_page: note.trim(). help.regrade: answer.trim(). profile.update: nickname.trim().
+ */
+export function normalizeDecision(d: Decision): Decision | null {
+  switch (d.kind) {
+    case "lesson.approve": {
+      const items = d.items
+        .map((it) => ({
+          ...it,
+          question: it.question.trim(),
+          answer: it.answer.trim(),
+          hint: it.hint.trim(),
+          criteria: it.criteria.trim(),
+          sourceQuote: it.sourceQuote.trim(),
+        }))
+        .filter((it) => it.question !== "" && it.answer !== "");
+      return items.length === 0 ? null : { ...d, title: d.title.trim(), items };
+    }
+    case "help.wrong":
+    case "help.resolve_page":
+      return { ...d, note: d.note.trim() };
+    case "help.regrade": {
+      const answer = d.answer.trim();
+      return answer === "" ? null : { ...d, answer };
+    }
+    case "profile.update": {
+      const nickname = d.nickname.trim();
+      return nickname === "" ? null : { ...d, nickname };
+    }
+    default:
+      return d;
+  }
+}
+
+/** Applies one decision for the web ("web") or a tablet (device id). First decision wins. */
+export async function applyDecision(deps: Deps, decision: Decision, source: string): Promise<DecisionResult> {
+  const d = normalizeDecision(decision);
+  if (d === null) throw new InvalidDecisionError("invalid decision");
+
+  const done = await feedEntry(deps.db, d.decisionId);
+  if (done) return applied(done);
+
+  switch (d.kind) {
+    case "lesson.approve":
+      return approveLesson(deps, d, source);
+    case "lesson.reject":
+      return rejectLesson(deps, d, source);
+    case "help.correct":
+    case "help.wrong":
+    case "help.regrade":
+    case "help.resolve_page":
+      return decideHelp(deps, d, source);
+    case "profile.update":
+      return updateProfile(deps, d, source);
+    case "pin.set":
+      return setPin(deps, d, source);
+  }
+}
+
+/** The HTTP answer for a decision: 200 DecisionAnswer, 409 AlreadyDecidedBody, 404, or 400. */
+export async function answerDecision(c: Context<AppEnv>, decision: Decision, source: string) {
+  if (normalizeDecision(decision) === null) return fail(c, "INVALID_BODY", "Empty text after trim");
+  const result = await applyDecision(depsOf(c), decision, source);
+  switch (result.kind) {
+    case "applied":
+      return c.json(result.answer, 200);
+    case "already_decided":
+      return fail(c, "ALREADY_DECIDED", "Already decided", { winner: result.winner });
+    case "not_found":
+      return fail(c, "NOT_FOUND", "Not found");
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lessons
+// ---------------------------------------------------------------------------------------------
+
+type ApproveDecision = Extract<Decision, { kind: "lesson.approve" }>;
+type RejectDecision = Extract<Decision, { kind: "lesson.reject" }>;
+
+/** Copy of RoomLessonRepository.approve: new items in box 1, no due date, growing createdOrder. */
+async function approveLesson(deps: Deps, d: ApproveDecision, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const reviewedAt = now.getTime();
+  const entry = await deps.db.transaction(async (tx) => {
+    const [lesson] = await tx
+      .update(lessons)
+      .set({ status: "READY", title: d.title, subject: d.subject, reviewedAt: now, decisionId: d.decisionId, decidedBy: source })
+      .where(and(eq(lessons.id, d.lessonId), eq(lessons.status, "PENDING_REVIEW")))
+      .returning({ profileId: lessons.profileId });
+    if (!lesson) return null;
+
+    const ids = await itemIds(tx, d.lessonId, d.items);
+    const items: ReviewItemDto[] = d.items.map((item, index) => ({
+      id: ids[index] as string,
+      lessonId: d.lessonId,
+      profileId: lesson.profileId,
+      position: index,
+      question: item.question,
+      answer: item.answer,
+      hint: item.hint,
+      criteria: item.criteria,
+      sourceQuote: item.sourceQuote,
+      origin: item.origin,
+      box: FIRST_BOX,
+      dueDate: null,
+      lastResultCorrect: null,
+      createdOrder: reviewedAt * CREATED_ORDER_STEP + index,
+    }));
+    await tx.delete(reviewItems).where(eq(reviewItems.lessonId, d.lessonId));
+    await tx.insert(reviewItems).values(
+      items.map((it) => ({
+        id: it.id,
+        lessonId: it.lessonId,
+        profileId: it.profileId,
+        position: it.position,
+        question: it.question,
+        answer: it.answer,
+        hint: it.hint,
+        criteria: it.criteria,
+        sourceQuote: it.sourceQuote,
+        origin: it.origin,
+        box: it.box,
+        dueDate: null,
+        lastResultCorrect: null,
+        createdOrder: it.createdOrder,
+        updatedAt: now,
+      })),
+    );
+    const change: Change = {
+      kind: "LESSON_DECIDED",
+      lessonId: d.lessonId,
+      status: "READY",
+      title: d.title,
+      subject: d.subject,
+      reviewedAt,
+      items,
+    };
+    return writeFeed(tx, { decisionId: d.decisionId, targetId: d.lessonId, source, change, now });
+  });
+  if (!entry) return lostLesson(deps.db, d.lessonId, d.decisionId);
+  await publishHead(deps.env, entry.seq);
+  return applied(entry);
+}
+
+/**
+ * Item ids: the DraftItem id when the web or tablet sent one, else a new UUID.
+ * A repeated id, or an id that another lesson already uses, gets a new UUID.
+ * Why: review_items.id is the primary key; a clash would fail the whole decision.
+ */
+async function itemIds(tx: Tx, lessonId: string, items: DecisionItem[]): Promise<string[]> {
+  const wanted = items.map((it) => it.id).filter((v): v is string => v !== undefined && v !== "");
+  const taken = new Set<string>();
+  if (wanted.length > 0) {
+    const used = await tx
+      .select({ id: reviewItems.id })
+      .from(reviewItems)
+      .where(and(inArray(reviewItems.id, wanted), ne(reviewItems.lessonId, lessonId)));
+    for (const row of used) taken.add(row.id);
+  }
+  return items.map((it) => {
+    const id = it.id && !taken.has(it.id) ? it.id : crypto.randomUUID();
+    taken.add(id);
+    return id;
+  });
+}
+
+async function rejectLesson(deps: Deps, d: RejectDecision, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const entry = await deps.db.transaction(async (tx) => {
+    const [lesson] = await tx
+      .update(lessons)
+      .set({ status: "REJECTED", reviewedAt: now, decisionId: d.decisionId, decidedBy: source })
+      .where(and(eq(lessons.id, d.lessonId), eq(lessons.status, "PENDING_REVIEW")))
+      .returning({ title: lessons.title, subject: lessons.subject });
+    if (!lesson) return null;
+    const change: Change = {
+      kind: "LESSON_DECIDED",
+      lessonId: d.lessonId,
+      status: "REJECTED",
+      title: lesson.title,
+      subject: lesson.subject as Extract<Change, { kind: "LESSON_DECIDED" }>["subject"],
+      reviewedAt: now.getTime(),
+      items: [],
+    };
+    return writeFeed(tx, { decisionId: d.decisionId, targetId: d.lessonId, source, change, now });
+  });
+  if (!entry) return lostLesson(deps.db, d.lessonId, d.decisionId);
+  await publishHead(deps.env, entry.seq);
+  return applied(entry);
+}
+
+/** The conditional UPDATE changed nothing: unknown lesson, a retry, or another decision won. */
+async function lostLesson(db: Db, lessonId: string, decisionId: string): Promise<DecisionResult> {
+  const [row] = await db.select({ decisionId: lessons.decisionId }).from(lessons).where(eq(lessons.id, lessonId));
+  return lost(db, row, decisionId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Help requests
+// ---------------------------------------------------------------------------------------------
+
+type HelpDecision = Extract<Decision, { kind: "help.correct" | "help.wrong" | "help.regrade" | "help.resolve_page" }>;
+
+type HelpOutcome = { verdict: "CORRECT" | "INCORRECT" | null; patch: QuestionPatch | null; note: string };
+
+async function decideHelp(deps: Deps, d: HelpDecision, source: string): Promise<DecisionResult> {
+  const [found] = await deps.db
+    .select({ help: helpRequests, question: questions, grade: profiles.grade })
+    .from(helpRequests)
+    .innerJoin(profiles, eq(profiles.id, helpRequests.profileId))
+    .leftJoin(questions, eq(questions.id, helpRequests.questionId))
+    .where(eq(helpRequests.id, d.helpId));
+  if (!found) return { kind: "not_found" };
+  // Already decided (or a retry): answer before any AI call.
+  if (found.help.status !== "OPEN") return lost(deps.db, found.help, d.decisionId);
+
+  const pageLevel = d.kind === "help.resolve_page";
+  // resolve_page for a request without a question row (none, or the tablet replaced it on a re-read);
+  // the others need the question row.
+  if (pageLevel ? found.question !== null : found.question === null) return { kind: "not_found" };
+
+  let outcome: HelpOutcome;
+  if (d.kind === "help.resolve_page") {
+    outcome = { verdict: null, patch: null, note: d.note };
+  } else {
+    const question = found.question as QuestionRow;
+    if (d.kind === "help.correct") {
+      outcome = {
+        verdict: "CORRECT",
+        patch: { status: "CORRECT", outcome: "BY_PARENT", hints: [], messageForKid: KID_CORRECT },
+        note: "",
+      };
+    } else if (d.kind === "help.wrong") {
+      // onMarkWrong keeps the question's hints and shows the note (or the fixed text) to the child.
+      outcome = {
+        verdict: "INCORRECT",
+        patch: { status: "INCORRECT", outcome: null, hints: stringsOf(question.hints), messageForKid: d.note || KID_WRONG },
+        note: d.note,
+      };
+    } else {
+      const patch = await regradePatch(deps, d, question, found.grade, source);
+      if (patch === null) return { kind: "applied", answer: { applied: false, change: null, message: CANNOT_GRADE_MESSAGE } };
+      outcome = { verdict: patch.status, patch, note: REGRADE_NOTE };
+    }
+  }
+
+  const now = deps.now();
+  const entry = await deps.db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(helpRequests)
+      .set({
+        status: "RESOLVED",
+        verdict: outcome.verdict,
+        questionPatch: outcome.patch,
+        note: outcome.note,
+        decisionId: d.decisionId,
+        decidedBy: source,
+        resolvedAt: now,
+      })
+      .where(
+        and(
+          eq(helpRequests.id, d.helpId),
+          eq(helpRequests.status, "OPEN"),
+          // The question must still be the one we graded (a re-read on the tablet can change it).
+          found.help.questionId === null ? isNull(helpRequests.questionId) : eq(helpRequests.questionId, found.help.questionId),
+        ),
+      )
+      .returning({ questionId: helpRequests.questionId });
+    if (!row) return null;
+    const change: Change = {
+      kind: "HELP_RESOLVED",
+      helpId: d.helpId,
+      questionId: row.questionId,
+      note: outcome.note,
+      resolvedAt: now.getTime(),
+      questionPatch: outcome.patch,
+    };
+    return writeFeed(tx, { decisionId: d.decisionId, targetId: d.helpId, source, change, now });
+  });
+  if (!entry) {
+    const [row] = await deps.db
+      .select({ decisionId: helpRequests.decisionId })
+      .from(helpRequests)
+      .where(eq(helpRequests.id, d.helpId));
+    return lost(deps.db, row, d.decisionId);
+  }
+  await publishHead(deps.env, entry.seq);
+  return applied(entry);
+}
+
+/**
+ * Port of ParentViewModel.regrade: math types put the typed answer in the blank and the code grades it.
+ * The AI grades only what the code cannot. null = still cannot grade (nothing is written).
+ */
+async function regradePatch(
+  deps: Deps,
+  d: Extract<Decision, { kind: "help.regrade" }>,
+  question: QuestionRow,
+  grade: number,
+  source: string,
+): Promise<QuestionPatch | null> {
+  const typed = d.answer; // already trimmed by normalizeDecision
+  const type = question.type;
+  const item = MATH_TYPES.has(type)
+    ? withAnswer(((question.confirmedMath ?? question.math) as MathItem), type, typed)
+    : null;
+  const answer = item ? mathLine(item, type) : typed;
+  if (item) {
+    const verdict = checkArithmetic(item, type);
+    if (verdict.kind === "CORRECT") return graded(answer, item, true, KID_CORRECT, []);
+    if (verdict.kind === "INCORRECT") return graded(answer, item, false, KID_WRONG, hintsFor(item, type));
+    // CANNOT_PARSE: the AI grades it below.
+  }
+  let out: Awaited<ReturnType<typeof runGrade>>;
+  try {
+    out = await runGrade(deps, {
+      taskId: `decision:${d.decisionId}`,
+      deviceId: source === "web" ? null : source,
+      grade,
+      type,
+      taskText: question.taskText,
+      passageText: question.passageText,
+      answer,
+    });
+  } catch (err) {
+    console.error("regrade_failed", errorName(err));
+    return null;
+  }
+  if (!out.ok) {
+    console.warn("regrade_ai_error", out.code);
+    return null;
+  }
+  const result = out.result;
+  if (result.verdict === "CORRECT") {
+    return graded(answer, item, true, ifBlank(result.messageForKid, KID_CORRECT), []);
+  }
+  if (result.verdict === "INCORRECT") {
+    const hints = result.hints.length > 0 ? result.hints : stringsOf(question.hints);
+    return graded(answer, item, false, ifBlank(result.messageForKid, KID_WRONG), hints);
+  }
+  return null; // CANNOT_GRADE
+}
+
+/** Port of CheckQuestion.graded. No confirmedMath in the patch = the tablet keeps its value. */
+function graded(answer: string, math: MathItem | null, correct: boolean, message: string, hints: string[]): QuestionPatch {
+  return {
+    status: correct ? "CORRECT" : "INCORRECT",
+    outcome: correct ? "BY_PARENT" : null,
+    confirmedAnswer: answer,
+    ...(math ? { confirmedMath: math } : {}),
+    messageForKid: message,
+    hints: correct ? [] : hints,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Profile and PIN
+// ---------------------------------------------------------------------------------------------
+
+type ProfileDecision = Extract<Decision, { kind: "profile.update" }>;
+type PinDecision = Extract<Decision, { kind: "pin.set" }>;
+
+/** No first-wins: the last edit wins. */
+async function updateProfile(deps: Deps, d: ProfileDecision, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const entry = await deps.db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(profiles)
+      .set({ nickname: d.nickname, grade: d.grade, updatedAt: now })
+      .where(eq(profiles.id, d.profileId))
+      .returning({ id: profiles.id });
+    if (!row) return null;
+    const change: Change = { kind: "PROFILE_UPDATED", profileId: d.profileId, nickname: d.nickname, grade: d.grade };
+    return writeFeed(tx, { decisionId: d.decisionId, targetId: d.profileId, source, change, now });
+  });
+  if (!entry) return { kind: "not_found" };
+  await publishHead(deps.env, entry.seq);
+  return applied(entry);
+}
+
+/** Only the feed row: the tablet keeps the PIN. salt + hash are cleared after the tablet pulled them. */
+async function setPin(deps: Deps, d: PinDecision, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const change: Change = { kind: "PIN_SET", salt: d.salt, hash: d.hash, iterations: d.iterations };
+  const entry = await deps.db.transaction((tx) =>
+    writeFeed(tx, { decisionId: d.decisionId, targetId: "pin", source, change, now }),
+  );
+  await publishHead(deps.env, entry.seq);
+  await kvPut(deps.env, PIN_FLAG_KEY, String(entry.seq));
+  return applied(entry);
+}
+
+// ---------------------------------------------------------------------------------------------
+// change_feed and KV
+// ---------------------------------------------------------------------------------------------
+
+function applied(entry: ChangeEntry): DecisionResult {
+  return { kind: "applied", answer: { applied: true, change: entry, message: null } };
+}
+
+/** The change_feed row of a decision, or null. */
+export async function feedEntry(db: Db, decisionId: string): Promise<ChangeEntry | null> {
+  const [row] = await db
+    .select({ seq: changeFeed.seq, decisionId: changeFeed.decisionId, payload: changeFeed.payload })
+    .from(changeFeed)
+    .where(eq(changeFeed.decisionId, decisionId));
+  return row ? { seq: row.seq, decisionId: row.decisionId, change: row.payload as Change } : null;
+}
+
+/**
+ * The target was not changed. [target] = its row (decision_id), undefined when unknown.
+ * - Our own decisionId on the target: a retry that raced with the first call → applied.
+ * - Another decision: already_decided with its change_feed row.
+ * - No decision row (for example a lesson approved on the tablet before v2): not_found.
+ */
+async function lost(db: Db, target: { decisionId: string | null } | undefined, decisionId: string): Promise<DecisionResult> {
+  if (!target || target.decisionId === null) return { kind: "not_found" };
+  const entry = await feedEntry(db, target.decisionId);
+  if (!entry) return { kind: "not_found" };
+  return target.decisionId === decisionId ? applied(entry) : { kind: "already_decided", winner: entry };
+}
+
+async function writeFeed(
+  tx: Tx,
+  f: { decisionId: string; targetId: string; source: string; change: Change; now: Date },
+): Promise<ChangeEntry> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${FEED_LOCK}::bigint)`);
+  const [row] = await tx
+    .insert(changeFeed)
+    .values({
+      decisionId: f.decisionId,
+      kind: f.change.kind,
+      targetId: f.targetId,
+      source: f.source,
+      payload: f.change,
+      createdAt: f.now,
+    })
+    .onConflictDoNothing({ target: changeFeed.decisionId })
+    .returning({ seq: changeFeed.seq });
+  if (row) return { seq: row.seq, decisionId: f.decisionId, change: f.change };
+  // The same decisionId was written at the same moment by a retry (profile.update / pin.set only).
+  const existing = await feedEntry(tx, f.decisionId);
+  if (!existing) throw new Error("change_feed insert failed");
+  return existing;
+}
+
+/**
+ * KV head = seq after the commit. A KV error must not fail a decision that is already saved:
+ * then we try to delete the key, because a missing head makes pull read Postgres (always correct).
+ */
+async function publishHead(env: Env, seq: number): Promise<void> {
+  try {
+    await env.HB_KV.put(HEAD_KEY, String(seq));
+  } catch (err) {
+    console.error("kv_head_failed", errorName(err), seq);
+    try {
+      await env.HB_KV.delete(HEAD_KEY);
+    } catch {
+      // Nothing more we can do. The next decision writes head again.
+    }
+  }
+}
+
+async function kvPut(env: Env, key: string, value: string): Promise<void> {
+  try {
+    await env.HB_KV.put(key, value);
+  } catch (err) {
+    console.error("kv_put_failed", key, errorName(err));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------------------------
+
+/** Kotlin String.ifBlank. */
+function ifBlank(value: string, fallback: string): string {
+  return value.trim() === "" ? fallback : value;
+}
+
+function stringsOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+export function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err;
+}
+

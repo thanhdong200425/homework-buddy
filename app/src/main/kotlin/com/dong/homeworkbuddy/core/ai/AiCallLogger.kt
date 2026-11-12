@@ -6,8 +6,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * One AI call, for the AI log and the cost screen.
  *
- * - It never holds the images, the prompt, or the API key.
- * - [responseText] is only the text block that Claude returned (the JSON), or null if there was no answer.
+ * - It never holds the images, the prompt, or the device token.
+ * - [responseText] is only the result JSON that the server returned, or null if there was no answer.
+ * - On success the tokens, cost, model and duration come from the server's usage. On an error they are 0 / "".
  */
 data class AiCallRecord(
     val kind: AiCallKind,
@@ -18,7 +19,7 @@ data class AiCallRecord(
     val ok: Boolean,
     /** The [com.dong.homeworkbuddy.core.common.AppError] name, for example "RateLimited". Null when [ok]. */
     val errorKind: String?,
-    /** Short detail for BadResponse and Unexpected, for example "HTTP 400 invalid_request_error". */
+    /** Short detail: the BadResponse or Unexpected text (for example "HTTP 413"), or the Rejected code. */
     val errorDetail: String?,
     /** When the call started. */
     val at: Instant,
@@ -26,7 +27,7 @@ data class AiCallRecord(
     val responseText: String?,
 )
 
-/** Saves every AI call. [ClaudeClient] calls it once per request, after success or error. */
+/** Saves every AI call. [HomeworkAi] calls it once per logical call, after success or error. */
 fun interface AiCallLogger {
     suspend fun log(record: AiCallRecord)
 }

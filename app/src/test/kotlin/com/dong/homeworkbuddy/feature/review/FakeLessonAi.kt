@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 /**
  * A fake [LessonAi]: returns the next queued result and records each call.
  * [extractGate]: when set, extractLesson waits for it. Tests use it to act while Claude is "reading".
+ * [extractLessonIds]: the lessonId of each extractLesson call (kept apart, so [ExtractCall] stays the same).
  */
 class FakeLessonAi : LessonAi {
     data class ExtractCall(val pageCount: Int, val grade: Int)
@@ -23,11 +24,19 @@ class FakeLessonAi : LessonAi {
     val extracts = ArrayDeque<AppResult<LessonExtract>>()
     val grades = ArrayDeque<AppResult<ReviewGrade>>()
     val extractCalls = mutableListOf<ExtractCall>()
+    val extractLessonIds = mutableListOf<String>()
+    val extractPages = mutableListOf<List<PreparedImage>>()
     val gradeCalls = mutableListOf<ReviewGradeInput>()
     var extractGate: CompletableDeferred<Unit>? = null
 
-    override suspend fun extractLesson(pages: List<PreparedImage>, grade: Int): AppResult<LessonExtract> {
+    override suspend fun extractLesson(
+        lessonId: String,
+        pages: List<PreparedImage>,
+        grade: Int,
+    ): AppResult<LessonExtract> {
         extractCalls += ExtractCall(pages.size, grade)
+        extractLessonIds += lessonId
+        extractPages += pages
         extractGate?.await()
         return extracts.removeFirstOrNull() ?: error("FakeLessonAi has no extract result left")
     }
@@ -50,6 +59,7 @@ class FakeLessonAi : LessonAi {
             answer: String = "Màu đỏ.",
             quote: String = "Mùa thu, lá bàng chuyển sang màu đỏ.",
             origin: ReviewOrigin = ReviewOrigin.GENERATED,
+            id: String = "",
         ) = ExtractedItem(
             question = question,
             answer = answer,
@@ -57,6 +67,7 @@ class FakeLessonAi : LessonAi {
             criteria = "Nói được màu đỏ.",
             sourceQuote = quote,
             origin = origin,
+            id = id,
         )
 
         fun extract(

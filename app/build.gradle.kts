@@ -9,18 +9,23 @@ plugins {
     alias(libs.plugins.spotless)
 }
 
-// Secrets come from local.properties (not in git). Empty values still build:
-// the app then shows "no API key" instead of calling Claude or Telegram.
+// The server URL and the device token come from local.properties (not in git):
+//   server.url=https://<worker>.workers.dev
+//   server.deviceToken=<token from `npm run device:create`>
+// Empty values still build: the app then gets MissingConfig instead of calling the server.
+// The app never calls Claude or Telegram itself; the Worker does.
 val localProperties = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 fun secret(name: String): String = (localProperties.getProperty(name) ?: "").trim()
 
-// Debug only: point the Claude SDK at a local mock server (tools/mock_claude_server.py) to test
-// the SDK on a device without a real key. Example:
-//   ./gradlew installDebug -PclaudeBaseUrl=http://10.0.2.2:8787 -PclaudeApiKey=dummy
-val debugClaudeBaseUrl = (providers.gradleProperty("claudeBaseUrl").orNull ?: "").trim()
-val debugClaudeKeyOverride = (providers.gradleProperty("claudeApiKey").orNull ?: "").trim()
+// A Kotlin string literal for buildConfigField, with \ and " escaped.
+fun quoted(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+// Debug only: point the app at a local Worker (wrangler dev) with its own token. Example:
+//   ./gradlew installDebug -PserverUrl=http://10.0.2.2:8787 -PdeviceToken=dev-token
+val debugServerUrl = (providers.gradleProperty("serverUrl").orNull ?: "").trim()
+val debugDeviceToken = (providers.gradleProperty("deviceToken").orNull ?: "").trim()
 
 android {
     namespace = "com.dong.homeworkbuddy"
@@ -28,32 +33,31 @@ android {
 
     defaultConfig {
         applicationId = "com.dong.homeworkbuddy"
-        // Jackson (inside anthropic-java) needs API 26 or newer.
         minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // The key ships inside the APK on purpose (family tablet, no backend).
-        // Keep a small balance and a spend limit on the Claude account. See DECISIONS in the plan.
-        buildConfigField("String", "CLAUDE_API_KEY", "\"${secret("claude.apiKey")}\"")
-        buildConfigField("String", "TELEGRAM_BOT_TOKEN", "\"${secret("telegram.botToken")}\"")
-        buildConfigField("String", "TELEGRAM_CHAT_ID", "\"${secret("telegram.chatId")}\"")
+        // The device token ships inside the APK. It only opens /api/device/* of our Worker, and it can
+        // be revoked on the server (table devices). The Claude key stays on the server.
+        buildConfigField("String", "SERVER_URL", quoted(secret("server.url")))
+        buildConfigField("String", "DEVICE_TOKEN", quoted(secret("server.deviceToken")))
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            buildConfigField("String", "CLAUDE_BASE_URL", "\"$debugClaudeBaseUrl\"")
-            if (debugClaudeKeyOverride.isNotEmpty()) {
-                buildConfigField("String", "CLAUDE_API_KEY", "\"$debugClaudeKeyOverride\"")
+            if (debugServerUrl.isNotEmpty()) {
+                buildConfigField("String", "SERVER_URL", quoted(debugServerUrl))
+            }
+            if (debugDeviceToken.isNotEmpty()) {
+                buildConfigField("String", "DEVICE_TOKEN", quoted(debugDeviceToken))
             }
         }
         release {
-            // Release always talks to the real Claude API.
-            buildConfigField("String", "CLAUDE_BASE_URL", "\"\"")
-            // R8 is off, like in Lexio and Remna. This also keeps anthropic-java away from R8 problems.
+            // Release always uses the values from local.properties (no -P override).
+            // R8 is off, like in Lexio and Remna.
             isMinifyEnabled = false
             // No upload key yet: release builds use the debug key, only for testing on the family tablet.
             signingConfig = signingConfigs.getByName("debug")
@@ -78,7 +82,7 @@ android {
 
     packaging {
         resources {
-            // Jackson and other JVM libraries ship these files more than once.
+            // Some JVM libraries ship these files more than once.
             excludes += setOf(
                 "META-INF/LICENSE*",
                 "META-INF/NOTICE*",
@@ -141,7 +145,6 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.datastore.preferences)
 
-    implementation(libs.anthropic.java)
     implementation(libs.okhttp.core)
 
     testImplementation("junit:junit:4.13.2")

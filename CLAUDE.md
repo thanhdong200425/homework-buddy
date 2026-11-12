@@ -3,8 +3,11 @@
 Android tablet app (Kotlin + Jetpack Compose) for two children in grade 2 and grade 4.
 They photograph their homework, Claude Haiku 5.5 reads and grades it, and they fix mistakes.
 Family use only, on one shared Samsung Galaxy Tab S10 FE.
+v2 adds `server/`: one Cloudflare Worker (free plan) with the API and a web dashboard for the
+older sibling, Neon Postgres (Hyperdrive) and R2 for photos.
 
-- Plan: `~/.claude/plans/gleaming-dancing-planet.md` (milestones M0–M4).
+- Plans: `docs/plans/plan-v1.md` (M0–M4, done), `docs/plans/plan-v2-remote.md` (v2).
+- v2 rules for the API, sync and decisions: `server/CONTRACT.md` (it wins over the plan).
 - Decisions and test results: `~/MyApps/homework-checker-test/DECISIONS.md`.
 
 ## Rules
@@ -13,23 +16,29 @@ Family use only, on one shared Samsung Galaxy Tab S10 FE.
 - Errors are values: repositories and clients return `AppResult<T>` (`core/common/AppResult.kt`).
   Never throw across layers.
 - Add or update tests for every changed behavior.
-- Secrets live only in `local.properties` (not in git): `claude.apiKey`, `telegram.botToken`,
-  `telegram.chatId`. Never print them, log them, or put them in code.
-- The Claude key ships inside the APK on purpose (no backend). Keep the Claude account balance
-  small and set a spend limit.
-- Children's data: photos stay on the tablet. Telegram messages contain no photos and no real names.
-- Every AI request goes through `ClaudeClient` and is logged by `AiCallLogger`.
+- Secrets: the app's `local.properties` (not in git) has `server.url` and `server.deviceToken`.
+  The Claude key, Telegram token, Google client id and HMAC secret live only in Worker secrets
+  (`wrangler secret put`) and in `server/.dev.vars` for local dev (not in git). Never print them,
+  log them, or put them in code.
+- The app never calls Claude or Telegram. Every AI request goes to the Worker
+  (`server/src/worker/ai/`), which calls Claude and logs it in `ai_calls`. The tablet logs the
+  returned usage in `ai_call_logs` through `HomeworkAi`. The only HTTP path is `core/remote/Backend`.
+- Children's data: photos go to R2 and are deleted after 90 days. Telegram messages (sent by the
+  Worker) contain no photos and no real names. Logs hold only ids, codes and numbers.
 - Model: only Claude Haiku 5.5 (`claude-haiku-5-5`). The user decided this. Do not add another model,
   a model setting, or a fallback to another model (not even Sonnet for hard photos).
 - No free chat with the AI. The app only shows fields from structured outputs.
 - Dates and "today" use `Asia/Ho_Chi_Minh` through `AppClock`. Never use the device zone directly.
 - Versions: only use versions in `gradle/libs.versions.toml`. Do not bump versions in a drive-by.
-- OkHttp stays on 4.12.0, the version anthropic-java is built with.
+- OkHttp stays on 4.12.0 (the app's only HTTP client). A bump is its own change.
+- Sync: SQLite triggers fill `sync_outbox` (see `core/sync/SyncTables.kt`). A new Room table that the
+  server needs must get triggers and a server mirror table (contract change).
 
 ## Done check
 
 ```bash
 ./gradlew assembleDebug testDebugUnitTest spotlessCheck
+cd server && npm run verify      # when server/ changed: typecheck + vitest + build
 ```
 
 Then run the app on the `Galaxy_Tab_S10_FE` emulator, and on the real tablet at the end of a milestone.
@@ -43,11 +52,12 @@ Then run the app on the `Galaxy_Tab_S10_FE` emulator, and on the real tablet at 
 - Lint: `./gradlew lintDebug`
 - Spotless check: `./gradlew spotlessCheck` (fix with `spotlessApply`)
 - Install on a device: `./gradlew installDebug`
-- Test without a real Claude key (debug only), with the mock server:
+- Test without spending money (debug only): fake Claude + local Worker.
 
   ```bash
-  python3 -I tools/mock_claude_server.py 8787          # in another terminal
-  ./gradlew installDebug -PclaudeBaseUrl=http://10.0.2.2:8787 -PclaudeApiKey=dummy
+  python3 -I tools/mock_claude_server.py 8788          # fake Claude, in another terminal
+  cd server && npm run dev                              # Worker + web on :8787 (needs server/.dev.vars, see server/README.md)
+  ./gradlew installDebug -PserverUrl=http://10.0.2.2:8787 -PdeviceToken=<dev token>
   adb shell pm grant com.dong.homeworkbuddy.debug android.permission.ACCESS_LOCAL_NETWORK
   adb shell pm grant com.dong.homeworkbuddy.debug android.permission.CAMERA
   ```

@@ -71,6 +71,35 @@ class PinStore(
         }
     }
 
+    /**
+     * v2: a PIN set on the web (the PIN_SET change). The browser made [salt] and [hash] (Base64) with the
+     * same PBKDF2 as [PinHasher], so the tablet never sees the PIN.
+     * - Writes the three values in one edit, and clears the wrong counter and the lock.
+     * - Bad Base64, an empty value or [iterations] outside 100 000..1 000 000 → error, nothing changes.
+     *   Why: a broken hash would lock the parent out of parent mode.
+     */
+    suspend fun setHash(salt: String, hash: String, iterations: Int): AppResult<Unit> {
+        val valid = iterations in WEB_ITERATIONS &&
+            try {
+                unbase64(salt).isNotEmpty() && unbase64(hash).isNotEmpty()
+            } catch (e: IllegalArgumentException) {
+                false
+            }
+        if (!valid) return AppResult.Error(AppError.Unexpected("invalid pin hash"))
+        return try {
+            dataStore.edit { prefs ->
+                prefs[SALT] = salt
+                prefs[HASH] = hash
+                prefs[ITERATIONS] = iterations
+                prefs.remove(FAILED_TRIES)
+                prefs.remove(LOCKED_UNTIL)
+            }
+            AppResult.Ok(Unit)
+        } catch (e: IOException) {
+            AppResult.Error(AppError.Unexpected("pin store write failed"))
+        }
+    }
+
     /** Returns Wrong when the store cannot be read or written (fail closed). */
     suspend fun verify(pin: String): PinCheck {
         var result: PinCheck = PinCheck.Wrong
@@ -126,6 +155,9 @@ class PinStore(
     private companion object {
         const val MAX_WRONG_TRIES = 5
         val LOCK_TIME: Duration = Duration.ofMinutes(1)
+
+        /** The iteration range the server accepts for pin.set (server/src/shared/api.ts). */
+        val WEB_ITERATIONS = 100_000..1_000_000
 
         val SALT = stringPreferencesKey("pin_salt")
         val HASH = stringPreferencesKey("pin_hash")

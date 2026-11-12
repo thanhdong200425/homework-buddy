@@ -3,6 +3,9 @@ package com.dong.homeworkbuddy.core.data
 import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
+import com.dong.homeworkbuddy.core.sync.allTriggerSql
+import com.dong.homeworkbuddy.core.sync.backfillSql
+import java.util.UUID
 
 // Database migrations. Each one keeps every row: the app has no destructive fallback.
 // The SQL is the same as in `app/schemas/.../<version>.json`. MigrationTest checks this.
@@ -79,6 +82,60 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
+/**
+ * v2 sync (P2.1): adds sync_outbox, sync_state, photo_uploads, app_events and sync_notices, the sync
+ * triggers, and puts every existing row in the outbox (backfill).
+ * - Order: tables → the sync_state row → backfill → triggers. The triggers read sync_state, so the row
+ *   must exist first. The backfill writes the outbox directly, so it does not need the triggers.
+ * - The other tables do not change.
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        createSyncTables(connection)
+        insertSyncState(connection, UUID.randomUUID().toString())
+        backfillSql().forEach { connection.execSQL(it) }
+        allTriggerSql().forEach { connection.execSQL(it) }
+    }
+}
+
+/** The 5 v2 sync tables. The SQL is the same as in 4.json. */
+private fun createSyncTables(connection: SQLiteConnection) {
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `sync_outbox` (`tableName` TEXT NOT NULL, `rowId` TEXT NOT NULL, " +
+            "`op` TEXT NOT NULL, `seq` INTEGER NOT NULL, PRIMARY KEY(`tableName`, `rowId`))",
+    )
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `sync_state` (`id` INTEGER NOT NULL, `installId` TEXT NOT NULL, " +
+            "`applying` INTEGER NOT NULL, `nextSeq` INTEGER NOT NULL, `pullCursor` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`id`))",
+    )
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `photo_uploads` (`photoId` TEXT NOT NULL, `uploadedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`photoId`))",
+    )
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `app_events` (`id` TEXT NOT NULL, `profileId` TEXT, `kind` TEXT NOT NULL, " +
+            "`detail` TEXT NOT NULL, `appVersion` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+    )
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `sync_notices` (`id` TEXT NOT NULL, `text` TEXT NOT NULL, " +
+            "`at` INTEGER NOT NULL, `seen` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+    )
+}
+
+/**
+ * The one sync_state row (id = 1), only when it is missing. OR IGNORE is fine here: sync_state has no
+ * sync trigger. applying = 0, nextSeq = 0, pullCursor = 0.
+ */
+internal fun insertSyncState(connection: SQLiteConnection, installId: String) {
+    connection.prepare(
+        "INSERT OR IGNORE INTO sync_state (id, installId, applying, nextSeq, pullCursor) VALUES (1, ?, 0, 0, 0)",
+    ).use { statement ->
+        statement.bindText(1, installId)
+        statement.step()
+    }
+}
+
 /** One index per column, with the names Room uses: `index_<table>_<column>`. */
 private fun SQLiteConnection.createIndexes(table: String, vararg columns: String) {
     for (column in columns) {
@@ -87,4 +144,4 @@ private fun SQLiteConnection.createIndexes(table: String, vararg columns: String
 }
 
 /** Every migration, oldest first. AppDatabase adds them all. */
-internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)

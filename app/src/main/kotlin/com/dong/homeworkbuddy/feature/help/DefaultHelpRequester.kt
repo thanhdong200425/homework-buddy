@@ -7,20 +7,16 @@ import com.dong.homeworkbuddy.feature.check.HelpRequester
 import kotlinx.coroutines.CancellationException
 
 /**
- * The M2 [HelpRequester]: saves a [HelpRequest] in Room, then starts the Telegram message in the background.
+ * The [HelpRequester]: saves an OPEN [HelpRequest] in Room. Nothing else.
  *
- * - It never throws. The check flow must go on even when the database or WorkManager fails.
- * - A saved request is shown in parent mode even if [scheduler] fails, so the parent can still see it.
+ * - v2: the tablet sends no Telegram message. The sync sends the new row to the server, and the
+ *   server sends the message to the parent (CONTRACT.md §6, §10).
+ * - It never throws. The check flow must go on even when the database fails.
  */
-class DefaultHelpRequester(
-    private val repo: HelpRepository,
-    private val scheduler: HelpNotifyScheduler,
-    private val clock: AppClock,
-) : HelpRequester {
+class DefaultHelpRequester(private val repo: HelpRepository, private val clock: AppClock) : HelpRequester {
     override suspend fun requestHelp(profileId: String, sessionId: String?, questionId: String?, reason: HelpReason) {
         try {
-            val request = repo.create(profileId, sessionId, questionId, reason, clock.now())
-            scheduler.schedule(request.id)
+            repo.create(profileId, sessionId, questionId, reason, clock.now())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "properties": {
+    "imageQuality": {
+      "type": "string",
+      "enum": [
+        "CLEAR",
+        "BLURRY",
+        "UNREADABLE"
+      ]
+    },
+    "subject": {
+      "type": "string",
+      "enum": [
+        "TIENG_VIET",
+        "TOAN",
+        "TU_NHIEN_XA_HOI",
+        "KHOA_HOC",
+        "LICH_SU_DIA_LI",
+        "DAO_DUC",
+        "TIENG_ANH",
+        "KHAC"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "sourceText": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "criteria": {
+            "type": "string"
+          },
+          "sourceQuote": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "BOOK",
+              "GENERATED"
+            ]
+          }
+        },
+        "required": [
+          "question",
+          "answer",
+          "hint",
+          "criteria",
+          "sourceQuote",
+          "origin"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "imageQuality",
+    "subject",
+    "title",
+    "sourceText",
+    "items"
+  ],
+  "additionalProperties": false
+}

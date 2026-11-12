@@ -1,0 +1,419 @@
+import { eq, sql } from "drizzle-orm";
+import { AlreadyDecidedBody, type Decision, DecisionAnswer, ErrorBody } from "../../src/shared/api";
+import { runGrade } from "../../src/worker/ai/tasks";
+import type { Db } from "../../src/worker/db/client";
+import * as s from "../../src/worker/db/schema";
+import {
+  applyDecision,
+  CANNOT_GRADE_MESSAGE,
+  KID_CORRECT,
+  KID_WRONG,
+  PIN_FLAG_KEY,
+  REGRADE_NOTE,
+} from "../../src/worker/decisions";
+import { syncRoutes } from "../../src/worker/sync/routes";
+import { webRoutes } from "../../src/worker/web/routes";
+import { fakeCtx, fakeEnv, mountForTest } from "../helpers/fakes";
+import { DEVICE, DEVICE_ID, jsonInit, NOW, q, resetDb, testDeps } from "./support";
+
+vi.mock("../../src/worker/grading/arithmetic", () => import("./fakes/arithmetic"));
+vi.mock("../../src/worker/stats/streak", () => import("./fakes/streak"));
+vi.mock("../../src/worker/ai/tasks", () => ({ runGrade: vi.fn() }));
+vi.mock("../../src/worker/notify/telegram", () => ({ messageFor: vi.fn(), queueNotification: vi.fn() }));
+vi.mock("../../src/worker/auth/devices", () => ({ listDevices: vi.fn(async () => []), revokeDevice: vi.fn() }));
+
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const SRC = { srcInstall: "i", srcSeq: 1 };
+const usage = { inputTokens: 10, outputTokens: 5, costMicroUsd: 4, durationMs: 100, model: "claude-haiku-5-5" };
+
+let db: Db;
+let env: ReturnType<typeof fakeEnv>;
+
+beforeEach(async () => {
+  db = await resetDb();
+  env = fakeEnv();
+  vi.clearAllMocks();
+  await seed();
+});
+
+const question = (id: string, over: Partial<typeof s.questions.$inferInsert> = {}): typeof s.questions.$inferInsert => ({
+  id,
+  sessionId: "s1",
+  questionIndex: 0,
+  label: "Bài 1",
+  type: "ARITHMETIC",
+  taskText: "27 + 18 = ?",
+  passageText: "",
+  readAnswer: "27 + 18 = 44",
+  math: { left: "27", op: "+", right: "18", result: "44", blank: "RESULT" },
+  unsure: [],
+  confirmedMath: null,
+  readFixedByKid: false,
+  status: "NEEDS_HELP",
+  outcome: null,
+  helpLevel: 2,
+  hints: ["Cộng hàng đơn vị trước"],
+  messageForKid: "",
+  wrongAttempts: 2,
+  ...SRC,
+  ...over,
+});
+
+const help = (id: string, questionId: string | null): typeof s.helpRequests.$inferInsert => ({
+  id,
+  profileId: "p1",
+  sessionId: "s1",
+  questionId,
+  reason: questionId ? "TOO_MANY_TRIES" : "UNREADABLE",
+  status: "OPEN",
+  createdAt: new Date("2026-11-12T02:00:00Z"),
+  seenByKid: false,
+  ...SRC,
+});
+
+async function seed() {
+  await db.insert(s.profiles).values({ id: "p1", nickname: "Bin", grade: 2, ...SRC });
+  await db.insert(s.checkSessions).values({ id: "s1", profileId: "p1", startedAt: new Date("2026-11-12T01:00:00Z"), ...SRC });
+  await db.insert(s.questions).values([
+    question("qMath"),
+    question("qRead", { type: "READING", taskText: "Con mèo màu gì?", passageText: "Con mèo màu vàng.", math: { left: "", op: "", right: "", result: "", blank: "NONE" }, hints: ["Đọc lại câu 2"] }),
+    question("qParse", { math: { left: "x", op: "+", right: "1", result: "", blank: "RESULT" } }),
+  ]);
+  await db.insert(s.helpRequests).values([help("hMath", "qMath"), help("hRead", "qRead"), help("hParse", "qParse"), help("hPage", null)]);
+  for (const id of ["l1", "l2"]) {
+    await db.insert(s.lessons).values({
+      id,
+      profileId: "p1",
+      subject: "KHAC",
+      title: "",
+      sourceText: "Cây cần nước.",
+      status: "PENDING_REVIEW",
+      extracted: true,
+      createdAt: new Date("2026-11-12T00:00:00Z"),
+      submittedAt: new Date("2026-11-12T00:01:00Z"),
+      ...SRC,
+    });
+  }
+}
+
+const decide = (d: Decision, source = "web") => applyDecision(testDeps(db, env), d, source);
+
+async function appliedEntry(d: Decision, source = "web") {
+  const result = await decide(d, source);
+  if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+  const answer = DecisionAnswer.parse(result.answer);
+  return answer;
+}
+
+async function feedCount() {
+  const [row] = await q<{ n: number }>(db, sql`SELECT count(*)::int AS n FROM change_feed`);
+  return row?.n ?? 0;
+}
+
+const items = [
+  { id: "draft-1", question: " Cây cần gì? ", answer: " Nước ", hint: "", criteria: "", sourceQuote: "Cây cần nước.", origin: "BOOK" as const },
+  { question: "Thêm câu", answer: "Có", hint: "h", criteria: "c", sourceQuote: "", origin: "PARENT" as const },
+  { question: "   ", answer: "bỏ", hint: "", criteria: "", sourceQuote: "", origin: "PARENT" as const },
+];
+
+describe("lesson decisions", () => {
+  it("lesson.approve: READY, items like RoomLessonRepository.approve, change_feed row and KV head", async () => {
+    const answer = await appliedEntry({ kind: "lesson.approve", decisionId: uuid(1), lessonId: "l1", title: " Cây xanh ", subject: "TU_NHIEN_XA_HOI", items });
+    expect(answer.applied).toBe(true);
+    const change = answer.change?.change;
+    if (change?.kind !== "LESSON_DECIDED") throw new Error("wrong change");
+    expect(change).toMatchObject({ lessonId: "l1", status: "READY", title: "Cây xanh", subject: "TU_NHIEN_XA_HOI", reviewedAt: NOW.getTime() });
+    // Trimmed like onApproveLesson; the blank item is dropped.
+    expect(change.items).toHaveLength(2);
+    expect(change.items[0]).toMatchObject({
+      id: "draft-1",
+      lessonId: "l1",
+      profileId: "p1",
+      position: 0,
+      question: "Cây cần gì?",
+      answer: "Nước",
+      origin: "BOOK",
+      box: 1,
+      dueDate: null,
+      lastResultCorrect: null,
+      createdOrder: NOW.getTime() * 1000,
+    });
+    expect(change.items[1]?.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(change.items[1]?.createdOrder).toBe(NOW.getTime() * 1000 + 1);
+
+    const [lesson] = await db.select().from(s.lessons).where(eq(s.lessons.id, "l1"));
+    expect(lesson).toMatchObject({ status: "READY", title: "Cây xanh", subject: "TU_NHIEN_XA_HOI", decisionId: uuid(1), decidedBy: "web" });
+    expect(lesson?.reviewedAt?.toISOString()).toBe(NOW.toISOString());
+    const stored = await db.select().from(s.reviewItems).orderBy(s.reviewItems.position);
+    expect(stored.map((r) => r.id)).toEqual(change.items.map((i) => i.id));
+
+    const [feed] = await db.select().from(s.changeFeed);
+    expect(feed).toMatchObject({ seq: answer.change?.seq, kind: "LESSON_DECIDED", targetId: "l1", source: "web", decisionId: uuid(1) });
+    expect(feed?.payload).toEqual(change);
+    expect(env.HB_KV.data.get("head")).toBe(String(answer.change?.seq));
+  });
+
+  it("lesson.reject: REJECTED with no items", async () => {
+    const answer = await appliedEntry({ kind: "lesson.reject", decisionId: uuid(2), lessonId: "l2" }, DEVICE_ID);
+    expect(answer.change?.change).toEqual({ kind: "LESSON_DECIDED", lessonId: "l2", status: "REJECTED", title: "", subject: "KHAC", reviewedAt: NOW.getTime(), items: [] });
+    const [lesson] = await db.select().from(s.lessons).where(eq(s.lessons.id, "l2"));
+    expect(lesson).toMatchObject({ status: "REJECTED", decidedBy: DEVICE_ID });
+  });
+
+  it("first decision wins: web approves, then the tablet gets 409 with the web's change", async () => {
+    const web = mountForTest(webRoutes, "/api/web", { db, session: { email: "owner@example.com" }, now: () => NOW });
+    const tablet = mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
+    const first = await web.request(
+      "/api/web/lessons/l1/approve",
+      jsonInit("POST", { decisionId: uuid(3), title: "Cây", subject: "TU_NHIEN_XA_HOI", items }),
+      env,
+      fakeCtx().ctx,
+    );
+    expect(first.status).toBe(200);
+    const winner = DecisionAnswer.parse(await first.json()).change;
+
+    const second = await tablet.request(
+      "/api/device/decisions",
+      jsonInit("POST", { kind: "lesson.reject", decisionId: uuid(4), lessonId: "l1" }),
+      env,
+      fakeCtx().ctx,
+    );
+    expect(second.status).toBe(409);
+    const body = AlreadyDecidedBody.parse(await second.json());
+    expect(body.winner).toEqual(winner);
+    const [lesson] = await db.select().from(s.lessons).where(eq(s.lessons.id, "l1"));
+    expect(lesson?.status).toBe("READY");
+    expect(await feedCount()).toBe(1);
+  });
+
+  it("two approvals at the same time: exactly one wins", async () => {
+    const d = (n: number): Decision => ({ kind: "lesson.approve", decisionId: uuid(n), lessonId: "l1", title: `T${n}`, subject: "KHAC", items });
+    const results = await Promise.all([decide(d(5)), decide(d(6), DEVICE_ID)]);
+    expect(results.map((r) => r.kind).sort()).toEqual(["already_decided", "applied"]);
+    expect(await feedCount()).toBe(1);
+  });
+
+  it("a retry with the same decisionId answers the same and writes nothing more", async () => {
+    const d: Decision = { kind: "lesson.approve", decisionId: uuid(7), lessonId: "l1", title: "Cây", subject: "KHAC", items };
+    const first = await decide(d);
+    env.HB_KV.data.delete("head");
+    const again = await decide(d);
+    expect(again).toEqual(first);
+    expect(await feedCount()).toBe(1);
+    expect(await db.select().from(s.reviewItems)).toHaveLength(2);
+    expect(env.HB_KV.data.has("head")).toBe(false); // no second write
+  });
+
+  it("an unknown target is not_found, and nothing is written", async () => {
+    expect(await decide({ kind: "lesson.reject", decisionId: uuid(8), lessonId: "nope" })).toEqual({ kind: "not_found" });
+    expect(await decide({ kind: "help.correct", decisionId: uuid(9), helpId: "nope" })).toEqual({ kind: "not_found" });
+    expect(await decide({ kind: "profile.update", decisionId: uuid(10), profileId: "nope", nickname: "A", grade: 2 })).toEqual({ kind: "not_found" });
+    expect(await feedCount()).toBe(0);
+    expect(env.HB_KV.data.size).toBe(0);
+  });
+
+  it("a lesson decided before v2 (no decision row) is not_found, not a fake winner", async () => {
+    await db.update(s.lessons).set({ status: "READY" }).where(eq(s.lessons.id, "l2"));
+    expect(await decide({ kind: "lesson.reject", decisionId: uuid(11), lessonId: "l2" })).toEqual({ kind: "not_found" });
+  });
+});
+
+describe("help decisions", () => {
+  async function helpRow(id: string) {
+    const [row] = await db.select().from(s.helpRequests).where(eq(s.helpRequests.id, id));
+    return row;
+  }
+
+  it("help.correct: patch like markCorrect, note empty", async () => {
+    const answer = await appliedEntry({ kind: "help.correct", decisionId: uuid(20), helpId: "hMath" }, DEVICE_ID);
+    const patch = { status: "CORRECT", outcome: "BY_PARENT", hints: [], messageForKid: KID_CORRECT };
+    expect(answer.change?.change).toEqual({ kind: "HELP_RESOLVED", helpId: "hMath", questionId: "qMath", note: "", resolvedAt: NOW.getTime(), questionPatch: patch });
+    expect(await helpRow("hMath")).toMatchObject({ status: "RESOLVED", verdict: "CORRECT", questionPatch: patch, note: "", decidedBy: DEVICE_ID, decisionId: uuid(20) });
+    // The server never changes the kid's question.
+    const [qRow] = await db.select().from(s.questions).where(eq(s.questions.id, "qMath"));
+    expect(qRow?.status).toBe("NEEDS_HELP");
+  });
+
+  it("help.wrong: the note (trimmed) for the child, or the fixed text; the question's hints stay", async () => {
+    const withNote = await appliedEntry({ kind: "help.wrong", decisionId: uuid(21), helpId: "hMath", note: "  Xem lại hàng chục  " });
+    expect(withNote.change?.change).toMatchObject({
+      note: "Xem lại hàng chục",
+      questionPatch: { status: "INCORRECT", outcome: null, hints: ["Cộng hàng đơn vị trước"], messageForKid: "Xem lại hàng chục" },
+    });
+    expect((await helpRow("hMath"))?.verdict).toBe("INCORRECT");
+
+    const empty = await appliedEntry({ kind: "help.wrong", decisionId: uuid(22), helpId: "hRead", note: "  " });
+    expect(empty.change?.change).toMatchObject({ note: "", questionPatch: { messageForKid: KID_WRONG, hints: ["Đọc lại câu 2"] } });
+  });
+
+  it("help.regrade, math type: the code grades the answer in the blank, no AI call", async () => {
+    const right = await appliedEntry({ kind: "help.regrade", decisionId: uuid(23), helpId: "hMath", answer: " 45 " });
+    expect(right.change?.change).toMatchObject({
+      note: REGRADE_NOTE,
+      questionPatch: {
+        status: "CORRECT",
+        outcome: "BY_PARENT",
+        confirmedAnswer: "27 + 18 = 45",
+        confirmedMath: { left: "27", op: "+", right: "18", result: "45", blank: "RESULT" },
+        messageForKid: KID_CORRECT,
+        hints: [],
+      },
+    });
+    expect((await helpRow("hMath"))?.verdict).toBe("CORRECT");
+    expect(runGrade).not.toHaveBeenCalled();
+  });
+
+  it("help.regrade, wrong math: INCORRECT with the math hints", async () => {
+    await db.insert(s.helpRequests).values(help("hMath2", "qMath"));
+    const answer = await appliedEntry({ kind: "help.regrade", decisionId: uuid(24), helpId: "hMath2", answer: "46" });
+    expect(answer.change?.change).toMatchObject({
+      questionPatch: { status: "INCORRECT", outcome: null, confirmedAnswer: "27 + 18 = 46", messageForKid: KID_WRONG, hints: ["Tính lại 27 + 18"] },
+    });
+    expect(runGrade).not.toHaveBeenCalled();
+  });
+
+  it("help.regrade, other types: the AI grades with taskId decision:<id> and the profile's grade", async () => {
+    vi.mocked(runGrade).mockResolvedValueOnce({
+      ok: true,
+      result: { verdict: "CORRECT", messageForKid: " ", hints: ["x"], cannotGradeReason: "" },
+      usage,
+    });
+    const answer = await appliedEntry({ kind: "help.regrade", decisionId: uuid(25), helpId: "hRead", answer: "màu vàng" }, DEVICE_ID);
+    expect(runGrade).toHaveBeenCalledWith(expect.anything(), {
+      taskId: `decision:${uuid(25)}`,
+      deviceId: DEVICE_ID,
+      grade: 2,
+      type: "READING",
+      taskText: "Con mèo màu gì?",
+      passageText: "Con mèo màu vàng.",
+      answer: "màu vàng",
+    });
+    // Blank AI message → the fixed text. No confirmedMath: the tablet keeps its own.
+    expect(answer.change?.change).toMatchObject({
+      questionPatch: { status: "CORRECT", outcome: "BY_PARENT", confirmedAnswer: "màu vàng", messageForKid: KID_CORRECT, hints: [] },
+    });
+    const patch = (answer.change?.change as { questionPatch: Record<string, unknown> }).questionPatch;
+    expect("confirmedMath" in patch).toBe(false);
+  });
+
+  it("help.regrade, AI INCORRECT without hints: the question's hints; web has deviceId null", async () => {
+    vi.mocked(runGrade).mockResolvedValueOnce({
+      ok: true,
+      result: { verdict: "INCORRECT", messageForKid: "Chưa đúng nhé", hints: [], cannotGradeReason: "" },
+      usage,
+    });
+    const answer = await appliedEntry({ kind: "help.regrade", decisionId: uuid(26), helpId: "hRead", answer: "màu đen" });
+    expect(vi.mocked(runGrade).mock.calls[0]?.[1].deviceId).toBeNull();
+    expect(answer.change?.change).toMatchObject({ questionPatch: { status: "INCORRECT", messageForKid: "Chưa đúng nhé", hints: ["Đọc lại câu 2"] } });
+  });
+
+  it("help.regrade, math that cannot be parsed: the AI grades the math line", async () => {
+    vi.mocked(runGrade).mockResolvedValueOnce({ ok: true, result: { verdict: "CORRECT", messageForKid: "Giỏi", hints: [], cannotGradeReason: "" }, usage });
+    const answer = await appliedEntry({ kind: "help.regrade", decisionId: uuid(27), helpId: "hParse", answer: "5" });
+    expect(vi.mocked(runGrade).mock.calls[0]?.[1].answer).toBe("x + 1 = 5");
+    expect(answer.change?.change).toMatchObject({
+      questionPatch: { confirmedAnswer: "x + 1 = 5", confirmedMath: { left: "x", op: "+", right: "1", result: "5", blank: "RESULT" }, messageForKid: "Giỏi" },
+    });
+  });
+
+  it.each([
+    ["CANNOT_GRADE", async () => ({ ok: true as const, result: { verdict: "CANNOT_GRADE" as const, messageForKid: "", hints: [], cannotGradeReason: "mờ" }, usage })],
+    ["AI error", async () => ({ ok: false as const, code: "AI_BUSY" as const, message: "busy" })],
+    ["thrown error", async () => Promise.reject(new TypeError("boom"))],
+  ])("help.regrade, %s: applied false with the fixed message, nothing written", async (_name, impl) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(runGrade).mockImplementationOnce(impl);
+    const result = await decide({ kind: "help.regrade", decisionId: uuid(28), helpId: "hRead", answer: "màu vàng" });
+    expect(result).toEqual({ kind: "applied", answer: { applied: false, change: null, message: CANNOT_GRADE_MESSAGE } });
+    expect(await helpRow("hRead")).toMatchObject({ status: "OPEN", verdict: null, questionPatch: null, decisionId: null });
+    expect(await feedCount()).toBe(0);
+    expect(env.HB_KV.data.has("head")).toBe(false);
+    error.mockRestore();
+    warn.mockRestore();
+  });
+
+  it("help.resolve_page: only for a request without a question", async () => {
+    const answer = await appliedEntry({ kind: "help.resolve_page", decisionId: uuid(29), helpId: "hPage", note: " Chụp lại nhé " });
+    expect(answer.change?.change).toEqual({ kind: "HELP_RESOLVED", helpId: "hPage", questionId: null, note: "Chụp lại nhé", resolvedAt: NOW.getTime(), questionPatch: null });
+    expect(await helpRow("hPage")).toMatchObject({ status: "RESOLVED", verdict: null, questionPatch: null, note: "Chụp lại nhé" });
+
+    expect(await decide({ kind: "help.resolve_page", decisionId: uuid(30), helpId: "hMath", note: "" })).toEqual({ kind: "not_found" });
+    await db.insert(s.helpRequests).values(help("hPage2", null));
+    expect(await decide({ kind: "help.correct", decisionId: uuid(31), helpId: "hPage2" })).toEqual({ kind: "not_found" });
+  });
+
+  it("help.resolve_page: also for a request whose question row is gone (replaced by a re-read)", async () => {
+    await db.insert(s.helpRequests).values(help("hGone", "qGone"));
+    const answer = await appliedEntry({ kind: "help.resolve_page", decisionId: uuid(32), helpId: "hGone", note: "" });
+    expect(answer.change?.change).toMatchObject({ kind: "HELP_RESOLVED", helpId: "hGone", questionId: "qGone", questionPatch: null });
+    expect(await helpRow("hGone")).toMatchObject({ status: "RESOLVED", verdict: null });
+  });
+
+  it("first wins: web Đúng, then the tablet's Sai gets the web's change; a retry of the winner is applied", async () => {
+    const first = await appliedEntry({ kind: "help.correct", decisionId: uuid(32), helpId: "hMath" });
+    const second = await decide({ kind: "help.wrong", decisionId: uuid(33), helpId: "hMath", note: "" }, DEVICE_ID);
+    expect(second).toEqual({ kind: "already_decided", winner: first.change });
+    // A regrade on a decided request answers before calling the AI.
+    expect(await decide({ kind: "help.regrade", decisionId: uuid(34), helpId: "hMath", answer: "1" })).toEqual({ kind: "already_decided", winner: first.change });
+    expect(runGrade).not.toHaveBeenCalled();
+    expect(await decide({ kind: "help.correct", decisionId: uuid(32), helpId: "hMath" })).toEqual({ kind: "applied", answer: first });
+  });
+});
+
+describe("profile and PIN decisions", () => {
+  it("profile.update: the last edit wins, nickname trimmed", async () => {
+    await appliedEntry({ kind: "profile.update", decisionId: uuid(40), profileId: "p1", nickname: "Bông", grade: 3 });
+    const last = await appliedEntry({ kind: "profile.update", decisionId: uuid(41), profileId: "p1", nickname: " Na ", grade: 4 }, DEVICE_ID);
+    expect(last.change?.change).toEqual({ kind: "PROFILE_UPDATED", profileId: "p1", nickname: "Na", grade: 4 });
+    const [row] = await db.select().from(s.profiles);
+    expect(row).toMatchObject({ nickname: "Na", grade: 4 });
+    expect(row?.updatedAt.toISOString()).toBe(NOW.toISOString());
+    expect(await feedCount()).toBe(2);
+  });
+
+  it("pin.set: only a feed row, KV head and the PIN flag", async () => {
+    const answer = await appliedEntry({ kind: "pin.set", decisionId: uuid(42), salt: "c2FsdA==", hash: "aGFzaA==", iterations: 120_000 });
+    expect(answer.change?.change).toEqual({ kind: "PIN_SET", salt: "c2FsdA==", hash: "aGFzaA==", iterations: 120_000 });
+    expect(env.HB_KV.data.get("head")).toBe(String(answer.change?.seq));
+    expect(env.HB_KV.data.get(PIN_FLAG_KEY)).toBe(String(answer.change?.seq));
+  });
+
+  it("seq grows with every decision and head always has the newest", async () => {
+    const a = await appliedEntry({ kind: "help.correct", decisionId: uuid(43), helpId: "hMath" });
+    const b = await appliedEntry({ kind: "lesson.reject", decisionId: uuid(44), lessonId: "l1" });
+    expect((b.change?.seq ?? 0) > (a.change?.seq ?? 0)).toBe(true);
+    expect(env.HB_KV.data.get("head")).toBe(String(b.change?.seq));
+  });
+});
+
+describe("POST /api/device/decisions", () => {
+  const tablet = () => mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
+  const post = (body: unknown) => tablet().request("/api/device/decisions", jsonInit("POST", body), env, fakeCtx().ctx);
+
+  it("200 DecisionAnswer with the device as source", async () => {
+    const res = await post({ kind: "help.correct", decisionId: uuid(50), helpId: "hMath" });
+    expect(res.status).toBe(200);
+    expect(DecisionAnswer.parse(await res.json()).applied).toBe(true);
+    const [feed] = await db.select().from(s.changeFeed);
+    expect(feed?.source).toBe(DEVICE_ID);
+  });
+
+  it("404 for an unknown target, 400 for a bad body, a blank answer, or pin.set", async () => {
+    const notFound = await post({ kind: "lesson.reject", decisionId: uuid(51), lessonId: "nope" });
+    expect(notFound.status).toBe(404);
+    expect(ErrorBody.parse(await notFound.json()).code).toBe("NOT_FOUND");
+
+    for (const body of [
+      { kind: "help.correct", decisionId: "not-a-uuid", helpId: "hMath" },
+      { kind: "help.regrade", decisionId: uuid(52), helpId: "hRead", answer: "   " },
+      { kind: "pin.set", decisionId: uuid(53), salt: "c2FsdA==", hash: "aGFzaA==", iterations: 120_000 },
+      { kind: "lesson.approve", decisionId: uuid(54), lessonId: "l1", title: "", subject: "KHAC", items: [{ question: " ", answer: "a", hint: "", criteria: "", sourceQuote: "", origin: "PARENT" }] },
+    ]) {
+      const res = await post(body);
+      expect(res.status).toBe(400);
+      expect(ErrorBody.parse(await res.json()).code).toBe("INVALID_BODY");
+    }
+    expect(await feedCount()).toBe(0);
+  });
+});

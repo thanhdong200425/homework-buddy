@@ -8,6 +8,7 @@ import com.dong.homeworkbuddy.core.data.entities.AttemptEntity
 import com.dong.homeworkbuddy.core.data.entities.CheckSessionEntity
 import com.dong.homeworkbuddy.core.data.entities.PhotoEntity
 import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
+import com.dong.homeworkbuddy.core.sync.Bootstrap
 import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.core.time.SystemAppClock
 import kotlinx.coroutines.CancellationException
@@ -25,6 +26,8 @@ import java.util.UUID
  * [CheckRepository] with Room for the rows and filesDir for the photo files.
  * - Lists and MathItem are saved as JSON text with [json] (see RowMapping.kt).
  * - [clock] gives the time for new sessions and attempts.
+ * - [bootstrap] (v2): before the sample profiles are made, it asks the server for the profiles of an
+ *   earlier install. Null (tests, no server): the sample profiles are made as before.
  */
 class RoomCheckRepository(
     private val db: AppDatabase,
@@ -32,16 +35,24 @@ class RoomCheckRepository(
     private val json: Json,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val clock: AppClock = SystemAppClock(),
+    private val bootstrap: Bootstrap? = null,
 ) : CheckRepository {
     override suspend fun profiles(): List<KidProfile> = db.profileDao().all().map { it.toKidProfile() }
 
+    /**
+     * Profiles already there → nothing changes. Else the server's profiles come back ([Bootstrap]), or,
+     * when the server has none or cannot be reached, the two sample profiles are made.
+     */
     override suspend fun ensureSampleProfiles() {
-        db.profileDao().insertIfEmpty(
-            listOf(
-                ProfileEntity(id = newId(), nickname = "Bé lớp 2", grade = 2),
-                ProfileEntity(id = newId(), nickname = "Bé lớp 4", grade = 4),
-            ),
-        )
+        val seed: suspend () -> Unit = {
+            db.profileDao().insertIfEmpty(
+                listOf(
+                    ProfileEntity(id = newId(), nickname = "Bé lớp 2", grade = 2),
+                    ProfileEntity(id = newId(), nickname = "Bé lớp 4", grade = 4),
+                ),
+            )
+        }
+        if (bootstrap == null) seed() else bootstrap.ensureProfiles(seed)
     }
 
     override suspend fun profile(id: String): KidProfile? = db.profileDao().byId(id)?.toKidProfile()

@@ -1,0 +1,1467 @@
+{
+  "about": "Shared by server/test/ai/arithmetic.test.ts and app SharedFixturesTest.kt. 'check' = ArithmeticChecker.check, 'parseNumber' = ArithmeticChecker.parseNumber (expected: digits or null). 'withAnswer' and 'mathLine' are private in ParentViewModel.kt, so only the TS test runs them.",
+  "check": [
+    {
+      "note": "wrong sum gives the expected number",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "35",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "45"
+      }
+    },
+    {
+      "note": "right sum",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "subtraction with U+2212 minus",
+      "item": {
+        "left": "45",
+        "op": "−",
+        "right": "17",
+        "result": "28",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "subtraction with ASCII minus",
+      "item": {
+        "left": "45",
+        "op": "-",
+        "right": "17",
+        "result": "28",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "subtraction with en dash",
+      "item": {
+        "left": "45",
+        "op": "–",
+        "right": "17",
+        "result": "28",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "wrong subtraction",
+      "item": {
+        "left": "45",
+        "op": "-",
+        "right": "17",
+        "result": "32",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "28"
+      }
+    },
+    {
+      "note": "multiplication sign '×'",
+      "item": {
+        "left": "6",
+        "op": "×",
+        "right": "7",
+        "result": "42",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "multiplication sign 'x'",
+      "item": {
+        "left": "6",
+        "op": "x",
+        "right": "7",
+        "result": "42",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "multiplication sign 'X'",
+      "item": {
+        "left": "6",
+        "op": "X",
+        "right": "7",
+        "result": "42",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "multiplication sign '*'",
+      "item": {
+        "left": "6",
+        "op": "*",
+        "right": "7",
+        "result": "42",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "multiplication sign ' × '",
+      "item": {
+        "left": "6",
+        "op": " × ",
+        "right": "7",
+        "result": "42",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "wrong multiplication",
+      "item": {
+        "left": "6",
+        "op": "×",
+        "right": "7",
+        "result": "48",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "42"
+      }
+    },
+    {
+      "note": "exact division sign ':'",
+      "item": {
+        "left": "56",
+        "op": ":",
+        "right": "8",
+        "result": "7",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "exact division sign '÷'",
+      "item": {
+        "left": "56",
+        "op": "÷",
+        "right": "8",
+        "result": "7",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "exact division sign '/'",
+      "item": {
+        "left": "56",
+        "op": "/",
+        "right": "8",
+        "result": "7",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "wrong division",
+      "item": {
+        "left": "56",
+        "op": ":",
+        "right": "8",
+        "result": "6",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "7"
+      }
+    },
+    {
+      "note": "division with a remainder goes to AI",
+      "item": {
+        "left": "7",
+        "op": ":",
+        "right": "2",
+        "result": "3",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "remainder written in words goes to AI",
+      "item": {
+        "left": "7",
+        "op": ":",
+        "right": "2",
+        "result": "3 dư 1",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "division by zero goes to AI",
+      "item": {
+        "left": "8",
+        "op": ":",
+        "right": "0",
+        "result": "0",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "thousands with a dot and a space",
+      "item": {
+        "left": "1.250",
+        "op": "+",
+        "right": "3 750",
+        "result": "5000",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "thousands dot in the result",
+      "item": {
+        "left": "1250",
+        "op": "+",
+        "right": "3750",
+        "result": "5.000",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "spaces around grouped numbers",
+      "item": {
+        "left": " 1 250 ",
+        "op": "+",
+        "right": "3.750",
+        "result": " 5 000 ",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "big grade 4 numbers",
+      "item": {
+        "left": "1.234.567",
+        "op": "+",
+        "right": "8.765.433",
+        "result": "10.000.000",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "big product, wrong",
+      "item": {
+        "left": "1 234 567",
+        "op": "×",
+        "right": "2",
+        "result": "2 469 124",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "2469134"
+      }
+    },
+    {
+      "note": "numbers above 2^63 (BigInteger)",
+      "item": {
+        "left": "987654321987654321",
+        "op": "×",
+        "right": "1000",
+        "result": "987654321987654321000",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "negative result is computed",
+      "item": {
+        "left": "3",
+        "op": "-",
+        "right": "8",
+        "result": "5",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "-5"
+      }
+    },
+    {
+      "note": "negative result written right",
+      "item": {
+        "left": "3",
+        "op": "-",
+        "right": "8",
+        "result": "-5",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "ARITHMETIC needs RESULT as the blank",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "LEFT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "blank on the right, plus",
+      "item": {
+        "left": "35",
+        "op": "+",
+        "right": "15",
+        "result": "50",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank on the right, plus, wrong",
+      "item": {
+        "left": "35",
+        "op": "+",
+        "right": "25",
+        "result": "50",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "15"
+      }
+    },
+    {
+      "note": "blank on the right, times",
+      "item": {
+        "left": "6",
+        "op": "×",
+        "right": "7",
+        "result": "42",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank on the right, times, wrong",
+      "item": {
+        "left": "6",
+        "op": "×",
+        "right": "8",
+        "result": "42",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "7"
+      }
+    },
+    {
+      "note": "blank on the right, minus",
+      "item": {
+        "left": "50",
+        "op": "-",
+        "right": "15",
+        "result": "35",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank on the right, divide",
+      "item": {
+        "left": "42",
+        "op": ":",
+        "right": "6",
+        "result": "7",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank on the right, divide, wrong",
+      "item": {
+        "left": "42",
+        "op": ":",
+        "right": "7",
+        "result": "7",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "6"
+      }
+    },
+    {
+      "note": "child wrote 0 as divisor; the task still has one answer",
+      "item": {
+        "left": "42",
+        "op": ":",
+        "right": "0",
+        "result": "7",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "6"
+      }
+    },
+    {
+      "note": "blank on the left, minus",
+      "item": {
+        "left": "45",
+        "op": "−",
+        "right": "17",
+        "result": "28",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank on the left, minus, wrong",
+      "item": {
+        "left": "44",
+        "op": "−",
+        "right": "17",
+        "result": "28",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "45"
+      }
+    },
+    {
+      "note": "blank on the left, divide",
+      "item": {
+        "left": "56",
+        "op": ":",
+        "right": "8",
+        "result": "7",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank on the left, divide, wrong",
+      "item": {
+        "left": "57",
+        "op": ":",
+        "right": "8",
+        "result": "7",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "56"
+      }
+    },
+    {
+      "note": "blank on the left, plus",
+      "item": {
+        "left": "15",
+        "op": "+",
+        "right": "35",
+        "result": "50",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank on the left, times with x",
+      "item": {
+        "left": "7",
+        "op": "x",
+        "right": "6",
+        "result": "42",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank in the result",
+      "item": {
+        "left": "35",
+        "op": "+",
+        "right": "15",
+        "result": "50",
+        "blank": "RESULT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank in the result, wrong",
+      "item": {
+        "left": "35",
+        "op": "+",
+        "right": "15",
+        "result": "40",
+        "blank": "RESULT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "50"
+      }
+    },
+    {
+      "note": "6 × _ = 43 has no whole-number answer",
+      "item": {
+        "left": "6",
+        "op": "×",
+        "right": "7",
+        "result": "43",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "43 : _ = 6 has no whole-number answer",
+      "item": {
+        "left": "43",
+        "op": ":",
+        "right": "7",
+        "result": "6",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "_ × 0 = 5 has no answer",
+      "item": {
+        "left": "5",
+        "op": "×",
+        "right": "0",
+        "result": "5",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "_ × 0 = 0: any number works",
+      "item": {
+        "left": "9",
+        "op": "×",
+        "right": "0",
+        "result": "0",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "0 : _ = 0: any number but 0 works",
+      "item": {
+        "left": "0",
+        "op": ":",
+        "right": "4",
+        "result": "0",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "0 : _ = 0 with the child's 0: cannot divide by 0",
+      "item": {
+        "left": "0",
+        "op": ":",
+        "right": "0",
+        "result": "0",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "17 − _ = 28 → −11",
+      "item": {
+        "left": "17",
+        "op": "-",
+        "right": "11",
+        "result": "28",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "-11"
+      }
+    },
+    {
+      "note": "negative answer with U+2212",
+      "item": {
+        "left": "17",
+        "op": "-",
+        "right": "−11",
+        "result": "28",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "blank OP goes to AI",
+      "item": {
+        "left": "5",
+        "op": "+",
+        "right": "3",
+        "result": "8",
+        "blank": "OP"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "blank NONE goes to AI",
+      "item": {
+        "left": "5",
+        "op": "+",
+        "right": "3",
+        "result": "8",
+        "blank": "NONE"
+      },
+      "type": "FILL_BLANK",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "compare right",
+      "item": {
+        "left": "45",
+        "op": ">",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "compare wrong <",
+      "item": {
+        "left": "45",
+        "op": "<",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": ">"
+      }
+    },
+    {
+      "note": "compare wrong =",
+      "item": {
+        "left": "45",
+        "op": "=",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": ">"
+      }
+    },
+    {
+      "note": "compare right <",
+      "item": {
+        "left": "38",
+        "op": "<",
+        "right": "45",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "compare with thousands dot",
+      "item": {
+        "left": "1.000",
+        "op": "=",
+        "right": "1000",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "compare grouped numbers",
+      "item": {
+        "left": "9 999",
+        "op": ">",
+        "right": "10.000",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "INCORRECT",
+        "expected": "<"
+      }
+    },
+    {
+      "note": "compare sign with spaces",
+      "item": {
+        "left": "45",
+        "op": " > ",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "compare with a no-break space in the number",
+      "item": {
+        "left": "1 000",
+        "op": "=",
+        "right": "1000",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CORRECT"
+      }
+    },
+    {
+      "note": "compare without a sign goes to AI",
+      "item": {
+        "left": "45",
+        "op": "",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "compare with + goes to AI",
+      "item": {
+        "left": "45",
+        "op": "+",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "compare an expression goes to AI",
+      "item": {
+        "left": "27 + 5",
+        "op": ">",
+        "right": "30",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "compare with a result goes to AI",
+      "item": {
+        "left": "45",
+        "op": ">",
+        "right": "38",
+        "result": "7",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "compare with blank RESULT goes to AI",
+      "item": {
+        "left": "45",
+        "op": ">",
+        "right": "38",
+        "result": "",
+        "blank": "RESULT"
+      },
+      "type": "COMPARE",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "decimal with comma goes to AI",
+      "item": {
+        "left": "2,5",
+        "op": "+",
+        "right": "1",
+        "result": "3,5",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "fractions go to AI",
+      "item": {
+        "left": "1/2",
+        "op": "+",
+        "right": "1/4",
+        "result": "3/4",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "units go to AI",
+      "item": {
+        "left": "12",
+        "op": "+",
+        "right": "5",
+        "result": "17 cm",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "decimal with dot goes to AI",
+      "item": {
+        "left": "12.5",
+        "op": "+",
+        "right": "1",
+        "result": "13.5",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "comma thousands go to AI",
+      "item": {
+        "left": "1,250",
+        "op": "+",
+        "right": "1",
+        "result": "1,251",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "empty result",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "empty left",
+      "item": {
+        "left": "",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "empty op",
+      "item": {
+        "left": "27",
+        "op": "",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "all empty",
+      "item": {
+        "left": "",
+        "op": "",
+        "right": "",
+        "result": "",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "blank result (spaces)",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "   ",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "type READING goes to AI",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      },
+      "type": "READING",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "type WORD_PROBLEM goes to AI",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      },
+      "type": "WORD_PROBLEM",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "type OTHER goes to AI",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      },
+      "type": "OTHER",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    },
+    {
+      "note": "empty item of a READING question",
+      "item": {
+        "left": "",
+        "op": "",
+        "right": "",
+        "result": "",
+        "blank": "NONE"
+      },
+      "type": "READING",
+      "expected": {
+        "kind": "CANNOT_PARSE"
+      }
+    }
+  ],
+  "parseNumber": [
+    {
+      "note": "plain digits",
+      "text": "1250",
+      "expected": "1250"
+    },
+    {
+      "note": "dot groups",
+      "text": "1.250",
+      "expected": "1250"
+    },
+    {
+      "note": "space groups",
+      "text": "1 250",
+      "expected": "1250"
+    },
+    {
+      "note": "no-break space groups",
+      "text": "1 250",
+      "expected": "1250"
+    },
+    {
+      "note": "narrow no-break space groups",
+      "text": "1 250",
+      "expected": "1250"
+    },
+    {
+      "note": "two dot groups with outer spaces",
+      "text": " 1.250.000 ",
+      "expected": "1250000"
+    },
+    {
+      "note": "U+2212 minus",
+      "text": "−11",
+      "expected": "-11"
+    },
+    {
+      "note": "en dash minus",
+      "text": "–7",
+      "expected": "-7"
+    },
+    {
+      "note": "minus then a space",
+      "text": "- 5",
+      "expected": "-5"
+    },
+    {
+      "note": "leading zeros",
+      "text": "007",
+      "expected": "7"
+    },
+    {
+      "note": "a trailing line break is trimmed",
+      "text": "1.250\n",
+      "expected": "1250"
+    },
+    {
+      "note": "empty",
+      "text": "",
+      "expected": null
+    },
+    {
+      "note": "one space",
+      "text": " ",
+      "expected": null
+    },
+    {
+      "note": "decimal comma",
+      "text": "2,5",
+      "expected": null
+    },
+    {
+      "note": "decimal dot with 2 digits",
+      "text": "12.50",
+      "expected": null
+    },
+    {
+      "note": "dot group with 2 digits",
+      "text": "1.25",
+      "expected": null
+    },
+    {
+      "note": "dot group with 4 digits",
+      "text": "1.2500",
+      "expected": null
+    },
+    {
+      "note": "space group with 2 digits",
+      "text": "1 25",
+      "expected": null
+    },
+    {
+      "note": "mixed dot and space groups",
+      "text": "1.250 000",
+      "expected": null
+    },
+    {
+      "note": "two dots",
+      "text": "1..250",
+      "expected": null
+    },
+    {
+      "note": "letters",
+      "text": "abc",
+      "expected": null
+    },
+    {
+      "note": "a unit",
+      "text": "5cm",
+      "expected": null
+    },
+    {
+      "note": "a fraction",
+      "text": "1/2",
+      "expected": null
+    },
+    {
+      "note": "two minus signs",
+      "text": "--5",
+      "expected": null
+    },
+    {
+      "note": "non-ASCII digits are not numbers (Java \\d is ASCII)",
+      "text": "١٢",
+      "expected": null
+    },
+    {
+      "note": "a BOM is not whitespace in Kotlin trim()",
+      "text": "﻿5",
+      "expected": null
+    }
+  ],
+  "withAnswer": [
+    {
+      "note": "ARITHMETIC: the answer goes into the result",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "35",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "answer": "45",
+      "expected": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      }
+    },
+    {
+      "note": "blank NONE + ARITHMETIC → RESULT",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "",
+        "blank": "NONE"
+      },
+      "type": "ARITHMETIC",
+      "answer": "45",
+      "expected": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      }
+    },
+    {
+      "note": "blank NONE + COMPARE → OP",
+      "item": {
+        "left": "45",
+        "op": "",
+        "right": "38",
+        "result": "",
+        "blank": "NONE"
+      },
+      "type": "COMPARE",
+      "answer": ">",
+      "expected": {
+        "left": "45",
+        "op": ">",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      }
+    },
+    {
+      "note": "blank NONE + FILL_BLANK → null",
+      "item": {
+        "left": "35",
+        "op": "+",
+        "right": "",
+        "result": "50",
+        "blank": "NONE"
+      },
+      "type": "FILL_BLANK",
+      "answer": "15",
+      "expected": null
+    },
+    {
+      "note": "blank LEFT",
+      "item": {
+        "left": "",
+        "op": "−",
+        "right": "17",
+        "result": "28",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "answer": "45",
+      "expected": {
+        "left": "45",
+        "op": "−",
+        "right": "17",
+        "result": "28",
+        "blank": "LEFT"
+      }
+    },
+    {
+      "note": "blank RIGHT",
+      "item": {
+        "left": "35",
+        "op": "+",
+        "right": "25",
+        "result": "50",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "answer": "15",
+      "expected": {
+        "left": "35",
+        "op": "+",
+        "right": "15",
+        "result": "50",
+        "blank": "RIGHT"
+      }
+    },
+    {
+      "note": "blank OP",
+      "item": {
+        "left": "45",
+        "op": "<",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "answer": ">",
+      "expected": {
+        "left": "45",
+        "op": ">",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      }
+    }
+  ],
+  "mathLine": [
+    {
+      "note": "ARITHMETIC",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "45",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": "27 + 18 = 45"
+    },
+    {
+      "note": "COMPARE has no result part",
+      "item": {
+        "left": "45",
+        "op": ">",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": "45 > 38"
+    },
+    {
+      "note": "blank OP of another type has no result part",
+      "item": {
+        "left": "5",
+        "op": "+",
+        "right": "3",
+        "result": "8",
+        "blank": "OP"
+      },
+      "type": "FILL_BLANK",
+      "expected": "5 + 3"
+    },
+    {
+      "note": "parts are trimmed",
+      "item": {
+        "left": " 27 ",
+        "op": " + ",
+        "right": " 18 ",
+        "result": " 45 ",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": "27 + 18 = 45"
+    }
+  ]
+}

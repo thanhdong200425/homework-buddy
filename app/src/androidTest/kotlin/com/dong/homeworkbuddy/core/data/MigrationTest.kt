@@ -15,6 +15,9 @@ import com.dong.homeworkbuddy.core.ai.ReadResult
 import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.sync.ALL_TRIGGER_NAMES
+import com.dong.homeworkbuddy.core.sync.RoomSyncStore
+import com.dong.homeworkbuddy.core.sync.syncTriggerNames
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.KidProfile
@@ -38,6 +41,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.util.UUID
 
 /**
  * Tests migrations with the schema files in `app/schemas`.
@@ -219,6 +223,114 @@ class MigrationTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun migrate3To4_addsSyncTablesBackfillAndTriggers_andMatchesSchema4() = runBlocking {
+        helper.createDatabase(3).use { connection ->
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+            insertVersion3Rows(connection)
+        }
+
+        // Runs MIGRATION_3_4 and compares the tables with 4.json.
+        helper.runMigrationsAndValidate(4, listOf(MIGRATION_3_4)).use { connection ->
+            assertVersion1Rows(connection)
+            for (table in listOf("photo_uploads", "app_events", "sync_notices")) {
+                assertEquals(listOf(listOf(0L)), connection.rows("SELECT COUNT(*) FROM $table"))
+            }
+
+            // One sync_state row: a new UUID, not applying, one seq per synced table (12), cursor 0.
+            val state = connection.rows("SELECT id, installId, applying, nextSeq, pullCursor FROM sync_state").single()
+            assertEquals(1L, state[0])
+            assertEquals(state[1], UUID.fromString(state[1] as String).toString())
+            assertEquals(listOf(0L, 12L, 0L), state.drop(2))
+
+            // Backfill: every old row, but not the DRAFT lesson, its page, or the AI log.
+            assertEquals(
+                setOf(
+                    listOf("profiles", "p1", "U"),
+                    listOf("check_sessions", "s1", "U"),
+                    listOf("check_sessions", "s2", "U"),
+                    listOf("photos", "ph1", "U"),
+                    listOf("questions", "q1", "U"),
+                    listOf("attempts", "a1", "U"),
+                    listOf("help_requests", "h1", "U"),
+                    listOf("lessons", "les1", "U"),
+                    listOf("lesson_pages", "pg1", "U"),
+                    listOf("review_items", "i1", "U"),
+                    listOf("review_sessions", "rs1", "U"),
+                    listOf("review_attempts", "ra1", "U"),
+                ),
+                connection.rows("SELECT tableName, rowId, op FROM sync_outbox").toSet(),
+            )
+
+            // The triggers are there (Room's JSON does not know them, so check sqlite_master).
+            assertEquals(
+                ALL_TRIGGER_NAMES.toSet(),
+                connection.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync_%'")
+                    .map { it[0] }.toSet(),
+            )
+
+            // They work on the migrated file, also for two "UPDATE OR ABORT" of one row (what Room writes).
+            connection.execSQL("UPDATE OR ABORT questions SET label = 'x' WHERE id = 'q1'")
+            connection.execSQL("UPDATE OR ABORT questions SET label = 'y' WHERE id = 'q1'")
+            assertEquals(
+                listOf(listOf("U", 14L)),
+                connection.rows("SELECT op, seq FROM sync_outbox WHERE tableName = 'questions' AND rowId = 'q1'"),
+            )
+        }
+    }
+
+    @Test
+    fun appDatabase_opensAVersion3File_andSyncWorks() = runBlocking {
+        helper.createDatabase(3).use { connection ->
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+            insertVersion3Rows(connection)
+        }
+
+        // The app opens the version 3 file. AppDatabase.build() must run MIGRATION_3_4 by itself.
+        val db = AppDatabase.build(context, TEST_DB)
+        try {
+            assertEquals(ALL_TRIGGER_NAMES.toSet(), db.syncTriggerNames())
+            val batch = RoomSyncStore(db, json).readBatch(100)
+            assertEquals(12, batch.rows.size)
+            assertEquals(db.syncDao().state()!!.installId, batch.installId)
+
+            // A new write of the app is queued.
+            val check = RoomCheckRepository(db, tmp.newFolder("files"), json)
+            val started = check.startSession("p1")
+            assertTrue(db.syncDao().outbox().any { it.tableName == "check_sessions" && it.rowId == started.id })
+        } finally {
+            db.close()
+        }
+    }
+
+    /** M3 rows: a READY lesson with a page, an item and a review; a DRAFT lesson with a page. */
+    private fun insertVersion3Rows(connection: SQLiteConnection) {
+        connection.execSQL(
+            "INSERT INTO lessons (id, profileId, subject, title, sourceText, status, extracted, createdAt, " +
+                "submittedAt, reviewedAt, notifyResult, notifiedAt) VALUES " +
+                "('les1', 'p1', 'TIENG_VIET', 'Bài 5', 'Voi con', 'READY', 1, 5000, 5100, 5200, NULL, NULL), " +
+                "('les2', 'p1', 'KHAC', '', '', 'DRAFT', 0, 5300, NULL, NULL, NULL, NULL)",
+        )
+        connection.execSQL(
+            "INSERT INTO lesson_pages (id, lessonId, path) VALUES " +
+                "('pg1', 'les1', 'lessons/les1/pg1.jpg'), ('pg2', 'les2', 'lessons/les2/pg2.jpg')",
+        )
+        connection.execSQL(
+            "INSERT INTO review_items (id, lessonId, profileId, position, question, answer, hint, criteria, " +
+                "sourceQuote, origin, box, dueDate, lastResultCorrect, createdOrder) VALUES " +
+                "('i1', 'les1', 'p1', 0, 'Hỏi', 'Đáp', 'Gợi ý', 'Tiêu chí', 'Trích', 'BOOK', 1, 20403, 0, 5200000)",
+        )
+        connection.execSQL(
+            "INSERT INTO review_sessions (id, profileId, startedAt, completedAt) VALUES ('rs1', 'p1', 6000, 6500)",
+        )
+        connection.execSQL(
+            "INSERT INTO review_attempts (id, sessionId, itemId, answer, source, verdict, note, at) VALUES " +
+                "('ra1', 'rs1', 'i1', 'con voi', 'VOICE', 'CORRECT', '', 6100)",
+        )
     }
 
     /** The same values as the M1 app writes: enums by name, instants as epoch millis, booleans as 0/1. */

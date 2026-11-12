@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
-import android.util.Base64
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -16,7 +15,8 @@ import java.io.IOException
 /**
  * Makes a camera photo small enough for Claude, without losing more detail than needed.
  * - Claude resizes any image above [MAX_EDGE] px or [MAX_VISUAL_TOKENS] visual tokens.
- *   We resize on the tablet first, so we control the quality and send fewer bytes.
+ *   We resize on the tablet first, so we control the quality and upload fewer bytes.
+ * - The tablet uploads the JPEG to our server (R2). The server gives Claude a short-lived URL to it.
  * - The size math is in [ImageMath] (no Android code), so JVM unit tests can run it.
  */
 object ImagePreparer {
@@ -35,7 +35,8 @@ object ImagePreparer {
 
     /**
      * Reads a photo file, turns it upright (EXIF orientation), resizes it to [targetSize]
-     * and encodes it as JPEG [JPEG_QUALITY] in base64 (no line breaks).
+     * and encodes it as JPEG [JPEG_QUALITY].
+     * - [PreparedImage.photoId] comes from [photoIdOf]: the file name without ".jpg".
      * - Slow (decodes a 13 MP photo). Call it on a background dispatcher.
      * - Throws [IOException] if the file is not an image that Android can decode.
      *   The caller turns this into an `AppResult.Error`.
@@ -81,15 +82,17 @@ object ImagePreparer {
                 }
                 out.toByteArray()
             }
-            return PreparedImage(
-                base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
-                width = outW,
-                height = outH,
-            )
+            return PreparedImage(photoId = photoIdOf(file), jpeg = bytes, width = outW, height = outH)
         } finally {
             output.recycle()
         }
     }
+
+    /**
+     * The id of a photo file: its name without the extension.
+     * The repositories save photos as `<photoId>.jpg`, so this is the id of the Room row too.
+     */
+    fun photoIdOf(file: File): String = file.nameWithoutExtension
 
     private val SWAPPED_ORIENTATIONS = setOf(
         ExifInterface.ORIENTATION_ROTATE_90,

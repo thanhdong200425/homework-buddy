@@ -3,6 +3,9 @@ package com.dong.homeworkbuddy
 import android.app.Application
 import android.util.Log
 import androidx.work.Configuration
+import com.dong.homeworkbuddy.core.common.CrashFileHandler
+import com.dong.homeworkbuddy.core.common.CrashFiles
+import com.dong.homeworkbuddy.core.common.importCrashFiles
 import com.dong.homeworkbuddy.core.work.AppWorkerFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,19 +24,12 @@ class HomeworkBuddyApp :
 
     /**
      * WorkManager reads this the first time the app uses it. The manifest removes its default initializer,
-     * so our factory can give NotifyWorker and LessonNotifyWorker their dependencies.
-     * The lambdas create the database and the HTTP client only when a worker really runs.
+     * so our factory can give SyncWorker its dependencies.
+     * The lambda creates the database and the HTTP client only when a worker really runs.
      */
     override val workManagerConfiguration: Configuration by lazy {
         Configuration.Builder()
-            .setWorkerFactory(
-                AppWorkerFactory(
-                    helpRepository = { container.helpRepository },
-                    lessonRepository = { container.lessonRepository },
-                    telegram = { container.telegram },
-                    clock = { container.clock },
-                ),
-            )
+            .setWorkerFactory(AppWorkerFactory(syncRunner = { container.syncEngine }))
             .build()
     }
 
@@ -42,8 +38,27 @@ class HomeworkBuddyApp :
 
     override fun onCreate() {
         super.onCreate()
+        installCrashFiles()
         cleanOldCaptures()
         deleteOldDraftLessons()
+        // v2: watch the outbox (push about 2 s after a change) and run the 15-min periodic sync.
+        container.syncScheduler.start()
+    }
+
+    /**
+     * A crash writes a small file (class name and time only). At the next start the files become
+     * app_events rows, which the sync sends to the dashboard.
+     */
+    private fun installCrashFiles() {
+        val crashDir = CrashFiles.dir(filesDir)
+        CrashFileHandler.install(crashDir)
+        appScope.launch {
+            try {
+                importCrashFiles(crashDir, container.errorReporter)
+            } catch (e: Exception) {
+                Log.w(TAG, "Crash import failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     /**

@@ -25,13 +25,15 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * The logic of "Thêm bài hôm nay" (M3.1): photos of 1–4 book pages → Claude reads them → the lesson
- * goes to the parent (PENDING_REVIEW) and Telegram says "cần duyệt".
+ * The logic of "Thêm bài hôm nay" (M3.1): photos of 1–4 book pages → the server asks Claude to read
+ * them → the lesson goes to the parent (PENDING_REVIEW).
  *
  * - The DRAFT lesson is created when the screen opens, so every photo is saved at once.
  * - Actions run one at a time ([mutex]), and each action first checks the step.
  *   Why: a double tap must never save a page twice or start two AI calls.
- * - Questions that the lesson text does not support are dropped by [LessonGrounding] before saving.
+ * - The server already dropped the questions that the lesson text does not support (grounding), and
+ *   gave every item an id. The items are saved as they come, with these ids.
+ * - No Telegram here: the server sends "cần duyệt" when the PENDING_REVIEW lesson arrives by sync.
  * - Unreadable pages are deleted and the child takes them again. After [AddLessonLimits.MAX_UNREADABLE]
  *   times the photos go to the parent without AI content, so the child is never stuck.
  * - Nothing throws out of this class. Errors become [AddLessonUiState.error] or [AddLessonStep.ReadFailed].
@@ -41,7 +43,6 @@ class AddLessonViewModel(
     private val repo: LessonRepository,
     private val ai: LessonAi,
     private val imagePrep: ImagePrep,
-    private val notify: LessonNotifyScheduler,
     private val clock: AppClock,
 ) : ViewModel(),
     AddLessonActions {
@@ -135,7 +136,7 @@ class AddLessonViewModel(
             is AppResult.Ok -> prepared.value
             is AppResult.Error -> return setStep(AddLessonStep.ReadFailed(prepared.error))
         }
-        val extract = when (val result = ai.extractLesson(images, profile.grade)) {
+        val extract = when (val result = ai.extractLesson(lessonId, images, profile.grade)) {
             is AppResult.Ok -> result.value
             is AppResult.Error -> return setStep(AddLessonStep.ReadFailed(result.error))
         }
@@ -144,15 +145,14 @@ class AddLessonViewModel(
             onUnreadable(lessonId)
             return
         }
-        val grounded = LessonGrounding.ground(extract)
-        // Save, schedule and show Sent together. Why: if the child leaves in the middle, the lesson must not
-        // be PENDING_REVIEW without its Telegram message, and onCancel must see Sent.
+        // Save and show Sent together. Why: if the child leaves in the middle, onCancel must see Sent and
+        // must not delete a lesson that is already PENDING_REVIEW.
         withContext(NonCancellable) {
-            val saved = repo.saveExtraction(lessonId, grounded, clock.now())
+            val saved = repo.saveExtraction(lessonId, extract, clock.now())
             if (saved == null) {
                 setStep(AddLessonStep.ReadFailed(AppError.Unexpected("The lesson was not saved")))
             } else {
-                sent(saved, itemCount = grounded.items.size)
+                sent(saved, itemCount = extract.items.size)
             }
         }
     }
@@ -192,11 +192,6 @@ class AddLessonViewModel(
     }
 
     private fun sent(lesson: Lesson, itemCount: Int) {
-        try {
-            notify.schedule(lesson.id)
-        } catch (e: Exception) {
-            // The lesson is saved and shows in parent mode. Only the Telegram message is missing.
-        }
         setStep(AddLessonStep.Sent(lesson.title, itemCount, lesson.extracted))
     }
 

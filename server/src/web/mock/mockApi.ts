@@ -1,0 +1,391 @@
+// Mock mode (dev only): a fake /api/web/* inside the browser. It replaces window.fetch for those
+// paths and keeps the data in memory, so decisions change what the next page shows.
+// Special cases to try the error paths:
+// - Lesson l3: "Duyệt" answers 409 ALREADY_DECIDED (the tablet decided first).
+// - Help h2: the first "Chấm lại" answers applied: false (the AI still cannot grade).
+// - Photo "mock-expired": 404 → "Ảnh đã hết hạn".
+// - Writes without the X-HB header answer 403, like the Worker.
+
+import type { z } from "zod";
+import type { Change, ChangeEntry, DecisionAnswer, DecisionItem, QuestionPatch } from "../../shared/api";
+import type { HelpSummary, KidCard, LessonSummary } from "../../shared/web-api";
+import { vnDay, vnToday } from "../format";
+import { createMockDb } from "./fixtures";
+import type { MockDb } from "./fixtures";
+
+const LATENCY_MS = 250;
+const LOGIN_KEY = "hb_mock_login";
+
+type Json = Record<string, unknown>;
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+function fail(status: number, code: string, message: string, extra: Json = {}): Response {
+  return json(status, { code, message, ...extra });
+}
+
+function readLogin(): boolean {
+  try {
+    return window.sessionStorage.getItem(LOGIN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeLogin(on: boolean) {
+  try {
+    if (on) window.sessionStorage.setItem(LOGIN_KEY, "1");
+    else window.sessionStorage.removeItem(LOGIN_KEY);
+  } catch {
+    // Private mode: the login is only kept in memory.
+  }
+}
+
+/** Builds the mock handler. Exported for tests; the app uses installMockApi(). */
+export function createMockHandler(db: MockDb = createMockDb(), options: { latencyMs?: number } = {}) {
+  const answers = new Map<string, z.infer<typeof DecisionAnswer>>();
+  const latency = options.latencyMs ?? LATENCY_MS;
+
+  function entry(decisionId: string, change: z.infer<typeof Change>): z.infer<typeof ChangeEntry> {
+    db.seq += 1;
+    return { seq: db.seq, decisionId, change };
+  }
+
+  /** Same decisionId again → the same answer (the server is idempotent). */
+  function decide(decisionId: string, apply: () => z.infer<typeof DecisionAnswer>): Response {
+    const old = answers.get(decisionId);
+    if (old) return json(200, old);
+    const answer = apply();
+    if (answer.applied) answers.set(decisionId, answer);
+    return json(200, answer);
+  }
+
+  function kidCards(): z.infer<typeof KidCard>[] {
+    const today = vnToday();
+    return db.profiles.map((profile) => {
+      const sessions = db.sessions[profile.id] ?? [];
+      const last = sessions[0]?.startedAt ?? null;
+      return {
+        profileId: profile.id,
+        nickname: profile.nickname,
+        grade: profile.grade,
+        streakDays: db.stats[profile.id]?.streakDays ?? 0,
+        doneToday: sessions.some((s) => s.completedAt !== null && vnDay(new Date(s.completedAt)) === today),
+        lastSessionAt: last,
+        pendingLessons: Object.values(db.lessons).filter((l) => l.lesson.profileId === profile.id && l.lesson.status === "PENDING_REVIEW").length,
+        openHelp: Object.values(db.help).filter((h) => h.request.profileId === profile.id && h.request.status === "OPEN").length,
+      };
+    });
+  }
+
+  function lessonSummary(id: string): z.infer<typeof LessonSummary> | null {
+    const detail = db.lessons[id];
+    if (!detail) return null;
+    const { sourceText: _s, reviewedAt: _r, decidedBy: _d, ...summary } = detail.lesson;
+    return summary;
+  }
+
+  function helpSummary(id: string): z.infer<typeof HelpSummary> | null {
+    const detail = db.help[id];
+    if (!detail) return null;
+    const { sessionId: _s, note: _n, verdict: _v, questionPatch: _q, decidedBy: _d, resolvedAt: _r, ...summary } = detail.request;
+    return summary;
+  }
+
+  function resolveHelp(
+    id: string,
+    decisionId: string,
+    verdict: "CORRECT" | "INCORRECT" | null,
+    note: string,
+    patch: z.infer<typeof QuestionPatch> | null,
+  ): z.infer<typeof DecisionAnswer> {
+    const detail = db.help[id];
+    if (!detail) throw new Error("missing");
+    const now = new Date();
+    detail.request = { ...detail.request, status: "RESOLVED", verdict, note, questionPatch: patch, decidedBy: "web", resolvedAt: now.toISOString() };
+    return {
+      applied: true,
+      change: entry(decisionId, {
+        kind: "HELP_RESOLVED",
+        helpId: id,
+        questionId: detail.question?.id ?? null,
+        note,
+        resolvedAt: now.getTime(),
+        questionPatch: patch,
+      }),
+      message: null,
+    };
+  }
+
+  async function handle(method: string, path: string, query: URLSearchParams, headers: Headers, body: Json): Promise<Response> {
+    if (latency > 0) await new Promise((resolve) => setTimeout(resolve, latency));
+    if (method !== "GET" && headers.get("X-HB") !== "1") return fail(403, "FORBIDDEN", "Missing X-HB header");
+
+    // ---------- Auth ----------
+    if (path === "/api/web/auth/config") return json(200, { googleClientId: "mock-client-id.apps.googleusercontent.com" });
+    if (path === "/api/web/auth/google" && method === "POST") {
+      db.loggedIn = true;
+      writeLogin(true);
+      return json(200, { email: db.email });
+    }
+    if (path === "/api/web/auth/logout" && method === "POST") {
+      db.loggedIn = false;
+      writeLogin(false);
+      return new Response(null, { status: 204 });
+    }
+    if (!db.loggedIn) return fail(401, "UNAUTHENTICATED", "Not logged in");
+    if (path === "/api/web/auth/me") return json(200, { email: db.email });
+
+    // ---------- Read ----------
+    if (method === "GET") {
+      if (path === "/api/web/overview") return json(200, { kids: kidCards(), devices: db.devices });
+      if (path === "/api/web/profiles") return json(200, { profiles: db.profiles });
+      if (path === "/api/web/devices") return json(200, { devices: db.devices });
+      if (path.startsWith("/api/web/ai-usage")) return json(200, db.aiUsage);
+      if (path.startsWith("/api/web/app-events")) return json(200, db.appEvents);
+
+      let match = /^\/api\/web\/kids\/([^/]+)\/sessions$/.exec(path);
+      if (match) {
+        const all = db.sessions[decodeURIComponent(match[1] ?? "")] ?? [];
+        const limit = Number(query.get("limit") ?? "20");
+        const before = query.get("before");
+        const rest = before === null ? all : all.filter((s) => s.startedAt < before);
+        const page = rest.slice(0, limit);
+        const nextBefore = rest.length > limit ? (page[page.length - 1]?.startedAt ?? null) : null;
+        return json(200, { sessions: page, nextBefore });
+      }
+      match = /^\/api\/web\/kids\/([^/]+)\/stats$/.exec(path);
+      if (match) {
+        const stats = db.stats[decodeURIComponent(match[1] ?? "")];
+        return stats ? json(200, stats) : fail(404, "NOT_FOUND", "No such profile");
+      }
+      match = /^\/api\/web\/check-sessions\/([^/]+)$/.exec(path);
+      if (match) {
+        const id = decodeURIComponent(match[1] ?? "");
+        const found = db.checkSessions[id] ?? Object.values(db.checkSessions)[0];
+        // Every check session id shows the one fake session (with its own id), so all rows open.
+        return found ? json(200, { ...found, id }) : fail(404, "NOT_FOUND", "No such session");
+      }
+      match = /^\/api\/web\/review-sessions\/([^/]+)$/.exec(path);
+      if (match) {
+        const id = decodeURIComponent(match[1] ?? "");
+        const found = db.reviewSessions[id] ?? Object.values(db.reviewSessions)[0];
+        return found ? json(200, { ...found, id }) : fail(404, "NOT_FOUND", "No such session");
+      }
+      if (path === "/api/web/lessons") {
+        const status = query.get("status") ?? "PENDING_REVIEW";
+        const lessons = Object.keys(db.lessons)
+          .map(lessonSummary)
+          .filter((lesson) => lesson !== null && lesson.status === status);
+        return json(200, { lessons });
+      }
+      match = /^\/api\/web\/lessons\/([^/]+)$/.exec(path);
+      if (match) {
+        const detail = db.lessons[decodeURIComponent(match[1] ?? "")];
+        return detail ? json(200, detail) : fail(404, "NOT_FOUND", "No such lesson");
+      }
+      if (path === "/api/web/help") {
+        const status = query.get("status") ?? "OPEN";
+        const requests = Object.keys(db.help)
+          .map(helpSummary)
+          .filter((request) => request !== null && request.status === status);
+        return json(200, { requests });
+      }
+      match = /^\/api\/web\/help\/([^/]+)$/.exec(path);
+      if (match) {
+        const detail = db.help[decodeURIComponent(match[1] ?? "")];
+        return detail ? json(200, detail) : fail(404, "NOT_FOUND", "No such request");
+      }
+      if (path.startsWith("/api/web/photos/")) return fail(404, "NOT_FOUND", "Photo expired");
+      return fail(404, "NOT_FOUND", "No such route");
+    }
+
+    // ---------- Write ----------
+    const decisionId = typeof body.decisionId === "string" ? body.decisionId : "";
+    let match = /^\/api\/web\/lessons\/([^/]+)\/(approve|reject)$/.exec(path);
+    if (match) {
+      const id = decodeURIComponent(match[1] ?? "");
+      const detail = db.lessons[id];
+      if (!detail) return fail(404, "NOT_FOUND", "No such lesson");
+      const old = answers.get(decisionId);
+      if (old) return json(200, old);
+      const reviewedAt = Date.now();
+      if (detail.lesson.status !== "PENDING_REVIEW" || db.tabletWins.has(id)) {
+        if (detail.lesson.status === "PENDING_REVIEW") {
+          // The tablet "wins" this one: it rejected the lesson a moment before.
+          db.tabletWins.delete(id);
+          detail.lesson = { ...detail.lesson, status: "REJECTED", reviewedAt: new Date(reviewedAt).toISOString(), decidedBy: "Tablet Tab S10 FE" };
+        }
+        const winner = entry(crypto.randomUUID(), {
+          kind: "LESSON_DECIDED",
+          lessonId: id,
+          status: detail.lesson.status === "READY" ? "READY" : "REJECTED",
+          title: detail.lesson.title,
+          subject: detail.lesson.subject,
+          reviewedAt,
+          items: [],
+        });
+        return fail(409, "ALREADY_DECIDED", "Already decided", { winner });
+      }
+      if (match[2] === "reject") {
+        detail.lesson = { ...detail.lesson, status: "REJECTED", reviewedAt: new Date(reviewedAt).toISOString(), decidedBy: "web" };
+        return decide(decisionId, () => ({
+          applied: true,
+          change: entry(decisionId, { kind: "LESSON_DECIDED", lessonId: id, status: "REJECTED", title: detail.lesson.title, subject: detail.lesson.subject, reviewedAt, items: [] }),
+          message: null,
+        }));
+      }
+      const items = (body.items as DecisionItem[]).map((item, index) => ({
+        id: item.id ?? crypto.randomUUID(),
+        lessonId: id,
+        profileId: detail.lesson.profileId,
+        position: index,
+        question: item.question,
+        answer: item.answer,
+        hint: item.hint,
+        criteria: item.criteria,
+        sourceQuote: item.sourceQuote,
+        origin: item.origin,
+        box: 1,
+        dueDate: null,
+        lastResultCorrect: null,
+        createdOrder: reviewedAt * 1000 + index,
+      }));
+      const title = String(body.title ?? "");
+      const subject = body.subject as typeof detail.lesson.subject;
+      db.lessons[id] = {
+        ...detail,
+        lesson: { ...detail.lesson, title, subject, status: "READY", itemCount: items.length, reviewedAt: new Date(reviewedAt).toISOString(), decidedBy: "web" },
+        draft: null,
+        items,
+      };
+      return decide(decisionId, () => ({
+        applied: true,
+        change: entry(decisionId, { kind: "LESSON_DECIDED", lessonId: id, status: "READY", title, subject, reviewedAt, items }),
+        message: null,
+      }));
+    }
+
+    match = /^\/api\/web\/help\/([^/]+)\/(correct|wrong|regrade|resolve-page)$/.exec(path);
+    if (match) {
+      const id = decodeURIComponent(match[1] ?? "");
+      const action = match[2];
+      const detail = db.help[id];
+      if (!detail) return fail(404, "NOT_FOUND", "No such request");
+      const old = answers.get(decisionId);
+      if (old) return json(200, old);
+      if (detail.request.status !== "OPEN") {
+        const winner = entry(crypto.randomUUID(), {
+          kind: "HELP_RESOLVED",
+          helpId: id,
+          questionId: detail.question?.id ?? null,
+          note: detail.request.note ?? "",
+          resolvedAt: Date.now(),
+          questionPatch: detail.request.questionPatch,
+        });
+        return fail(409, "ALREADY_DECIDED", "Already decided", { winner });
+      }
+      const question = detail.question;
+      if (action === "resolve-page") {
+        if (question) return fail(400, "INVALID_BODY", "Request has a question");
+        return decide(decisionId, () => resolveHelp(id, decisionId, null, String(body.note ?? ""), null));
+      }
+      if (!question) return fail(400, "INVALID_BODY", "Request has no question");
+      if (action === "correct") {
+        return decide(decisionId, () =>
+          resolveHelp(id, decisionId, "CORRECT", "", { status: "CORRECT", outcome: "BY_PARENT", hints: [], messageForKid: "Anh/chị đã xem: em làm đúng rồi!" }),
+        );
+      }
+      if (action === "wrong") {
+        const note = String(body.note ?? "");
+        return decide(decisionId, () =>
+          resolveHelp(id, decisionId, "INCORRECT", note, {
+            status: "INCORRECT",
+            outcome: null,
+            hints: question.hints,
+            messageForKid: note === "" ? "Anh/chị đã xem: câu này chưa đúng." : note,
+          }),
+        );
+      }
+      // regrade
+      if (db.regradeFailsOnce.has(id)) {
+        db.regradeFailsOnce.delete(id);
+        return json(200, { applied: false, change: null, message: "AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé." });
+      }
+      const answer = String(body.answer ?? "");
+      return decide(decisionId, () =>
+        resolveHelp(id, decisionId, "CORRECT", "Anh/chị đã sửa chữ app đọc.", {
+          status: "CORRECT",
+          outcome: "BY_PARENT",
+          confirmedAnswer: answer,
+          hints: [],
+          messageForKid: "Đúng rồi! Em giỏi quá!",
+        }),
+      );
+    }
+
+    match = /^\/api\/web\/profiles\/([^/]+)$/.exec(path);
+    if (match && method === "PATCH") {
+      const id = decodeURIComponent(match[1] ?? "");
+      const profile = db.profiles.find((p) => p.id === id);
+      if (!profile) return fail(404, "NOT_FOUND", "No such profile");
+      profile.nickname = String(body.nickname);
+      profile.grade = Number(body.grade);
+      return decide(decisionId, () => ({
+        applied: true,
+        change: entry(decisionId, { kind: "PROFILE_UPDATED", profileId: id, nickname: profile.nickname, grade: profile.grade }),
+        message: null,
+      }));
+    }
+
+    if (path === "/api/web/pin" && method === "PUT") {
+      return decide(decisionId, () => ({
+        applied: true,
+        change: entry(decisionId, { kind: "PIN_SET", salt: String(body.salt), hash: String(body.hash), iterations: Number(body.iterations) }),
+        message: null,
+      }));
+    }
+
+    match = /^\/api\/web\/devices\/([^/]+)\/revoke$/.exec(path);
+    if (match) {
+      const device = db.devices.find((d) => d.id === decodeURIComponent(match?.[1] ?? ""));
+      if (!device) return fail(404, "NOT_FOUND", "No such device");
+      device.revokedAt = new Date().toISOString();
+      return new Response(null, { status: 204 });
+    }
+
+    return fail(404, "NOT_FOUND", "No such route");
+  }
+
+  /** A fetch function: /api/web/* goes to the mock, everything else to [fallback]. */
+  return function mockFetch(fallback: typeof fetch): typeof fetch {
+    return async (input, init) => {
+      // Resolve a relative path first: Request() in Node (tests) needs an absolute URL.
+      const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(href, window.location.origin);
+      if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/web/")) return fallback(input, init);
+      const request = new Request(url, init);
+      let body: Json = {};
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        try {
+          const text = await request.text();
+          body = text === "" ? {} : (JSON.parse(text) as Json);
+        } catch {
+          return fail(400, "INVALID_BODY", "Not JSON");
+        }
+      }
+      return handle(request.method, url.pathname, url.searchParams, request.headers, body);
+    };
+  };
+}
+
+/** Replaces window.fetch for /api/web/* with the mock (dev only, see main.tsx). */
+export function installMockApi(): void {
+  const db = createMockDb();
+  db.loggedIn = readLogin();
+  const original = window.fetch.bind(window);
+  window.fetch = createMockHandler(db)(original);
+  console.info("Homework Buddy: mock API is on (fake data). Add ?mock=0 to the address to turn it off.");
+}

@@ -20,9 +20,8 @@ androidxTestExtJunit = "1.3.0"
 spotless = "8.9.0"
 # Official Claude SDK (Java/Kotlin). 3.8.0 is from 2026-11-10.
 # It is written for the JVM and not tested on Android, so M0.2 checks it on the tablet.
-anthropic = "3.8.0"
-# anthropic-java is built and tested with OkHttp 4.12.0. We use the same version for our own
-# calls (Telegram), so there is only one OkHttp in the app. Lexio and Remna use 5.5.0.
+# OkHttp 4.12.0: the only HTTP client of the app (calls to our Cloudflare Worker). Kept on 4.12.0 on
+# purpose: it was the version of anthropic-java, and a bump is its own change. Lexio and Remna use 5.5.0.
 okhttp = "4.12.0"
 # Newest stable CameraX on 2026-11-11 (1.7.0 is still a release candidate).
 camerax = "1.6.2"
@@ -68,7 +67,6 @@ androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", 
 androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
 androidx-camera-compose = { group = "androidx.camera", name = "camera-compose", version.ref = "camerax" }
 
-anthropic-java = { group = "com.anthropic", name = "anthropic-java", version.ref = "anthropic" }
 okhttp-core = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 

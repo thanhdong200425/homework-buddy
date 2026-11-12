@@ -3,6 +3,7 @@ package com.dong.homeworkbuddy.feature.review
 import app.cash.turbine.ReceiveTurbine
 import app.cash.turbine.test
 import com.dong.homeworkbuddy.core.ai.PreparedImage
+import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.time.FixedAppClock
@@ -31,10 +32,8 @@ import java.time.Instant
 // when the call returns, and the tests can read uiState.value directly.
 @OptIn(ExperimentalCoroutinesApi::class)
 class AddLessonViewModelTest {
-    private val image = PreparedImage(base64 = "AAAA", width = 10, height = 10)
     private val repo = FakeLessonRepository()
     private val ai = FakeLessonAi()
-    private val scheduled = mutableListOf<String>()
     private var prepError: AppError? = null
     private val clock = FixedAppClock(Instant.parse("2026-11-11T09:30:00Z"))
 
@@ -52,10 +51,12 @@ class AddLessonViewModelTest {
         profileId = profileId,
         repo = repo,
         ai = ai,
-        imagePrep = ImagePrep { prepError?.let { AppResult.Error(it) } ?: AppResult.Ok(image) },
-        notify = LessonNotifyScheduler { scheduled += it },
+        imagePrep = ImagePrep { file -> prepError?.let { AppResult.Error(it) } ?: AppResult.Ok(imageOf(file)) },
         clock = clock,
     )
+
+    /** Like ImagePreparer: the photo id is the file name without ".jpg". */
+    private fun imageOf(file: File) = PreparedImage(file.nameWithoutExtension, byteArrayOf(1), width = 10, height = 10)
 
     private val AddLessonViewModel.step get() = uiState.value.step
 
@@ -92,20 +93,48 @@ class AddLessonViewModelTest {
     }
 
     @Test
-    fun happyPathGroundsSavesSchedulesAndSends() = runTest {
+    fun happyPathSavesTheServerItemsWithTheirIdsAndSends() = runTest {
         val vm = withPages(2)
-        val invented = item(question = "Cây bàng bao nhiêu tuổi?", quote = "Cây bàng đã một trăm tuổi.")
-        ai.extracts.addLast(AppResult.Ok(extract(items = listOf(item(), invented))))
+        val first = item(id = "item-a")
+        val second = item(
+            question = "Cây bàng ở đâu?",
+            quote = "Giữa sân trường",
+            origin = ReviewOrigin.BOOK,
+            id = "item-b",
+        )
+        ai.extracts.addLast(AppResult.Ok(extract(items = listOf(first, second))))
 
         vm.onPagesDone()
 
         assertEquals(listOf(FakeLessonAi.ExtractCall(pageCount = 2, grade = 2)), ai.extractCalls)
-        // The invented question is dropped before saving.
-        assertEquals(listOf(item()), repo.extractions.single().items)
+        // The lesson id goes to the server, which keeps the draft under this id.
+        assertEquals(listOf("l1"), ai.extractLessonIds)
+        // The pages go in order, with the photo ids of the saved files.
+        val savedIds = vm.uiState.value.pages.map { it.nameWithoutExtension }
+        assertEquals(savedIds, ai.extractPages.single().map { it.photoId })
+        // Saved as the server sent them: same items, same ids, same order.
+        assertEquals(listOf(first, second), repo.extractions.single().items)
+        assertEquals(listOf("item-a", "item-b"), repo.extractions.single().items.map { it.id })
         assertEquals(LessonStatus.PENDING_REVIEW, repo.stored("l1")?.status)
-        assertEquals(listOf("l1"), scheduled)
-        assertEquals(AddLessonStep.Sent("Bài 1: Cây bàng", itemCount = 1, extracted = true), vm.step)
+        assertEquals(AddLessonStep.Sent("Bài 1: Cây bàng", itemCount = 2, extracted = true), vm.step)
         assertFalse(vm.uiState.value.busy)
+    }
+
+    @Test
+    fun theTabletDoesNotGroundAgain() = runTest {
+        // The server grounds. An item that the tablet's old check would drop is still saved.
+        val vm = withPages(1)
+        val serverKept = item(
+            question = "Cây bàng bao nhiêu tuổi?",
+            quote = "Cây bàng đã một trăm tuổi.",
+            id = "item-c",
+        )
+        ai.extracts.addLast(AppResult.Ok(extract(items = listOf(serverKept))))
+
+        vm.onPagesDone()
+
+        assertEquals(listOf(serverKept), repo.extractions.single().items)
+        assertEquals(AddLessonStep.Sent("Bài 1: Cây bàng", itemCount = 1, extracted = true), vm.step)
     }
 
     @Test
@@ -186,7 +215,6 @@ class AddLessonViewModelTest {
         assertEquals(AddLessonStep.Unreadable(attempts = 1), vm.step)
         assertTrue(vm.uiState.value.pages.isEmpty())
         assertEquals(listOf("l1"), repo.clearedPages)
-        assertTrue(scheduled.isEmpty())
         assertEquals(LessonStatus.DRAFT, repo.stored("l1")?.status)
 
         vm.onPage(File("again.jpg"))
@@ -222,7 +250,6 @@ class AddLessonViewModelTest {
         assertEquals(listOf("l1"), repo.clearedPages)
         assertEquals(1, repo.stored("l1")?.pages?.size)
         assertEquals(LessonStatus.PENDING_REVIEW, repo.stored("l1")?.status)
-        assertEquals(listOf("l1"), scheduled)
     }
 
     @Test
@@ -233,13 +260,13 @@ class AddLessonViewModelTest {
 
         vm.onPagesDone()
         assertEquals(AddLessonStep.ReadFailed(AppError.Network), vm.step)
-        assertTrue(scheduled.isEmpty())
+        assertEquals(LessonStatus.DRAFT, repo.stored("l1")?.status)
 
         vm.onRetry()
 
         assertTrue(vm.step is AddLessonStep.Sent)
         assertEquals(2, ai.extractCalls.size)
-        assertEquals(listOf("l1"), scheduled)
+        assertEquals(listOf("l1", "l1"), ai.extractLessonIds)
     }
 
     @Test
@@ -263,7 +290,7 @@ class AddLessonViewModelTest {
 
         assertEquals(AddLessonStep.Sent(title = "", itemCount = 0, extracted = false), vm.step)
         assertEquals(2, repo.stored("l1")?.pages?.size)
-        assertEquals(listOf("l1"), scheduled)
+        assertEquals(LessonStatus.PENDING_REVIEW, repo.stored("l1")?.status)
     }
 
     @Test
@@ -321,7 +348,6 @@ class AddLessonViewModelTest {
 
         assertEquals(listOf("l1"), repo.deletedDrafts)
         assertTrue(repo.extractions.isEmpty())
-        assertTrue(scheduled.isEmpty())
         assertFalse(vm.uiState.value.busy)
     }
 
@@ -336,24 +362,5 @@ class AddLessonViewModelTest {
         assertTrue(repo.deletedDrafts.isEmpty())
         assertEquals(LessonStatus.PENDING_REVIEW, repo.stored("l1")?.status)
         assertTrue(vm.step is AddLessonStep.Sent)
-    }
-
-    @Test
-    fun schedulerErrorStillShowsSent() = runTest {
-        val vm = AddLessonViewModel(
-            profileId = "kid-2",
-            repo = repo,
-            ai = ai,
-            imagePrep = ImagePrep { AppResult.Ok(image) },
-            notify = LessonNotifyScheduler { throw IllegalStateException("WorkManager is not ready") },
-            clock = clock,
-        )
-        vm.onPage(File("cam.jpg"))
-        ai.extracts.addLast(AppResult.Ok(extract()))
-
-        vm.onPagesDone()
-
-        assertTrue(vm.step is AddLessonStep.Sent)
-        assertEquals(LessonStatus.PENDING_REVIEW, repo.stored("l1")?.status)
     }
 }

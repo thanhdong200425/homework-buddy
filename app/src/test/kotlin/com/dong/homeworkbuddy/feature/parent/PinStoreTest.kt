@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.time.Duration
 import java.time.Instant
+import java.util.Base64
 
 class PinStoreTest {
     @get:Rule
@@ -166,5 +167,67 @@ class PinStoreTest {
 
         assertEquals(PinCheck.Ok, store.verify("5678"))
         assertEquals(PinCheck.Wrong, store.verify("1234"))
+    }
+
+    // ---------- v2: setHash (a PIN set on the web) ----------
+
+    /** What the browser sends for [pin]: Base64 salt and PBKDF2 hash, like PinHasher. */
+    private fun webHash(pin: String, iterations: Int = 100_000): Triple<String, String, Int> {
+        val salt = PinHasher.newSalt()
+        val hash = PinHasher.hash(pin, salt, iterations)
+        return Triple(Base64.getEncoder().encodeToString(salt), Base64.getEncoder().encodeToString(hash), iterations)
+    }
+
+    @Test
+    fun setHashReplacesThePinWithTheWebOne() = runTest {
+        val store = store()
+        store.set("1234")
+        val (salt, hash, iterations) = webHash("8642")
+
+        assertEquals(AppResult.Ok(Unit), store.setHash(salt, hash, iterations))
+
+        assertEquals(PinCheck.Ok, store.verify("8642"))
+        assertEquals(PinCheck.Wrong, store.verify("1234"))
+    }
+
+    @Test
+    fun setHashClearsTheWrongCounterAndTheLock() = runTest {
+        val store = store()
+        store.set("1234")
+        store.wrongTimes(5)
+        assertTrue(store.verify("1234") is PinCheck.Locked)
+        val (salt, hash, iterations) = webHash("8642")
+
+        store.setHash(salt, hash, iterations)
+
+        assertEquals(PinCheck.Ok, store.verify("8642"))
+        // A fresh counter: 4 wrong tries do not lock.
+        assertEquals(List(4) { PinCheck.Wrong }, store.wrongTimes(4))
+    }
+
+    @Test
+    fun setHashWithoutAnOldPinWorks() = runTest {
+        val store = store()
+        val (salt, hash, iterations) = webHash("8642")
+
+        store.setHash(salt, hash, iterations)
+
+        assertTrue(store.hasPin())
+        assertEquals(PinCheck.Ok, store.verify("8642"))
+    }
+
+    @Test
+    fun badHashChangesNothing() = runTest {
+        val store = store()
+        store.set("1234")
+        val (salt, hash, _) = webHash("8642")
+
+        val bad = AppResult.Error(AppError.Unexpected("invalid pin hash"))
+        assertEquals(bad, store.setHash("not base64!", hash, 120_000))
+        assertEquals(bad, store.setHash(salt, "", 120_000))
+        assertEquals(bad, store.setHash(salt, hash, 99_999))
+        assertEquals(bad, store.setHash(salt, hash, 1_000_001))
+
+        assertEquals(PinCheck.Ok, store.verify("1234"))
     }
 }

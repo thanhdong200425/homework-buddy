@@ -149,14 +149,22 @@ class RoomLessonRepository(
                     submittedAt = submittedAt,
                 ),
             )
-            val drafts = extract.items.map {
-                ReviewItemDraft(it.question, it.answer, it.hint, it.criteria, it.sourceQuote, it.origin)
-            }
             // Drafts are never used in reviews, so createdOrder 0 is fine. approve() makes new rows.
+            // v2: each item keeps the id the server gave it (the server's lesson_drafts has the same id).
+            // An item without an id (an old answer) gets a new one.
             itemDao.replaceForLesson(
                 lessonId,
-                drafts.mapIndexed { index, draft ->
-                    newItemRow(lesson, index, draft, 0)
+                extract.items.mapIndexed { index, item ->
+                    val draft =
+                        ReviewItemDraft(
+                            item.question,
+                            item.answer,
+                            item.hint,
+                            item.criteria,
+                            item.sourceQuote,
+                            item.origin,
+                        )
+                    newItemRow(lesson, index, draft, 0).copy(id = item.id.ifBlank { newId() })
                 },
             )
             readLesson(lessonId)

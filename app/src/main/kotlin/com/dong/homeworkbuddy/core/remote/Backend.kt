@@ -26,7 +26,12 @@ interface Backend {
     suspend fun putPhoto(photoId: String, jpeg: ByteArray): AppResult<Unit>
 
     /** POST a JSON body, decode a JSON answer. [path] starts with "/api/device/". */
-    suspend fun <I, O> post(path: String, body: I, inSerializer: KSerializer<I>, outSerializer: KSerializer<O>): AppResult<O>
+    suspend fun <I, O> post(
+        path: String,
+        body: I,
+        inSerializer: KSerializer<I>,
+        outSerializer: KSerializer<O>,
+    ): AppResult<O>
 
     /** GET and decode a JSON answer. [path] starts with "/api/device/" and may have a query. */
     suspend fun <O> get(path: String, outSerializer: KSerializer<O>): AppResult<O>

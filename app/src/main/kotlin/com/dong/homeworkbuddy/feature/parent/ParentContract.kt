@@ -2,6 +2,7 @@ package com.dong.homeworkbuddy.feature.parent
 
 import com.dong.homeworkbuddy.core.ai.AiCallRecord
 import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.sync.SyncNotice
 import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.help.HelpRequestDetail
@@ -69,6 +70,11 @@ data class ParentUiState(
     val pendingLessons: List<LessonSummary> = emptyList(),
     /** M3: the lesson open in LessonDetail. Null on other steps. */
     val lessonEditor: LessonEditor? = null,
+    /**
+     * v2: notes the parent has not closed yet, oldest first. Shown on Home.
+     * For example "Bài này đã được xử lý trên web" when the web decided first.
+     */
+    val notices: List<SyncNotice> = emptyList(),
 )
 
 /**
@@ -92,6 +98,9 @@ interface ParentActions {
     fun onEnterPin(pin: String)
     fun onOpenHelp(requestId: String)
 
+    // v2: every decision (Đúng, Sai, chấm lại, Đã xem, approve, reject, profile) goes to the server first.
+    // The tablet changes its data only from the server's answer. No network → a message, nothing changes.
+
     /**
      * The child's answer is right: question CORRECT, outcome BY_PARENT, request RESOLVED.
      * For a calculation that ArithmeticChecker finds wrong, it only sets [ParentUiState.wrongMathWarning].
@@ -108,7 +117,7 @@ interface ParentActions {
     fun onMarkWrong(requestId: String, note: String)
 
     /**
-     * The parent types what the child really wrote, and the app grades it again.
+     * The parent types what the child really wrote, and the server grades it again (help.regrade).
      * Math types: [answer] is the number (or sign) for the blank. Other types: the full answer text.
      * CORRECT / INCORRECT → saved and RESOLVED. CANNOT_GRADE or an error → stays open with a message.
      */
@@ -123,6 +132,9 @@ interface ParentActions {
     /** Back inside parent mode: detail/profiles/log → Home. Home → the caller closes parent mode. */
     fun onBack()
     fun onDismissMessage()
+
+    /** v2: the parent closed one note of [ParentUiState.notices]. It does not show again. */
+    fun onDismissNotice(noticeId: String)
 
     // ---------- M3: lessons ----------
 

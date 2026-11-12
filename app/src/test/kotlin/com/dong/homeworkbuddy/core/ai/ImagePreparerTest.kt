@@ -1,8 +1,10 @@
 package com.dong.homeworkbuddy.core.ai
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ImagePreparerTest {
     @Test
@@ -75,6 +77,29 @@ class ImagePreparerTest {
         assertEquals(2, ImageMath.sampleSize(6120, 8160, 1659, 2212))
         assertEquals(4, ImageMath.sampleSize(8000, 8000, 1932, 1932))
         assertEquals(1, ImageMath.sampleSize(800, 600, 800, 600))
+    }
+
+    @Test
+    fun photoIdIsTheFileNameWithoutJpg() {
+        // The repositories save photos as <photoId>.jpg, so the id is the Room row id too.
+        assertEquals(
+            "0b6f8c1e-3d2a-4f5b-9c7d-1e2f3a4b5c6d",
+            ImagePreparer.photoIdOf(File("/data/files/lessons/l1/0b6f8c1e-3d2a-4f5b-9c7d-1e2f3a4b5c6d.jpg")),
+        )
+        assertEquals("p1", ImagePreparer.photoIdOf(File("photos/s1/p1.jpg")))
+    }
+
+    @Test
+    fun preparedImageComparesBytesAndHidesThemInToString() {
+        val a = PreparedImage("p1", byteArrayOf(1, 2, 3), 10, 20)
+        val same = PreparedImage("p1", byteArrayOf(1, 2, 3), 10, 20)
+        val otherBytes = PreparedImage("p1", byteArrayOf(1, 2, 4), 10, 20)
+
+        assertEquals(a, same)
+        assertEquals(a.hashCode(), same.hashCode())
+        assertNotEquals(a, otherBytes)
+        assertNotEquals(a, a.copy(photoId = "p2"))
+        assertEquals("PreparedImage(photoId=p1, 3 bytes, 10x20)", a.toString())
     }
 
     /**

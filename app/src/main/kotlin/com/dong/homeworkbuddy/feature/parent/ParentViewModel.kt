@@ -2,7 +2,6 @@ package com.dong.homeworkbuddy.feature.parent
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.dong.homeworkbuddy.core.ai.HomeworkAi
 import com.dong.homeworkbuddy.core.ai.ImageQuality
 import com.dong.homeworkbuddy.core.ai.LessonAi
 import com.dong.homeworkbuddy.core.ai.MathBlank
@@ -10,23 +9,27 @@ import com.dong.homeworkbuddy.core.ai.MathItem
 import com.dong.homeworkbuddy.core.ai.PreparedImage
 import com.dong.homeworkbuddy.core.ai.QuestionType
 import com.dong.homeworkbuddy.core.ai.Subject
-import com.dong.homeworkbuddy.core.ai.Verdict
+import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.sync.ChangeEntry
+import com.dong.homeworkbuddy.core.sync.ChangeSink
+import com.dong.homeworkbuddy.core.sync.Decision
+import com.dong.homeworkbuddy.core.sync.DecisionAnswer
+import com.dong.homeworkbuddy.core.sync.DecisionItem
+import com.dong.homeworkbuddy.core.sync.DecisionSender
+import com.dong.homeworkbuddy.core.sync.SyncApi
+import com.dong.homeworkbuddy.core.sync.SyncNoticeStore
 import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.feature.check.ArithmeticChecker
 import com.dong.homeworkbuddy.feature.check.CheckQuestion
 import com.dong.homeworkbuddy.feature.check.CheckRepository
 import com.dong.homeworkbuddy.feature.check.ImagePrep
 import com.dong.homeworkbuddy.feature.check.KidProfile
-import com.dong.homeworkbuddy.feature.check.MathHints
 import com.dong.homeworkbuddy.feature.check.MathVerdict
-import com.dong.homeworkbuddy.feature.check.Outcome
-import com.dong.homeworkbuddy.feature.check.QuestionStatus
 import com.dong.homeworkbuddy.feature.help.HelpRepository
 import com.dong.homeworkbuddy.feature.help.HelpRequestDetail
 import com.dong.homeworkbuddy.feature.help.ParentDataSource
 import com.dong.homeworkbuddy.feature.help.subjectName
-import com.dong.homeworkbuddy.feature.review.LessonGrounding
 import com.dong.homeworkbuddy.feature.review.LessonRepository
 import com.dong.homeworkbuddy.feature.review.LessonStatus
 import com.dong.homeworkbuddy.feature.review.ReviewItemDraft
@@ -39,18 +42,30 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+
+/** Push and pull now. Parent mode calls it when it opens (SyncScheduler.syncNow in the app). */
+fun interface ParentSync {
+    suspend fun syncNow()
+}
 
 /**
  * The logic of parent mode (M2.3): PIN, open help requests, profiles, and the AI log.
  * M3: lessons that wait for approval (approve, reject, or let Claude read the pages again).
+ * v2: decisions go to the server first ("first decision wins", server/CONTRACT.md §7 and §13).
  *
  * - Create a new ViewModel each time parent mode opens. It always starts on the PIN screen
- *   (SetPin or EnterPin): there is no "remember me".
+ *   (SetPin or EnterPin): there is no "remember me". It also starts one sync ([sync]) in the background.
  * - Actions run one at a time ([mutex]). Each action first checks the current step, so a double tap
- *   or a late call does nothing. Why: a double tap must never resolve a request twice or start two AI calls.
- * - The question is saved before its request is RESOLVED. Why: if the app is killed in between, the
- *   request stays open and the parent sees it again. The other order could hide a question with no result.
+ *   or a late call does nothing. Why: a double tap must never send two decisions or start two AI calls.
+ * - Every decision (Đúng, Sai, chấm lại, Đã xem, approve, reject, profile) is POSTed first ([decisions]).
+ *   The tablet changes its data only from the answer, through [changes] (the same code as a pull).
+ *   - No answer (network, server busy) → "Chưa gửi được…" and nothing changes. The decisionId is kept,
+ *     so a retry is the same decision for the server (it may have arrived before the error).
+ *   - ALREADY_DECIDED → the winning decision is applied, and a note says it was decided on the web.
+ *   - help.regrade with applied = false → the server's message, the request stays open.
+ * - The wrong-math warning of "Đúng" stays on the tablet: it is checked before anything is sent.
  * - Nothing throws out of this class. Errors become [ParentUiState.message].
  */
 class ParentViewModel(
@@ -58,11 +73,15 @@ class ParentViewModel(
     private val helpRepository: HelpRepository,
     private val checkRepository: CheckRepository,
     private val parentData: ParentDataSource,
-    private val ai: HomeworkAi,
     private val lessonRepository: LessonRepository,
     private val lessonAi: LessonAi,
     private val imagePrep: ImagePrep,
+    private val decisions: DecisionSender,
+    private val changes: ChangeSink,
+    private val notices: SyncNoticeStore,
+    private val sync: ParentSync,
     private val clock: AppClock,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel(),
     ParentActions {
     private val _uiState = MutableStateFlow(ParentUiState())
@@ -73,10 +92,37 @@ class ParentViewModel(
     /** Actions that run now or wait for [mutex]. */
     private val pending = AtomicInteger(0)
 
+    /**
+     * Decision ids of decisions without an answer yet, by target. Only read and written inside [mutex].
+     * Why by target and not by button: if "Đúng" reached the server but its answer was lost, a later "Sai"
+     * with the same id gets the "Đúng" result back. A new id would show "đã xử lý trên web", which is wrong.
+     */
+    private val unanswered = mutableMapOf<String, String>()
+
     private val state: ParentUiState get() = _uiState.value
 
     init {
         act { setPinStep(if (pinStore.hasPin()) ParentStep.EnterPin else ParentStep.SetPin) }
+        viewModelScope.launch {
+            try {
+                sync.syncNow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Offline or a database error: parent mode works with the data on the tablet.
+            }
+            act {
+                when (state.step) {
+                    // New data from the web (decisions, notes) shows without a tap.
+                    ParentStep.Home -> loadHome()
+
+                    // A PIN set on the web just arrived: ask for it instead of making a new one.
+                    ParentStep.SetPin -> if (pinStore.hasPin()) setPinStep(ParentStep.EnterPin)
+
+                    else -> Unit
+                }
+            }
+        }
     }
 
     // ---------- PIN ----------
@@ -134,145 +180,68 @@ class ParentViewModel(
             }
             return@act
         }
-        markCorrect(requestId, question)
+        decideHelp(requestId) { id -> Decision.HelpCorrect(id, requestId) }
     }
 
     override fun onConfirmMarkCorrect(requestId: String) = act {
         if (state.wrongMathWarning?.requestId != requestId) return@act
         _uiState.update { it.copy(wrongMathWarning = null) }
-        val question = shownQuestion(requestId) ?: return@act
-        markCorrect(requestId, question)
+        shownQuestion(requestId) ?: return@act
+        decideHelp(requestId) { id -> Decision.HelpCorrect(id, requestId) }
     }
 
     override fun onCancelMarkCorrect() = act {
         _uiState.update { it.copy(wrongMathWarning = null) }
     }
 
-    private suspend fun markCorrect(requestId: String, question: CheckQuestion) {
-        checkRepository.updateQuestion(
-            question.copy(
-                status = QuestionStatus.CORRECT,
-                outcome = Outcome.BY_PARENT,
-                hints = emptyList(),
-                messageForKid = KID_CORRECT,
-            ),
-        )
-        resolve(requestId, note = "")
-    }
-
     override fun onMarkWrong(requestId: String, note: String) = act {
-        val question = shownQuestion(requestId) ?: return@act
-        val text = note.trim()
-        checkRepository.updateQuestion(
-            question.copy(
-                status = QuestionStatus.INCORRECT,
-                outcome = null,
-                messageForKid = text.ifEmpty { KID_WRONG },
-            ),
-        )
-        resolve(requestId, text)
+        shownQuestion(requestId) ?: return@act
+        val text = note.trim().take(TEXT_MAX)
+        decideHelp(requestId) { id -> Decision.HelpWrong(id, requestId, text) }
     }
 
     override fun onRegrade(requestId: String, answer: String) = act {
-        val question = shownQuestion(requestId) ?: return@act
-        val grade = state.detail?.profile?.grade ?: return@act
-        val typed = answer.trim()
+        shownQuestion(requestId) ?: return@act
+        val typed = answer.trim().take(TEXT_MAX)
         if (typed.isEmpty()) return@act
-        val regraded = regrade(question, grade, typed)
-        if (regraded == null) {
-            setMessage(CANNOT_GRADE)
-            return@act
-        }
-        checkRepository.updateQuestion(regraded)
-        resolve(requestId, REGRADE_NOTE)
+        // The server grades it: code for calculations, AI for the rest (the same as on the web).
+        decideHelp(requestId) { id -> Decision.HelpRegrade(id, requestId, typed) }
     }
 
     override fun onResolvePage(requestId: String, note: String) = act {
         val detail = shownDetail(requestId) ?: return@act
         // Only a request without a question. A question needs Đúng, Sai or a regrade, so the child sees a result.
         if (detail.question != null) return@act
-        resolve(requestId, note.trim())
+        val text = note.trim().take(TEXT_MAX)
+        decideHelp(requestId) { id -> Decision.HelpResolvePage(id, requestId, text) }
     }
 
-    /**
-     * [question] graded again with [typed] as the answer. Null when it still cannot be graded.
-     * Math types: [typed] goes into the blank and the code grades it. AI only grades what the code cannot.
-     * readFixedByKid stays as it was: the child did not fix this text, the parent did.
-     */
-    private suspend fun regrade(question: CheckQuestion, grade: Int, typed: String): CheckQuestion? {
-        val item = if (question.type in MATH_TYPES) {
-            withAnswer(question.confirmedMath ?: question.math, question.type, typed)
-        } else {
-            null
-        }
-        val answer = item?.let { mathLine(it, question.type) } ?: typed
-        if (item != null) {
-            when (ArithmeticChecker.check(item, question.type)) {
-                MathVerdict.Correct -> return question.graded(
-                    answer = answer,
-                    math = item,
-                    correct = true,
-                    message = KID_CORRECT,
-                    hints = emptyList(),
-                )
+    /** Sends a help decision, then applies the server's answer and goes back to Home. */
+    private suspend fun decideHelp(requestId: String, build: (String) -> Decision) {
+        when (val sent = send("help:$requestId", NOT_FOUND, build)) {
+            is Sent.Answer -> {
+                val change = sent.answer.change
+                when {
+                    // help.regrade: the AI still cannot grade. Nothing changed, the request stays open.
+                    !sent.answer.applied -> setMessage(sent.answer.message?.takeIf { it.isNotBlank() } ?: CANNOT_GRADE)
 
-                is MathVerdict.Incorrect -> return question.graded(
-                    answer = answer,
-                    math = item,
-                    correct = false,
-                    message = KID_WRONG,
-                    hints = MathHints.hintsFor(item, question.type),
-                )
+                    change == null -> setMessage(ERROR)
 
-                MathVerdict.CannotParse -> Unit // AI grades it below
+                    else -> {
+                        changes.apply(change)
+                        openHome()
+                    }
+                }
             }
+
+            is Sent.Won -> {
+                changes.apply(sent.winner)
+                notices.add(HELP_DONE_ON_WEB, clock.now())
+                openHome()
+            }
+
+            is Sent.Failed -> setMessage(sent.message)
         }
-        val result = when (
-            val graded = ai.grade(grade, question.type, question.taskText, question.passageText, answer)
-        ) {
-            is AppResult.Ok -> graded.value
-            is AppResult.Error -> return null
-        }
-        return when (result.verdict) {
-            Verdict.CORRECT -> question.graded(
-                answer = answer,
-                math = item,
-                correct = true,
-                message = result.messageForKid.ifBlank { KID_CORRECT },
-                hints = emptyList(),
-            )
-
-            Verdict.INCORRECT -> question.graded(
-                answer = answer,
-                math = item,
-                correct = false,
-                message = result.messageForKid.ifBlank { KID_WRONG },
-                hints = result.hints.ifEmpty { question.hints },
-            )
-
-            Verdict.CANNOT_GRADE -> null
-        }
-    }
-
-    private fun CheckQuestion.graded(
-        answer: String,
-        math: MathItem?,
-        correct: Boolean,
-        message: String,
-        hints: List<String>,
-    ): CheckQuestion = copy(
-        confirmedAnswer = answer,
-        confirmedMath = math ?: confirmedMath,
-        status = if (correct) QuestionStatus.CORRECT else QuestionStatus.INCORRECT,
-        outcome = if (correct) Outcome.BY_PARENT else null,
-        hints = if (correct) emptyList() else hints,
-        messageForKid = message,
-    )
-
-    /** Marks the request RESOLVED and goes back to Home with fresh data. */
-    private suspend fun resolve(requestId: String, note: String) {
-        helpRepository.resolve(requestId, note, clock.now())
-        openHome()
     }
 
     // ---------- Profiles and AI log ----------
@@ -292,9 +261,26 @@ class ParentViewModel(
             profile.grade !in GRADES -> setMessage(GRADE_RULE)
 
             else -> {
-                checkRepository.updateProfile(profile.copy(nickname = nickname))
-                val profiles = checkRepository.profiles()
-                _uiState.update { it.copy(profiles = profiles, message = null) }
+                // profile.update has no "first wins" (the last one wins), so the key holds the values:
+                // a retry with other values is a new decision.
+                val key = "profile:${profile.id}:$nickname:${profile.grade}"
+                when (
+                    val sent =
+                        send(key, NOT_FOUND) { id -> Decision.ProfileUpdate(id, profile.id, nickname, profile.grade) }
+                ) {
+                    is Sent.Answer -> {
+                        sent.answer.change?.let { changes.apply(it) }
+                        val profiles = checkRepository.profiles()
+                        _uiState.update { it.copy(profiles = profiles, message = null) }
+                    }
+
+                    is Sent.Won -> {
+                        changes.apply(sent.winner)
+                        _uiState.update { it.copy(profiles = checkRepository.profiles()) }
+                    }
+
+                    is Sent.Failed -> setMessage(sent.message)
+                }
             }
         }
     }
@@ -316,6 +302,11 @@ class ParentViewModel(
 
     override fun onDismissMessage() {
         _uiState.update { it.copy(message = null) }
+    }
+
+    override fun onDismissNotice(noticeId: String) = act {
+        notices.markSeen(noticeId)
+        _uiState.update { state -> state.copy(notices = state.notices.filterNot { it.id == noticeId }) }
     }
 
     // ---------- M3: lessons ----------
@@ -344,20 +335,39 @@ class ParentViewModel(
         act {
             if (state.step != ParentStep.LessonDetail(lessonId)) return@act
             val kept = items.map { it.trimmed() }.filter { it.question.isNotEmpty() && it.answer.isNotEmpty() }
-            if (kept.isEmpty()) {
-                setMessage(LESSON_NEEDS_ITEM)
-                return@act
+            when {
+                kept.isEmpty() -> setMessage(LESSON_NEEDS_ITEM)
+
+                // The server takes at most 30 items (server/src/shared/api.ts).
+                kept.size > MAX_ITEMS -> setMessage(LESSON_TOO_MANY)
+
+                else -> decideLesson(lessonId) { id ->
+                    Decision.LessonApprove(id, lessonId, title.trim(), subject, kept.map { it.toDecisionItem() })
+                }
             }
-            val approved = lessonRepository.approve(lessonId, title.trim(), subject, kept, clock.now())
-            openHome()
-            // False: the lesson is not PENDING_REVIEW any more (for example approved on another screen).
-            if (!approved) setMessage(LESSON_NOT_SAVED)
         }
 
     override fun onRejectLesson(lessonId: String) = act {
         if (state.step != ParentStep.LessonDetail(lessonId)) return@act
-        lessonRepository.reject(lessonId, clock.now())
-        openHome()
+        decideLesson(lessonId) { id -> Decision.LessonReject(id, lessonId) }
+    }
+
+    /** Sends a lesson decision, then applies the server's answer (items with the server's ids) and goes Home. */
+    private suspend fun decideLesson(lessonId: String, build: (String) -> Decision) {
+        when (val sent = send("lesson:$lessonId", LESSON_NOT_FOUND, build)) {
+            is Sent.Answer -> {
+                sent.answer.change?.let { changes.apply(it) }
+                openHome()
+            }
+
+            is Sent.Won -> {
+                changes.apply(sent.winner)
+                notices.add(LESSON_DONE_ON_WEB, clock.now())
+                openHome()
+            }
+
+            is Sent.Failed -> setMessage(sent.message)
+        }
     }
 
     override fun onRereadLesson(lessonId: String) = act {
@@ -372,28 +382,27 @@ class ParentViewModel(
     }
 
     /**
-     * Claude reads the saved pages again (one AI call), then the result is grounded and saved.
-     * Null when it fails. Then nothing is saved, so the parent's items stay.
-     * No item left after grounding also counts as a failure. Why: saving it would replace the parent's
+     * The server reads the saved pages again (one AI call) and grounds the result. The items come with the
+     * server's ids, and saveExtraction keeps them. Null when it fails: then nothing is saved, so the
+     * parent's items stay. No item left also counts as a failure. Why: saving it would replace the parent's
      * draft items with an empty list.
      */
     private suspend fun reread(editor: LessonEditor): LessonEditor? {
         val lessonId = editor.lesson.id
         val images = prepareAll(editor.lesson.pages) ?: return null
         if (images.isEmpty()) return null
-        val extract = when (val result = lessonAi.extractLesson(images, editor.profile.grade)) {
+        val extract = when (val result = lessonAi.extractLesson(lessonId, images, editor.profile.grade)) {
             is AppResult.Ok -> result.value
             is AppResult.Error -> return null
         }
         if (extract.imageQuality == ImageQuality.UNREADABLE || extract.sourceText.isBlank()) return null
-        val grounded = LessonGrounding.ground(extract)
-        if (grounded.items.isEmpty()) return null
-        val saved = lessonRepository.saveExtraction(lessonId, grounded, clock.now()) ?: return null
+        if (extract.items.isEmpty()) return null
+        val saved = lessonRepository.saveExtraction(lessonId, extract, clock.now()) ?: return null
         val items = lessonRepository.draftItems(lessonId)
         return editor.copy(lesson = saved, items = items, version = editor.version + 1)
     }
 
-    /** All pages as images for Claude, or null when one page cannot be prepared. */
+    /** All pages as images for the server, or null when one page cannot be prepared. */
     private suspend fun prepareAll(files: List<File>): List<PreparedImage>? {
         val images = mutableListOf<PreparedImage>()
         for (file in files) {
@@ -404,6 +413,67 @@ class ParentViewModel(
         }
         return images
     }
+
+    // ---------- Decisions ----------
+
+    private sealed interface Sent {
+        /** The server answered 200. */
+        data class Answer(val answer: DecisionAnswer) : Sent
+
+        /** 409 ALREADY_DECIDED: another decision (from the web) was first. */
+        data class Won(val winner: ChangeEntry) : Sent
+
+        /** Nothing changed on the server, or we do not know: show [message]. */
+        data class Failed(val message: String) : Sent
+    }
+
+    /**
+     * POSTs the decision that [build] makes with the decisionId of [key].
+     * - The id stays in [unanswered] until an answer comes, so a retry sends the same id.
+     * - NOT_FOUND: the target may still be in the outbox (for example a help request from a minute ago).
+     *   So push once ([sync]) and send again with the same id. Still NOT_FOUND → [notFound].
+     */
+    private suspend fun send(key: String, notFound: String, build: (String) -> Decision): Sent {
+        val decision = build(unanswered.getOrPut(key, newId))
+        var result = decisions.decide(decision)
+        if (result.rejectedCode() == NOT_FOUND_CODE) {
+            syncQuietly()
+            result = decisions.decide(decision)
+        }
+        return when (result) {
+            is AppResult.Ok -> {
+                unanswered.remove(key)
+                Sent.Answer(result.value)
+            }
+
+            is AppResult.Error -> when (val error = result.error) {
+                // The server said no on purpose: the decision is finished, a new tap is a new decision.
+                is AppError.Rejected -> {
+                    unanswered.remove(key)
+                    when (error.code) {
+                        ALREADY_DECIDED -> SyncApi.winnerOf(error)?.let { Sent.Won(it) } ?: Sent.Failed(ERROR)
+                        NOT_FOUND_CODE -> Sent.Failed(notFound)
+                        else -> Sent.Failed(ERROR)
+                    }
+                }
+
+                // No answer: the server may have it. Keep the id for the retry.
+                else -> Sent.Failed(NOT_SENT)
+            }
+        }
+    }
+
+    private suspend fun syncQuietly() {
+        try {
+            sync.syncNow()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The second send shows the error.
+        }
+    }
+
+    private fun AppResult<*>.rejectedCode(): String? = ((this as? AppResult.Error)?.error as? AppError.Rejected)?.code
 
     // ---------- Helpers ----------
 
@@ -416,6 +486,10 @@ class ParentViewModel(
     }
 
     private suspend fun loadHome() {
+        // Each part is shown as soon as it is loaded, in order of importance: notes, requests, lessons, stats.
+        // Why: an error in a later part must not hide the parts before it.
+        val unseen = notices.unseen()
+        _uiState.update { it.copy(notices = unseen) }
         val profiles = checkRepository.profiles()
         val nicknames = profiles.associate { it.id to it.nickname }
         val summaries = helpRepository.open().map { request ->
@@ -430,8 +504,6 @@ class ParentViewModel(
                 createdAt = request.createdAt,
             )
         }
-        // Each part is shown as soon as it is loaded, in order of importance: requests, lessons, stats.
-        // Why: an error in a later part must not hide the parts before it.
         _uiState.update { it.copy(openRequests = summaries, profiles = profiles) }
         val lessons = lessonRepository.pendingReview()
         _uiState.update { it.copy(pendingLessons = lessons) }
@@ -492,31 +564,37 @@ class ParentViewModel(
         const val AI_LOG_LIMIT = 50
         val NICKNAME_LENGTH = 1..20
         val GRADES = 1..5
-        val MATH_TYPES = setOf(QuestionType.ARITHMETIC, QuestionType.FILL_BLANK, QuestionType.COMPARE)
+
+        /** Server limits (server/src/shared/api.ts): a note or a regrade answer ≤ 500, an approval ≤ 30 items. */
+        const val TEXT_MAX = 500
+        const val MAX_ITEMS = 30
+
+        const val ALREADY_DECIDED = "ALREADY_DECIDED"
+        const val NOT_FOUND_CODE = "NOT_FOUND"
 
         const val PIN_FORMAT = "Mã PIN gồm 4–6 chữ số."
         const val PIN_MISMATCH = "Hai lần nhập không giống nhau."
         const val PIN_SAVE_FAILED = "Không lưu được mã PIN, anh/chị thử lại nhé."
         const val PIN_WRONG = "Sai mã PIN."
 
-        const val KID_CORRECT = "Anh/chị đã xem: em làm đúng rồi!"
-        const val KID_WRONG = "Anh/chị đã xem: câu này chưa đúng."
-        const val REGRADE_NOTE = "Anh/chị đã sửa chữ app đọc."
         const val CANNOT_GRADE = "AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé."
+        const val NOT_SENT = "Chưa gửi được, kiểm tra mạng rồi thử lại."
+        const val LESSON_DONE_ON_WEB = "Bài này đã được xử lý trên web"
+        const val HELP_DONE_ON_WEB = "Câu này đã được xử lý trên web"
 
         const val NICKNAME_RULE = "Biệt danh cần từ 1 đến 20 ký tự."
         const val GRADE_RULE = "Lớp phải từ 1 đến 5."
         const val NOT_FOUND = "Không tìm thấy yêu cầu này."
         const val LESSON_NOT_FOUND = "Không tìm thấy bài này."
         const val LESSON_NEEDS_ITEM = "Bài cần ít nhất 1 câu hỏi có đáp án."
-        const val LESSON_NOT_SAVED = "Không lưu được bài này, anh/chị mở lại nhé."
+        const val LESSON_TOO_MANY = "Bài có tối đa 30 câu hỏi."
         const val REREAD_FAILED = "AI chưa đọc lại được bài này. Anh/chị sửa câu hỏi bằng tay nhé."
         const val ERROR = "Có lỗi, anh/chị thử lại nhé."
     }
 }
 
-// The two helpers below are copies of the private ones in CheckFlowViewModel.kt (that file is not ours to edit).
-// Keep them the same. TODO: move both to one shared file in feature/check.
+// This helper is a copy of the private one in CheckFlowViewModel.kt (that file is not ours to edit).
+// Keep them the same. TODO: move it to one shared file in feature/check.
 
 /** One readable line: "27 + 18 = 45", or "45 > 38" for COMPARE. */
 private fun mathLine(item: MathItem, type: QuestionType): String {
@@ -530,27 +608,23 @@ private fun mathLine(item: MathItem, type: QuestionType): String {
     }
 }
 
-/** [item] with [answer] in the part the child writes. Null when that part is not known. */
-private fun withAnswer(item: MathItem, type: QuestionType, answer: String): MathItem? {
-    val blank = when {
-        item.blank != MathBlank.NONE -> item.blank
-        type == QuestionType.COMPARE -> MathBlank.OP
-        type == QuestionType.ARITHMETIC -> MathBlank.RESULT
-        else -> return null
-    }
-    return when (blank) {
-        MathBlank.LEFT -> item.copy(left = answer, blank = blank)
-        MathBlank.OP -> item.copy(op = answer, blank = blank)
-        MathBlank.RIGHT -> item.copy(right = answer, blank = blank)
-        MathBlank.RESULT -> item.copy(result = answer, blank = blank)
-        MathBlank.NONE -> null
-    }
-}
-
 private fun ReviewItemDraft.trimmed(): ReviewItemDraft = copy(
     question = question.trim(),
     answer = answer.trim(),
     hint = hint.trim(),
     criteria = criteria.trim(),
     sourceQuote = sourceQuote.trim(),
+)
+
+/**
+ * No id: ReviewItemDraft does not carry the server's draft item id, so the server makes new ids.
+ * The tablet then stores the items with the ids from the answer.
+ */
+private fun ReviewItemDraft.toDecisionItem() = DecisionItem(
+    question = question,
+    answer = answer,
+    hint = hint,
+    criteria = criteria,
+    sourceQuote = sourceQuote,
+    origin = origin,
 )

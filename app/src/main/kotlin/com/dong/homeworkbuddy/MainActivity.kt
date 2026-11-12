@@ -15,6 +15,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dong.homeworkbuddy.feature.character.Streaks
@@ -44,6 +46,14 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(NAV_BAR_SCRIM, NAV_BAR_DARK_SCRIM),
         )
         val container = (application as HomeworkBuddyApp).container
+        // v2: while the app is on screen, pull the web decisions every 15 s.
+        lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) = container.syncScheduler.onForeground()
+
+                override fun onStop(owner: LifecycleOwner) = container.syncScheduler.onBackground()
+            },
+        )
         setContent {
             HomeworkBuddyTheme {
                 AppNavigation(

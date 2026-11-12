@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""A tiny fake Claude API for testing the Android SDK path without a real key.
+"""A tiny fake Claude API for local dev, so no test spends real tokens.
+
+v2: the tablet never calls Claude. Our Worker does (server/src/worker/ai/), and in local dev it calls
+this mock instead of the real API (ANTHROPIC_BASE_URL). The Worker sends image blocks with
+source.type = "url" (a signed URL to R2). The mock only counts image blocks; it never downloads the
+URL and never needs base64 data, so any source type works.
 
 It answers every POST /v1/messages with one Message: a thinking block, then a text block with JSON.
 The JSON shape follows the schema in the request (output_config.format.schema.properties):
@@ -7,7 +12,7 @@ The JSON shape follows the schema in the request (output_config.format.schema.pr
 - "sourceText" in the schema (EXTRACT_LESSON, "Thêm bài"):
     - Exactly 4 images -> imageQuality UNREADABLE, no text, no items (to test the "Ảnh chưa rõ" path).
     - Any other number of images -> the small lesson LESSON_RESULT below: CLEAR, 3 items. Every
-      sourceQuote is copied from sourceText, so the app's grounding check keeps all 3 items.
+      sourceQuote is copied from sourceText, so the server's grounding check keeps all 3 items.
 - "verdict" but no "hints" in the schema (GRADE_REVIEW, review session): a fixed rule on the child's
   answer (the text inside <cau_tra_loi_cua_em> in the prompt). Checked in this order:
     1. The answer contains "nguy hiểm" -> CANNOT_GRADE, reason "AN TOÀN: ..." (the app asks the parent for help).
@@ -24,10 +29,13 @@ The JSON shape follows the schema in the request (output_config.format.schema.pr
 - "verdict" and "hints" in the schema (GRADE, homework check): always GRADE_RESULT (INCORRECT).
 - Anything else (READ, READ_SINGLE, TEST): READ_RESULT.
 
-It prints what it received (but not the image data).
+It prints what it received: the block types and the image source types, never the image URL
+(it holds a signature) or image data.
 
-Run:   python3 -I tools/mock_claude_server.py [port]        (default port 8787)
-App:   ./gradlew installDebug -PclaudeBaseUrl=http://10.0.2.2:8787 -PclaudeApiKey=dummy
+Run:     python3 -I tools/mock_claude_server.py [port]        (default port 8788)
+Worker:  ANTHROPIC_BASE_URL=http://127.0.0.1:8788 in server/.dev.vars (see dev.vars.example), then
+         `cd server && npm run dev` (Worker on port 8787)
+App:     ./gradlew installDebug -PserverUrl=http://10.0.2.2:8787 -PdeviceToken=<dev token>
 """
 import json
 import re
@@ -189,9 +197,22 @@ def message(answer):
     }
 
 
+def user_content(body):
+    """The blocks of the first message. A plain string content (no blocks) counts as one text block."""
+    content = (body.get("messages") or [{}])[0].get("content", [])
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return content
+
+
+def image_count(content):
+    """Image blocks of any source type ("url" from the Worker, "base64" from old clients)."""
+    return sum(1 for block in content if block.get("type") == "image")
+
+
 def answer_for(body):
-    content = body.get("messages", [{}])[0].get("content", [])
-    images = sum(1 for block in content if block.get("type") == "image")
+    content = user_content(body)
+    images = image_count(content)
     prompt = "".join(block.get("text", "") for block in content if block.get("type") == "text")
     schema = ((body.get("output_config") or {}).get("format") or {}).get("schema") or {}
     props = schema.get("properties") or {}
@@ -205,15 +226,30 @@ def answer_for(body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def do_POST(self):
+    def read_body(self):
+        """The request body, with a Content-Length or chunked (some HTTP clients send chunked)."""
+        if "chunked" in (self.headers.get("transfer-encoding") or "").lower():
+            data = b""
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    self.rfile.readline()  # the empty line after the last chunk
+                    return data
+                data += self.rfile.read(size)
+                self.rfile.readline()  # CRLF after each chunk
         length = int(self.headers.get("content-length", "0"))
-        body = json.loads(self.rfile.read(length) or b"{}")
-        content = body.get("messages", [{}])[0].get("content", [])
+        return self.rfile.read(length)
+
+    def do_POST(self):
+        body = json.loads(self.read_body() or b"{}")
+        content = user_content(body)
         kinds = [block.get("type") for block in content]
+        sources = [(block.get("source") or {}).get("type") for block in content if block.get("type") == "image"]
         print(
             "POST", self.path,
             "| model:", body.get("model"),
             "| blocks:", kinds,
+            "| image sources:", sources,
             "| output_config keys:", sorted((body.get("output_config") or {}).keys()),
             "| has temperature:", "temperature" in body,
             flush=True,
@@ -230,6 +266,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8787
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8788
     print(f"mock Claude on :{port}", flush=True)
     HTTPServer(("0.0.0.0", port), Handler).serve_forever()

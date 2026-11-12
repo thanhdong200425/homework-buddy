@@ -1,0 +1,336 @@
+{
+  "about": "Port of LessonGroundingTest.kt for server/test/ai/grounding.test.ts (the tablet no longer runs LessonGrounding). expectedKept = indexes of the items that stay, in order.",
+  "normalize": [
+    {
+      "note": "punctuation and case",
+      "text": "  Bài 5: Em có xinh tươi không?! ",
+      "expected": "bài 5 em có xinh tươi không"
+    },
+    {
+      "note": "only punctuation",
+      "text": " ... ",
+      "expected": ""
+    },
+    {
+      "note": "upper case Vietnamese",
+      "text": "Chuyển sang MÀU ĐỎ",
+      "expected": "chuyển sang màu đỏ"
+    },
+    {
+      "note": "decomposed tone marks (NFD) become NFC",
+      "text": "chuyển sang màu đỏ",
+      "expected": "chuyển sang màu đỏ"
+    },
+    {
+      "note": "many spaces and a comma",
+      "text": "Mùa thu,  lá bàng",
+      "expected": "mùa thu lá bàng"
+    },
+    {
+      "note": "digits stay",
+      "text": "Bài 12a (trang 34)",
+      "expected": "bài 12a trang 34"
+    },
+    {
+      "note": "line breaks and an ellipsis",
+      "text": "rất to.\nMùa hè…",
+      "expected": "rất to mùa hè"
+    }
+  ],
+  "ground": [
+    {
+      "note": "exact quote is kept",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": [
+        0
+      ]
+    },
+    {
+      "note": "other spacing, case and punctuation; a quote over a line break",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "mùa THU   lá bàng chuyển sang màu đỏ",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "  Giữa sân trường em có một cây bàng rất to … ",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "rất to. Mùa hè, tán lá",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "note": "invented quote is dropped",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Cây bàng cao bao nhiêu?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Cây bàng cao mười mét.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Cây bàng ở đâu?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Giữa sân trường em có một cây bàng rất to.",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": [
+        1
+      ]
+    },
+    {
+      "note": "wrong tone marks are other words",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang mau do.",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": []
+    },
+    {
+      "note": "decomposed diacritics match precomposed text",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": [
+        0
+      ]
+    },
+    {
+      "note": "part of a word is not a match",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "àng chuyển sang màu đỏ",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": []
+    },
+    {
+      "note": "blank question, answer or quote is dropped",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "  ",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": " ",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "…!?",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": [
+        4
+      ]
+    },
+    {
+      "note": "keeps at most 8 items, in order",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Câu 0",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 1",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 2",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 3",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 4",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 5",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 6",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 7",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 8",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Câu 9",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "note": "a quote that is not in the text is dropped, the others stay",
+      "sourceText": "Bài 1: Cây bàng\nGiữa sân trường em có một cây bàng rất to.\nMùa hè, tán lá bàng xòe rộng như một chiếc ô khổng lồ.\nMùa thu, lá bàng chuyển sang màu đỏ.",
+      "items": [
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+          "origin": "GENERATED"
+        },
+        {
+          "question": "Lá bàng mùa thu có màu gì?",
+          "answer": "Màu đỏ.",
+          "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
+          "criteria": "Nói được màu đỏ.",
+          "sourceQuote": "Không có trong bài.",
+          "origin": "GENERATED"
+        }
+      ],
+      "expectedKept": [
+        0
+      ]
+    }
+  ]
+}

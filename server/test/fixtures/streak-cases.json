@@ -1,0 +1,203 @@
+{
+  "about": "Shared by server/test/ai/streak.test.ts and app SharedFixturesTest.kt (StreakCalculator). Dates are Vietnam dates. November 2026: Mon 2, Mon 9, Mon 16, Mon 23.",
+  "current": [
+    {
+      "note": "no done days is 0",
+      "doneDays": [],
+      "today": "2026-11-11",
+      "expected": 0
+    },
+    {
+      "note": "only today done is 1",
+      "doneDays": [
+        "2026-11-11"
+      ],
+      "today": "2026-11-11",
+      "expected": 1
+    },
+    {
+      "note": "Mon-Wed done, today Thu not done yet: no break",
+      "doneDays": [
+        "2026-11-09",
+        "2026-11-10",
+        "2026-11-11"
+      ],
+      "today": "2026-11-12",
+      "expected": 3
+    },
+    {
+      "note": "today done adds 1",
+      "doneDays": [
+        "2026-11-09",
+        "2026-11-10",
+        "2026-11-11",
+        "2026-11-12"
+      ],
+      "today": "2026-11-12",
+      "expected": 4
+    },
+    {
+      "note": "Fri done, empty weekend, today Mon not done yet",
+      "doneDays": [
+        "2026-11-13"
+      ],
+      "today": "2026-11-16",
+      "expected": 1
+    },
+    {
+      "note": "missed Friday breaks even when Monday is done",
+      "doneDays": [
+        "2026-11-12",
+        "2026-11-16"
+      ],
+      "today": "2026-11-16",
+      "expected": 1
+    },
+    {
+      "note": "empty weekend is skipped (adds 0, no break)",
+      "doneDays": [
+        "2026-11-13",
+        "2026-11-16",
+        "2026-11-17"
+      ],
+      "today": "2026-11-17",
+      "expected": 3
+    },
+    {
+      "note": "done weekend days add 1 each",
+      "doneDays": [
+        "2026-11-13",
+        "2026-11-14",
+        "2026-11-15",
+        "2026-11-16"
+      ],
+      "today": "2026-11-16",
+      "expected": 4
+    },
+    {
+      "note": "only Saturday done adds 1",
+      "doneDays": [
+        "2026-11-13",
+        "2026-11-14",
+        "2026-11-16"
+      ],
+      "today": "2026-11-16",
+      "expected": 3
+    },
+    {
+      "note": "today is Sunday and not done, Sat not done, Fri done",
+      "doneDays": [
+        "2026-11-13"
+      ],
+      "today": "2026-11-15",
+      "expected": 1
+    },
+    {
+      "note": "a weekday gap breaks",
+      "doneDays": [
+        "2026-11-09",
+        "2026-11-11",
+        "2026-11-12"
+      ],
+      "today": "2026-11-12",
+      "expected": 2
+    },
+    {
+      "note": "yesterday (a weekday) missed, today not done yet: 0",
+      "doneDays": [
+        "2026-11-09"
+      ],
+      "today": "2026-11-11",
+      "expected": 0
+    },
+    {
+      "note": "every weekday Nov 2-18, weekends empty",
+      "doneDays": [
+        "2026-11-02",
+        "2026-11-03",
+        "2026-11-04",
+        "2026-11-05",
+        "2026-11-06",
+        "2026-11-09",
+        "2026-11-10",
+        "2026-11-11",
+        "2026-11-12",
+        "2026-11-13",
+        "2026-11-16",
+        "2026-11-17",
+        "2026-11-18"
+      ],
+      "today": "2026-11-18",
+      "expected": 13
+    },
+    {
+      "note": "only weekend days: the walk stops at the earliest done day",
+      "doneDays": [
+        "2026-11-14",
+        "2026-11-15"
+      ],
+      "today": "2026-11-16",
+      "expected": 2
+    },
+    {
+      "note": "a done day after today is not counted",
+      "doneDays": [
+        "2026-11-12"
+      ],
+      "today": "2026-11-11",
+      "expected": 0
+    },
+    {
+      "note": "across a month end: Fri Oct 30, weekend, Mon Nov 2, today Tue not done yet",
+      "doneDays": [
+        "2026-10-30",
+        "2026-11-02"
+      ],
+      "today": "2026-11-03",
+      "expected": 2
+    },
+    {
+      "note": "across a year end: Thu Dec 31, Fri Jan 1, weekend, today Mon not done yet",
+      "doneDays": [
+        "2026-12-31",
+        "2027-01-01"
+      ],
+      "today": "2027-01-04",
+      "expected": 2
+    }
+  ],
+  "doneDays": [
+    {
+      "note": "09:00 and 20:00 Vietnam time on Nov 11 count once",
+      "completedAt": [
+        "2026-11-11T02:00:00Z",
+        "2026-11-11T13:00:00Z"
+      ],
+      "now": "2026-11-11T10:00:00Z",
+      "expected": [
+        "2026-11-11"
+      ],
+      "expectedStreak": 1
+    },
+    {
+      "note": "23:30 Nov 11 and 00:30 Nov 12 Vietnam time are two days (both Nov 11 in UTC)",
+      "completedAt": [
+        "2026-11-11T16:30:00Z",
+        "2026-11-11T17:30:00Z"
+      ],
+      "now": "2026-11-12T10:00:00Z",
+      "expected": [
+        "2026-11-11",
+        "2026-11-12"
+      ],
+      "expectedStreak": 2
+    },
+    {
+      "note": "no sessions give no done days",
+      "completedAt": [],
+      "now": "2026-11-11T10:00:00Z",
+      "expected": [],
+      "expectedStreak": 0
+    }
+  ]
+}

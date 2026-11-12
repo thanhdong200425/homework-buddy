@@ -14,7 +14,11 @@ import java.time.Instant
 
 enum class HelpStatus { OPEN, RESOLVED }
 
-/** What happened with the Telegram message for a request. Null = not tried yet. */
+/**
+ * What happened with the Telegram message for a request. Null = not tried yet.
+ * v2: the tablet does not send Telegram any more (the server does), so new rows keep null.
+ * The column stays for old rows and for the sync.
+ */
 enum class NotifyResult { SENT, NO_CONFIG, FAILED }
 
 data class HelpRequest(
@@ -50,7 +54,7 @@ data class HelpRequestDetail(
     val attempts: List<AttemptRecord>,
 )
 
-/** Help requests in Room. Used by the requester, the Telegram worker, and parent mode. */
+/** Help requests in Room. Used by the requester and parent mode. */
 interface HelpRepository {
     suspend fun create(
         profileId: String,
@@ -76,11 +80,6 @@ interface HelpRepository {
     suspend fun unseenResolved(profileId: String): List<HelpRequestDetail>
 
     suspend fun markSeen(ids: List<String>)
-}
-
-/** Starts the Telegram message for a request in the background (WorkManager, retried when offline). */
-fun interface HelpNotifyScheduler {
-    fun schedule(requestId: String)
 }
 
 /** Numbers for the parent home screen. */

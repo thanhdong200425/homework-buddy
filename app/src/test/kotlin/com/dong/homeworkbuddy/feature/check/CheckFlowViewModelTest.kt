@@ -2,14 +2,13 @@ package com.dong.homeworkbuddy.feature.check
 
 import app.cash.turbine.test
 import com.dong.homeworkbuddy.core.ai.AiCallKind
-import com.dong.homeworkbuddy.core.ai.FakeStructuredAi
-import com.dong.homeworkbuddy.core.ai.HomeworkAi
 import com.dong.homeworkbuddy.core.ai.MathBlank
 import com.dong.homeworkbuddy.core.ai.MathItem
-import com.dong.homeworkbuddy.core.ai.PreparedImage
-import com.dong.homeworkbuddy.core.ai.PromptSource
+import com.dong.homeworkbuddy.core.ai.testHomeworkAi
+import com.dong.homeworkbuddy.core.ai.testImage
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.remote.FakeBackend
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.character.FakeStreakSource
 import com.dong.homeworkbuddy.feature.character.StreakCelebration
@@ -36,9 +35,8 @@ import java.time.Instant
 class CheckFlowViewModelTest {
     private data class HelpCall(val profileId: String, val questionId: String?, val reason: HelpReason)
 
-    private val prompts = PromptSource { name -> File("src/main/assets/prompts/$name.md").readText() }
-    private val image = PreparedImage(base64 = "AAAA", width = 10, height = 10)
-    private val fakeAi = FakeStructuredAi()
+    private val image = testImage()
+    private val fakeAi = FakeBackend()
     private val repo = FakeCheckRepository()
     private val helpCalls = mutableListOf<HelpCall>()
     private var prepError: AppError? = null
@@ -63,7 +61,7 @@ class CheckFlowViewModelTest {
     private fun newViewModel() = CheckFlowViewModel(
         profileId = "kid-2",
         repo = repo,
-        ai = HomeworkAi(ai = fakeAi, prompts = prompts),
+        ai = testHomeworkAi(fakeAi),
         imagePrep = ImagePrep { prepError?.let { AppResult.Error(it) } ?: AppResult.Ok(image) },
         help = HelpRequester { profileId, _, questionId, reason ->
             helpCalls += HelpCall(profileId, questionId, reason)

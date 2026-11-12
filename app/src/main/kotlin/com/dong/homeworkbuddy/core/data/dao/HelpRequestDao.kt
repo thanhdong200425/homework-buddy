@@ -63,6 +63,18 @@ interface HelpRequestDao {
     )
     suspend fun resolve(id: String, note: String, at: Instant)
 
+    /**
+     * Same as [resolve], but returns the number of changed rows: 1 when the request was OPEN, else 0.
+     * v2 sync (core/sync/RoomSyncStore) uses it in the transaction that also changes the question.
+     */
+    @Query(
+        """
+        UPDATE help_requests SET status = 'RESOLVED', parentNote = :note, resolvedAt = :at
+        WHERE id = :id AND status = 'OPEN'
+        """,
+    )
+    suspend fun resolveIfOpen(id: String, note: String, at: Instant): Int
+
     /** In the order the child asked (createdAt), so the answers follow the homework order. */
     @Query(
         """

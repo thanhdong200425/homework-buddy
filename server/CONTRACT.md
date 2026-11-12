@@ -217,8 +217,8 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 
 ## 13. Tablet side
 
-- `Backend` (Kotlin) is the only HTTP path to the Worker. OkHttp stays on 4.12.0. readTimeout 30 s,
-  callTimeout 130 s. `BuildConfig.SERVER_URL`, `BuildConfig.DEVICE_TOKEN` from `local.properties`
+- `Backend` (Kotlin) is the only HTTP path to the Worker. OkHttp stays on 4.12.0. readTimeout 60 s
+  (regrade decisions wait for Claude without keep-alive), callTimeout 130 s. `BuildConfig.SERVER_URL`, `BuildConfig.DEVICE_TOKEN` from `local.properties`
   keys `server.url`, `server.deviceToken`; debug overrides `-PserverUrl=… -PdeviceToken=…`.
 - taskId: one `UUID` per logical AI call. HomeworkAi reuses it for its own retries (TASK_RUNNING:
   wait 10 s and try again, at most 12 times). A new tap by the child is a new task.

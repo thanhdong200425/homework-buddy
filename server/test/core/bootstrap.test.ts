@@ -1,0 +1,107 @@
+import { BootstrapAnswer } from "../../src/shared/api";
+import type { Db } from "../../src/worker/db/client";
+import { changeFeed, reviewItems } from "../../src/worker/db/schema";
+import { bootstrapRoutes, epochDay } from "../../src/worker/sync/bootstrap";
+import { fakeEnv, mountForTest } from "../helpers/fakes";
+import { addLesson, addProfile, freshDb } from "./rows";
+
+const device = { id: "00000000-0000-4000-8000-000000000001", name: "Tab" };
+
+async function addItem(db: Db, id: string, lessonId: string, o: { position: number; dueDate?: string | null }) {
+  await db.insert(reviewItems).values({
+    id,
+    lessonId,
+    profileId: "kid2",
+    position: o.position,
+    question: `Q ${id}`,
+    answer: `A ${id}`,
+    hint: "",
+    criteria: "",
+    sourceQuote: "quote",
+    origin: "BOOK",
+    box: 2,
+    dueDate: o.dueDate ?? null,
+    lastResultCorrect: o.dueDate ? true : null,
+    createdOrder: 1_700_000_000_000_000 + o.position,
+  });
+}
+
+async function get(db: Db) {
+  const app = mountForTest(bootstrapRoutes, "/api/device", { db, device });
+  const res = await app.request("/api/device/bootstrap", {}, fakeEnv());
+  expect(res.status).toBe(200);
+  return BootstrapAnswer.parse(await res.json());
+}
+
+describe("GET /api/device/bootstrap", () => {
+  let db: Db;
+  beforeEach(async () => {
+    db = await freshDb();
+  });
+
+  it("answers empty lists and cursor 0 for an empty server", async () => {
+    expect(await get(db)).toEqual({ profiles: [], lessons: [], items: [], cursor: 0 });
+  });
+
+  it("answers all profiles, READY lessons with their items, and the latest feed seq", async () => {
+    await addProfile(db, "kid2", "Bé lớp 2", 2);
+    await addProfile(db, "kid4", "Bé lớp 4", 4);
+    const reviewedAt = new Date("2026-11-11T12:00:00Z");
+    await addLesson(db, "ready", { profileId: "kid2", status: "READY", reviewedAt });
+    await addLesson(db, "pending", { profileId: "kid2", status: "PENDING_REVIEW" });
+    await addLesson(db, "rejected", { profileId: "kid4", status: "REJECTED", reviewedAt });
+    await addItem(db, "i2", "ready", { position: 1, dueDate: "2026-11-12" });
+    await addItem(db, "i1", "ready", { position: 0 });
+    await addItem(db, "other", "rejected", { position: 0 });
+    const decision = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    await db.insert(changeFeed).values([
+      { decisionId: decision(1), kind: "PIN_SET", targetId: "pin", source: "web", payload: { kind: "PIN_SET", salt: "s", hash: "h", iterations: 120000 } },
+      { decisionId: decision(2), kind: "PROFILE_UPDATED", targetId: "kid2", source: "web", payload: {} },
+    ]);
+
+    const answer = await get(db);
+    expect(answer.profiles).toEqual([
+      { id: "kid2", nickname: "Bé lớp 2", grade: 2 },
+      { id: "kid4", nickname: "Bé lớp 4", grade: 4 },
+    ]);
+    expect(answer.lessons).toEqual([
+      {
+        id: "ready",
+        profileId: "kid2",
+        subject: "TIENG_VIET",
+        title: "Bài 5: Mùa thu",
+        sourceText: "Text of the book page",
+        extracted: true,
+        createdAt: Date.parse("2026-11-10T02:00:00Z"),
+        submittedAt: Date.parse("2026-11-10T02:05:00Z"),
+        reviewedAt: reviewedAt.getTime(),
+      },
+    ]);
+    expect(answer.items.map((i) => i.id)).toEqual(["i1", "i2"]);
+    expect(answer.items[1]).toEqual({
+      id: "i2",
+      lessonId: "ready",
+      profileId: "kid2",
+      position: 1,
+      question: "Q i2",
+      answer: "A i2",
+      hint: "",
+      criteria: "",
+      sourceQuote: "quote",
+      origin: "BOOK",
+      box: 2,
+      dueDate: Date.UTC(2026, 10, 12) / 86_400_000,
+      lastResultCorrect: true,
+      createdOrder: 1_700_000_000_000_001,
+    });
+    expect(answer.items[0]!.dueDate).toBeNull();
+    expect(answer.cursor).toBe(2);
+    // No PIN in the answer.
+    expect(JSON.stringify(answer)).not.toContain("PIN_SET");
+  });
+
+  it("epochDay matches the Room epoch-day column", () => {
+    expect(epochDay("1970-01-01")).toBe(0);
+    expect(epochDay("2026-11-12")).toBe(20_769);
+  });
+});

@@ -1,0 +1,285 @@
+package com.dong.homeworkbuddy.core.sync
+
+import androidx.room3.withReadTransaction
+import androidx.room3.withWriteTransaction
+import androidx.sqlite.SQLiteStatement
+import com.dong.homeworkbuddy.core.data.AppDatabase
+import com.dong.homeworkbuddy.core.data.entities.LessonEntity
+import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
+import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
+import com.dong.homeworkbuddy.feature.check.CheckQuestion
+import com.dong.homeworkbuddy.feature.check.QuestionStatus
+import com.dong.homeworkbuddy.feature.check.toCheckQuestion
+import com.dong.homeworkbuddy.feature.check.toEntity
+import com.dong.homeworkbuddy.feature.help.HelpStatus
+import com.dong.homeworkbuddy.feature.review.LessonStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.time.Instant
+import java.time.LocalDate
+
+/**
+ * [OutboxStore], [ChangeStore] and [BootstrapStore] with Room.
+ * - [json] reads and writes the JSON columns of questions, the same way as RoomCheckRepository.
+ * - Server data is written with applying = 1 inside the same write transaction (see SyncTables.kt).
+ */
+class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
+    OutboxStore,
+    ChangeStore,
+    BootstrapStore {
+    private val syncDao = db.syncDao()
+
+    // ---------- OutboxStore ----------
+
+    override suspend fun readBatch(limit: Int): OutboxBatch = db.withReadTransaction {
+        val installId = usePrepared("SELECT installId FROM sync_state WHERE id = 1") { st ->
+            if (st.step()) st.getText(0) else ""
+        }
+        val entries = usePrepared(
+            "SELECT tableName, rowId, op, seq FROM sync_outbox ORDER BY $OUTBOX_ORDER_SQL, seq, rowid LIMIT ?",
+        ) { st ->
+            st.bindLong(1, limit.toLong())
+            buildList {
+                while (st.step()) add(Entry(st.getText(0), st.getText(1), st.getText(2), st.getLong(3)))
+            }
+        }.filter { it.table in SYNC_TABLE_NAMES }
+
+        val rows = HashMap<String, JsonObject>()
+        for ((table, group) in entries.filter { it.op == OP_UPSERT }.groupBy { it.table }) {
+            val marks = group.joinToString(", ") { "?" }
+            usePrepared("SELECT ${columnsOf(table)} FROM $table WHERE id IN ($marks)") { st ->
+                group.forEachIndexed { index, entry -> st.bindText(index + 1, entry.rowId) }
+                while (st.step()) {
+                    val row = readRow(st)
+                    val id = (row["id"] as? JsonPrimitive)?.content ?: continue
+                    rows["$table:$id"] = row
+                }
+            }
+        }
+        OutboxBatch(
+            installId = installId,
+            rows = entries.map { entry ->
+                val row = if (entry.op == OP_UPSERT) rows["${entry.table}:${entry.rowId}"] else null
+                PushRow(
+                    table = entry.table,
+                    id = entry.rowId,
+                    op = if (row == null) OP_DELETE else OP_UPSERT,
+                    seq = entry.seq,
+                    row = row ?: JsonNull,
+                )
+            },
+        )
+    }
+
+    override suspend fun deleteAcked(rows: List<PushRow>) {
+        if (rows.isEmpty()) return
+        db.withWriteTransaction {
+            rows.forEach { syncDao.deleteEntry(it.table, it.id, it.seq) }
+        }
+    }
+
+    override suspend fun outboxSize(): Int = syncDao.outboxCount()
+
+    // ---------- ChangeStore ----------
+
+    override suspend fun pullCursor(): Long = syncDao.pullCursor() ?: 0
+
+    override suspend fun apply(entries: List<ChangeEntry>, cursor: Long?): List<String> {
+        if (entries.isEmpty() && (cursor == null || cursor == pullCursor())) return emptyList()
+        return db.withWriteTransaction {
+            syncDao.setApplying(true)
+            val skipped = mutableListOf<String>()
+            for (entry in entries) {
+                try {
+                    // A savepoint per change: a failing change is rolled back alone.
+                    withNestedTransaction<Unit> { applyOne(entry.change) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    skipped += kindOf(entry.change)
+                }
+            }
+            if (cursor != null) syncDao.setPullCursor(cursor)
+            syncDao.setApplying(false)
+            skipped
+        }
+    }
+
+    private suspend fun applyOne(change: Change) {
+        when (change) {
+            is Change.LessonDecided -> applyLesson(change)
+
+            is Change.HelpResolved -> applyHelp(change)
+
+            is Change.ProfileUpdated -> db.profileDao().update(change.profileId, change.nickname, change.grade)
+
+            // The PIN is not in the database. PullApplier writes it to PinStore after the commit.
+            is Change.PinSet -> Unit
+        }
+    }
+
+    /**
+     * Only a PENDING_REVIEW lesson changes. Why: a lesson that is READY already has review attempts, and
+     * replacing its items would delete them (CASCADE). A lesson that is not on this tablet is skipped.
+     */
+    private suspend fun applyLesson(change: Change.LessonDecided) {
+        val lessonDao = db.lessonDao()
+        val lesson = lessonDao.byId(change.lessonId)?.takeIf { it.status == LessonStatus.PENDING_REVIEW } ?: return
+        val ready = change.status == DecidedStatus.READY
+        lessonDao.update(
+            lesson.copy(
+                status = if (ready) LessonStatus.READY else LessonStatus.REJECTED,
+                title = change.title,
+                subject = change.subject,
+                reviewedAt = Instant.ofEpochMilli(change.reviewedAt),
+            ),
+        )
+        // REJECTED keeps the draft items, like v1: they never show up in reviews.
+        if (ready) {
+            db.reviewItemDao().replaceForLesson(lesson.id, change.items.map { it.toEntity(lesson.profileId) })
+        }
+    }
+
+    /**
+     * The question patch and RESOLVED together, and only while the request is OPEN.
+     * Why: the old v1 code saved the question and then resolved in two steps. A request that was
+     * resolved meanwhile (for example from the web) then got its question changed a second time.
+     */
+    private suspend fun applyHelp(change: Change.HelpResolved) {
+        val helpDao = db.helpRequestDao()
+        if (helpDao.byId(change.helpId)?.status != HelpStatus.OPEN) return
+        val patch = change.questionPatch
+        val questionId = change.questionId
+        if (patch != null && questionId != null) {
+            val questionDao = db.questionDao()
+            // A question that a new read replaced is gone: then only the request is resolved.
+            questionDao.byId(questionId)?.let { entity ->
+                questionDao.update(entity.toCheckQuestion(json).patched(patch).toEntity(json))
+            }
+        }
+        helpDao.resolveIfOpen(change.helpId, change.note, Instant.ofEpochMilli(change.resolvedAt))
+    }
+
+    // ---------- BootstrapStore ----------
+
+    override suspend fun hasProfiles(): Boolean = db.profileDao().count() > 0
+
+    override suspend fun restore(answer: BootstrapAnswer): Boolean = db.withWriteTransaction {
+        val profileDao = db.profileDao()
+        if (profileDao.count() > 0) return@withWriteTransaction false
+        syncDao.setApplying(true)
+        profileDao.insertAll(
+            answer.profiles.map {
+                ProfileEntity(id = it.id, nickname = it.nickname, grade = it.grade)
+            },
+        )
+        // Only rows whose parent is here: a foreign key error would stop the whole restore.
+        val profileIds = answer.profiles.map { it.id }.toSet()
+        val lessons = answer.lessons.filter { it.profileId in profileIds }
+        lessons.forEach { db.lessonDao().insert(it.toEntity()) }
+        val lessonProfile = lessons.associate { it.id to it.profileId }
+        val items = answer.items.mapNotNull { item -> lessonProfile[item.lessonId]?.let { item.toEntity(it) } }
+        if (items.isNotEmpty()) db.reviewItemDao().insertAll(items)
+        syncDao.setPullCursor(answer.cursor)
+        syncDao.setApplying(false)
+        true
+    }
+
+    // ---------- Helpers ----------
+
+    private data class Entry(val table: String, val rowId: String, val op: String, val seq: Long)
+
+    /** review_items: only the schedule (the server owns the rest). Other tables: the whole row. */
+    private fun columnsOf(table: String): String = if (table == "review_items") {
+        "rowid AS _rowid, id, ${SCHEDULE_COLUMNS.joinToString(", ")}"
+    } else {
+        "rowid AS _rowid, *"
+    }
+
+    /** Values exactly as SQLite stores them: INTEGER, REAL, TEXT or null. */
+    private fun readRow(st: SQLiteStatement): JsonObject {
+        val values = LinkedHashMap<String, JsonPrimitive>()
+        for (index in 0 until st.getColumnCount()) {
+            values[st.getColumnName(index)] = when (st.getColumnType(index)) {
+                SQLITE_INTEGER -> JsonPrimitive(st.getLong(index))
+
+                SQLITE_FLOAT -> JsonPrimitive(st.getDouble(index))
+
+                SQLITE_TEXT -> JsonPrimitive(st.getText(index))
+
+                // No synced column holds a BLOB.
+                else -> JsonNull
+            }
+        }
+        return JsonObject(values)
+    }
+
+    private fun kindOf(change: Change): String = when (change) {
+        is Change.LessonDecided -> "LESSON_DECIDED"
+        is Change.HelpResolved -> "HELP_RESOLVED"
+        is Change.ProfileUpdated -> "PROFILE_UPDATED"
+        is Change.PinSet -> "PIN_SET"
+    }
+
+    private companion object {
+        const val OP_UPSERT = "U"
+        const val OP_DELETE = "D"
+
+        // Column type codes from SQLite (sqlite3_column_type).
+        const val SQLITE_INTEGER = 1
+        const val SQLITE_FLOAT = 2
+        const val SQLITE_TEXT = 3
+    }
+}
+
+/**
+ * [patch] on a question: the same fields as v1 ParentViewModel.markCorrect / onMarkWrong / graded.
+ * Null confirmedAnswer / confirmedMath keep the question's values.
+ */
+internal fun CheckQuestion.patched(patch: QuestionPatch): CheckQuestion = copy(
+    status = when (patch.status) {
+        PatchStatus.CORRECT -> QuestionStatus.CORRECT
+        PatchStatus.INCORRECT -> QuestionStatus.INCORRECT
+    },
+    outcome = patch.outcome,
+    confirmedAnswer = patch.confirmedAnswer ?: confirmedAnswer,
+    confirmedMath = patch.confirmedMath ?: confirmedMath,
+    messageForKid = patch.messageForKid,
+    hints = patch.hints,
+)
+
+/** The lesson's [profileId], not the DTO's: the item must point to the same child as its lesson. */
+internal fun ReviewItemDto.toEntity(profileId: String) = ReviewItemEntity(
+    id = id,
+    lessonId = lessonId,
+    profileId = profileId,
+    position = position,
+    question = question,
+    answer = answer,
+    hint = hint,
+    criteria = criteria,
+    sourceQuote = sourceQuote,
+    origin = origin,
+    box = box,
+    dueDate = dueDate?.let(LocalDate::ofEpochDay),
+    lastResultCorrect = lastResultCorrect,
+    createdOrder = createdOrder,
+)
+
+private fun BootstrapLesson.toEntity() = LessonEntity(
+    id = id,
+    profileId = profileId,
+    subject = subject,
+    title = title,
+    sourceText = sourceText,
+    status = LessonStatus.READY,
+    extracted = extracted,
+    createdAt = Instant.ofEpochMilli(createdAt),
+    submittedAt = submittedAt?.let(Instant::ofEpochMilli),
+    reviewedAt = reviewedAt?.let(Instant::ofEpochMilli),
+    notifyResult = null,
+    notifiedAt = null,
+)

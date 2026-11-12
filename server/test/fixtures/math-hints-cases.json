@@ -1,0 +1,821 @@
+{
+  "about": "Shared by server/test/ai/arithmetic.test.ts and app SharedFixturesTest.kt (MathHints.hintsFor). expected = the 3 hints, exactly.",
+  "cases": [
+    {
+      "note": "two-digit plus with carry",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "35",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi cộng từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 7 + 8 = 15, em viết 5 và nhớ 1 sang hàng chục. Em đã cộng thêm 1 nhớ chưa?",
+        "Ví dụ: 36 + 25. Hàng đơn vị: 6 + 5 = 11, viết 1, nhớ 1. Hàng chục: 3 + 2 = 5, thêm 1 nhớ là 6. Vậy 36 + 25 = 61."
+      ]
+    },
+    {
+      "note": "one-digit plus over 10",
+      "item": {
+        "left": "7",
+        "op": "+",
+        "right": "8",
+        "result": "16",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 7 + 8 thật chậm nhé. Em có thể đếm thêm trên ngón tay.",
+        "Em tách 7 để 8 cộng thành 10 trước: 8 + 2 = 10. Rồi em cộng thêm phần còn lại của 7 nhé.",
+        "Ví dụ: 5 + 9. Em đổi chỗ thành 9 + 5. Tách 5 thành 1 và 4. 9 + 1 = 10, rồi 10 + 4 = 14. Vậy 5 + 9 = 14."
+      ]
+    },
+    {
+      "note": "one-digit plus up to 10",
+      "item": {
+        "left": "2",
+        "op": "+",
+        "right": "3",
+        "result": "6",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 2 + 3 thật chậm nhé. Em có thể đếm thêm trên ngón tay.",
+        "Em bắt đầu từ 3 rồi đếm thêm 2 bước nhé.",
+        "Ví dụ: 7 + 4. Em tách 4 thành 3 và 1. 7 + 3 = 10, rồi 10 + 1 = 11. Vậy 7 + 4 = 11."
+      ]
+    },
+    {
+      "note": "first small example has the task's 8: use another",
+      "item": {
+        "left": "8",
+        "op": "+",
+        "right": "5",
+        "result": "12",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 8 + 5 thật chậm nhé. Em có thể đếm thêm trên ngón tay.",
+        "Em tách 5 để 8 cộng thành 10 trước: 8 + 2 = 10. Rồi em cộng thêm phần còn lại của 5 nhé.",
+        "Ví dụ: 9 + 6. Em tách 6 thành 1 và 5. 9 + 1 = 10, rồi 10 + 5 = 15. Vậy 9 + 6 = 15."
+      ]
+    },
+    {
+      "note": "two-digit plus without carry",
+      "item": {
+        "left": "23",
+        "op": "+",
+        "right": "14",
+        "result": "30",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi cộng từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 3 + 4 = 7. Rồi em cộng tiếp từng hàng bên trái, nhớ thẳng cột nhé.",
+        "Ví dụ: 36 + 25. Hàng đơn vị: 6 + 5 = 11, viết 1, nhớ 1. Hàng chục: 3 + 2 = 5, thêm 1 nhớ là 6. Vậy 36 + 25 = 61."
+      ]
+    },
+    {
+      "note": "three-digit plus: the 3-digit examples come first, skip the one with 256",
+      "item": {
+        "left": "256",
+        "op": "+",
+        "right": "137",
+        "result": "400",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi cộng từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 6 + 7 = 13, em viết 3 và nhớ 1 sang hàng chục. Em đã cộng thêm 1 nhớ chưa?",
+        "Ví dụ: 418 + 275. Hàng đơn vị: 8 + 5 = 13, viết 3, nhớ 1. Hàng chục: 1 + 7 = 8, thêm 1 là 9, viết 9. Hàng trăm: 4 + 2 = 6, viết 6. Vậy 418 + 275 = 693."
+      ]
+    },
+    {
+      "note": "thousands dot: the answer 1.625 never shows",
+      "item": {
+        "left": "1.250",
+        "op": "+",
+        "right": "375",
+        "result": "1.525",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi cộng từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 0 + 5 = 5. Rồi em cộng tiếp từng hàng bên trái, nhớ thẳng cột nhé.",
+        "Ví dụ: 256 + 137. Hàng đơn vị: 6 + 7 = 13, viết 3, nhớ 1. Hàng chục: 5 + 3 = 8, thêm 1 là 9, viết 9. Hàng trăm: 2 + 1 = 3, viết 3. Vậy 256 + 137 = 393."
+      ]
+    },
+    {
+      "note": "two-digit minus with borrow",
+      "item": {
+        "left": "45",
+        "op": "-",
+        "right": "17",
+        "result": "32",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi trừ từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 5 không trừ được 7, nên em lấy 15 − 7, rồi nhớ 1 sang hàng chục nhé.",
+        "Ví dụ: 64 − 38. Hàng đơn vị: 4 không trừ được 8, lấy 14 − 8 = 6, viết 6, nhớ 1. Hàng chục: 3 thêm 1 là 4, 6 − 4 = 2, viết 2. Vậy 64 − 38 = 26."
+      ]
+    },
+    {
+      "note": "two-digit minus with U+2212",
+      "item": {
+        "left": "45",
+        "op": "−",
+        "right": "17",
+        "result": "32",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi trừ từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 5 không trừ được 7, nên em lấy 15 − 7, rồi nhớ 1 sang hàng chục nhé.",
+        "Ví dụ: 64 − 38. Hàng đơn vị: 4 không trừ được 8, lấy 14 − 8 = 6, viết 6, nhớ 1. Hàng chục: 3 thêm 1 là 4, 6 − 4 = 2, viết 2. Vậy 64 − 38 = 26."
+      ]
+    },
+    {
+      "note": "minus up to 10",
+      "item": {
+        "left": "9",
+        "op": "-",
+        "right": "4",
+        "result": "6",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 9 − 4 thật chậm nhé. Em có thể đếm lùi.",
+        "Em nghĩ xem: 4 cộng mấy thì bằng 9?",
+        "Ví dụ: 8 − 2. Em đếm lùi 2 bước từ 8: 7, 6. Vậy 8 − 2 = 6."
+      ]
+    },
+    {
+      "note": "teen minus, units smaller (subtract to 10 first)",
+      "item": {
+        "left": "13",
+        "op": "-",
+        "right": "5",
+        "result": "9",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 13 − 5 thật chậm nhé. Em có thể đếm lùi.",
+        "Em trừ về 10 trước: 13 − 3 = 10. Rồi em trừ tiếp phần còn lại của 5 nhé.",
+        "Ví dụ: 16 − 9. Em tách 9 thành 6 và 3. 16 − 6 = 10, rồi 10 − 3 = 7. Vậy 16 − 9 = 7."
+      ]
+    },
+    {
+      "note": "teen minus, units bigger",
+      "item": {
+        "left": "17",
+        "op": "-",
+        "right": "5",
+        "result": "11",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 17 − 5 thật chậm nhé. Em có thể đếm lùi.",
+        "Em chỉ cần trừ hàng đơn vị: 7 − 5. Hàng chục giữ nguyên nhé.",
+        "Ví dụ: 16 − 9. Em tách 9 thành 6 và 3. 16 − 6 = 10, rồi 10 − 3 = 7. Vậy 16 − 9 = 7."
+      ]
+    },
+    {
+      "note": "minus from 20 (units 0)",
+      "item": {
+        "left": "20",
+        "op": "-",
+        "right": "5",
+        "result": "14",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 20 − 5 thật chậm nhé. Em có thể đếm lùi.",
+        "Em nghĩ xem: 5 cộng mấy thì bằng 20?",
+        "Ví dụ: 16 − 9. Em tách 9 thành 6 và 3. 16 − 6 = 10, rồi 10 − 3 = 7. Vậy 16 − 9 = 7."
+      ]
+    },
+    {
+      "note": "teen minus 15 − 7",
+      "item": {
+        "left": "15",
+        "op": "-",
+        "right": "7",
+        "result": "9",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em tính lại 15 − 7 thật chậm nhé. Em có thể đếm lùi.",
+        "Em trừ về 10 trước: 15 − 5 = 10. Rồi em trừ tiếp phần còn lại của 7 nhé.",
+        "Ví dụ: 14 − 5. Em tách 5 thành 4 và 1. 14 − 4 = 10, rồi 10 − 1 = 9. Vậy 14 − 5 = 9."
+      ]
+    },
+    {
+      "note": "two-digit minus without borrow",
+      "item": {
+        "left": "58",
+        "op": "-",
+        "right": "23",
+        "result": "30",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi trừ từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 8 − 3 = 5. Rồi em trừ tiếp từng hàng bên trái nhé.",
+        "Ví dụ: 71 − 26. Hàng đơn vị: 1 không trừ được 6, lấy 11 − 6 = 5, viết 5, nhớ 1. Hàng chục: 2 thêm 1 là 3, 7 − 3 = 4, viết 4. Vậy 71 − 26 = 45."
+      ]
+    },
+    {
+      "note": "three-digit minus",
+      "item": {
+        "left": "534",
+        "op": "-",
+        "right": "218",
+        "result": "300",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi trừ từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 4 không trừ được 8, nên em lấy 14 − 8, rồi nhớ 1 sang hàng chục nhé.",
+        "Ví dụ: 725 − 341. Hàng đơn vị: 5 − 1 = 4, viết 4. Hàng chục: 2 không trừ được 4, lấy 12 − 4 = 8, viết 8, nhớ 1. Hàng trăm: 3 thêm 1 là 4, 7 − 4 = 3, viết 3. Vậy 725 − 341 = 384."
+      ]
+    },
+    {
+      "note": "small times, b in 2..5",
+      "item": {
+        "left": "6",
+        "op": "×",
+        "right": "3",
+        "result": "16",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại bảng nhân 6 nhé.",
+        "6 × 3 là 6 được lấy 3 lần: 6 + 6 + 6.",
+        "Ví dụ: 5 × 4 là 5 được lấy 4 lần: 5 + 5 + 5 + 5 = 20. Vậy 5 × 4 = 20."
+      ]
+    },
+    {
+      "note": "small times with x, b in 2..5",
+      "item": {
+        "left": "6",
+        "op": "x",
+        "right": "7",
+        "result": "48",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại bảng nhân 6 nhé.",
+        "Em tính 6 × 6 trước, rồi cộng thêm 6 nhé.",
+        "Ví dụ: 4 × 3 là 4 được lấy 3 lần: 4 + 4 + 4 = 12. Vậy 4 × 3 = 12."
+      ]
+    },
+    {
+      "note": "small times, b > 5",
+      "item": {
+        "left": "4",
+        "op": "×",
+        "right": "7",
+        "result": "27",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại bảng nhân 4 nhé.",
+        "Em tính 4 × 6 trước, rồi cộng thêm 4 nhé.",
+        "Ví dụ: 3 × 5 là 3 được lấy 5 lần: 3 + 3 + 3 + 3 + 3 = 15. Vậy 3 × 5 = 15."
+      ]
+    },
+    {
+      "note": "small times by 1: the gentle hint would show 9",
+      "item": {
+        "left": "9",
+        "op": "×",
+        "right": "1",
+        "result": "8",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại phép tính và tính lại thật chậm nhé.",
+        "Em làm lại từng bước. Xong rồi em thử lại bằng phép tính ngược nhé.",
+        "Ví dụ: 4 × 3 là 4 được lấy 3 lần: 4 + 4 + 4 = 12. Vậy 4 × 3 = 12."
+      ]
+    },
+    {
+      "note": "1 × 5: the direct hint would show 5",
+      "item": {
+        "left": "1",
+        "op": "×",
+        "right": "5",
+        "result": "4",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại bảng nhân 1 nhé.",
+        "Em làm lại từng bước. Xong rồi em thử lại bằng phép tính ngược nhé.",
+        "Ví dụ: 4 × 3 là 4 được lấy 3 lần: 4 + 4 + 4 = 12. Vậy 4 × 3 = 12."
+      ]
+    },
+    {
+      "note": "times with carry",
+      "item": {
+        "left": "23",
+        "op": "×",
+        "right": "4",
+        "result": "82",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi nhân từ hàng đơn vị sang trái. Nhớ cộng thêm phần nhớ nhé.",
+        "Hàng đơn vị: 3 × 4 = 12, em viết 2 và nhớ 1 sang hàng chục nhé.",
+        "Ví dụ: 16 × 3. Hàng đơn vị: 6 × 3 = 18, viết 8, nhớ 1. Hàng chục: 1 × 3 = 3, thêm 1 là 4, viết 4. Vậy 16 × 3 = 48."
+      ]
+    },
+    {
+      "note": "times without carry",
+      "item": {
+        "left": "21",
+        "op": "×",
+        "right": "4",
+        "result": "80",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi nhân từ hàng đơn vị sang trái. Nhớ cộng thêm phần nhớ nhé.",
+        "Hàng đơn vị: 1 × 4 = 4. Rồi em nhân tiếp từng hàng bên trái nhé.",
+        "Ví dụ: 16 × 3. Hàng đơn vị: 6 × 3 = 18, viết 8, nhớ 1. Hàng chục: 1 × 3 = 3, thêm 1 là 4, viết 4. Vậy 16 × 3 = 48."
+      ]
+    },
+    {
+      "note": "one-digit first factor",
+      "item": {
+        "left": "4",
+        "op": "×",
+        "right": "23",
+        "result": "90",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi nhân từ hàng đơn vị sang trái. Nhớ cộng thêm phần nhớ nhé.",
+        "Hàng đơn vị: 3 × 4 = 12, em viết 2 và nhớ 1 sang hàng chục nhé.",
+        "Ví dụ: 16 × 3. Hàng đơn vị: 6 × 3 = 18, viết 8, nhớ 1. Hàng chục: 1 × 3 = 3, thêm 1 là 4, viết 4. Vậy 16 × 3 = 48."
+      ]
+    },
+    {
+      "note": "two two-digit factors",
+      "item": {
+        "left": "12",
+        "op": "×",
+        "right": "13",
+        "result": "150",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi nhân từ hàng đơn vị sang trái. Nhớ cộng thêm phần nhớ nhé.",
+        "Em nhân 12 với từng chữ số của 13, rồi cộng các kết quả lại nhé.",
+        "Ví dụ: 23 × 4. Hàng đơn vị: 3 × 4 = 12, viết 2, nhớ 1. Hàng chục: 2 × 4 = 8, thêm 1 là 9, viết 9. Vậy 23 × 4 = 92."
+      ]
+    },
+    {
+      "note": "small division",
+      "item": {
+        "left": "56",
+        "op": ":",
+        "right": "8",
+        "result": "6",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Phép chia ngược với phép nhân. Em nhớ lại bảng nhân 8 nhé.",
+        "Em tìm xem số nào nhân với 8 thì bằng 56 nhé: ? × 8 = 56.",
+        "Ví dụ: 20 : 4. Em nhớ bảng nhân 4: 4 × 5 = 20. Vậy 20 : 4 = 5."
+      ]
+    },
+    {
+      "note": "division with a big quotient",
+      "item": {
+        "left": "84",
+        "op": ":",
+        "right": "4",
+        "result": "22",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi chia lần lượt từ chữ số bên trái của 84 nhé.",
+        "Em bắt đầu với 8 : 4 trước, rồi hạ chữ số tiếp theo xuống nhé.",
+        "Ví dụ: 96 : 3. Lấy 9 : 3 = 3, viết 3. Hạ 6, lấy 6 : 3 = 2, viết 2. Vậy 96 : 3 = 32."
+      ]
+    },
+    {
+      "note": "division: start with the first 2 digits",
+      "item": {
+        "left": "125",
+        "op": ":",
+        "right": "5",
+        "result": "20",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi chia lần lượt từ chữ số bên trái của 125 nhé.",
+        "Em bắt đầu với 12 : 5 trước, rồi hạ chữ số tiếp theo xuống nhé.",
+        "Ví dụ: 84 : 4. Lấy 8 : 4 = 2, viết 2. Hạ 4, lấy 4 : 4 = 1, viết 1. Vậy 84 : 4 = 21."
+      ]
+    },
+    {
+      "note": "division by 3, quotient over 10",
+      "item": {
+        "left": "96",
+        "op": ":",
+        "right": "3",
+        "result": "30",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi chia lần lượt từ chữ số bên trái của 96 nhé.",
+        "Em bắt đầu với 9 : 3 trước, rồi hạ chữ số tiếp theo xuống nhé.",
+        "Ví dụ: 84 : 4. Lấy 8 : 4 = 2, viết 2. Hạ 4, lấy 4 : 4 = 1, viết 1. Vậy 84 : 4 = 21."
+      ]
+    },
+    {
+      "note": "division by a two-digit number",
+      "item": {
+        "left": "144",
+        "op": ":",
+        "right": "12",
+        "result": "10",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính, rồi chia lần lượt từ chữ số bên trái của 144 nhé.",
+        "Em làm lại từng bước. Xong rồi em thử lại bằng phép tính ngược nhé.",
+        "Ví dụ: 84 : 4. Lấy 8 : 4 = 2, viết 2. Hạ 4, lấy 4 : 4 = 1, viết 1. Vậy 84 : 4 = 21."
+      ]
+    },
+    {
+      "note": "division with a remainder: general hints only",
+      "item": {
+        "left": "7",
+        "op": ":",
+        "right": "2",
+        "result": "3",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại phép tính và tính lại thật chậm nhé.",
+        "Em làm lại từng bước. Xong rồi em thử lại bằng phép tính ngược nhé.",
+        "Em đặt số của em vào phép tính, rồi kiểm tra xem phép tính có đúng không nhé."
+      ]
+    },
+    {
+      "note": "unknown sign: general hints only",
+      "item": {
+        "left": "7",
+        "op": "?",
+        "right": "2",
+        "result": "9",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại phép tính và tính lại thật chậm nhé.",
+        "Em làm lại từng bước. Xong rồi em thử lại bằng phép tính ngược nhé.",
+        "Em đặt số của em vào phép tính, rồi kiểm tra xem phép tính có đúng không nhé."
+      ]
+    },
+    {
+      "note": "numbers above 2^61: no draft, general hints",
+      "item": {
+        "left": "3000000000000000000",
+        "op": "+",
+        "right": "1",
+        "result": "5",
+        "blank": "RESULT"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đọc lại phép tính và tính lại thật chậm nhé.",
+        "Em làm lại từng bước. Xong rồi em thử lại bằng phép tính ngược nhé.",
+        "Em đặt số của em vào phép tính, rồi kiểm tra xem phép tính có đúng không nhé."
+      ]
+    },
+    {
+      "note": "blank NONE + ARITHMETIC uses the result",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "35",
+        "blank": "NONE"
+      },
+      "type": "ARITHMETIC",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi cộng từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 7 + 8 = 15, em viết 5 và nhớ 1 sang hàng chục. Em đã cộng thêm 1 nhớ chưa?",
+        "Ví dụ: 36 + 25. Hàng đơn vị: 6 + 5 = 11, viết 1, nhớ 1. Hàng chục: 3 + 2 = 5, thêm 1 nhớ là 6. Vậy 36 + 25 = 61."
+      ]
+    },
+    {
+      "note": "READING type: general hints",
+      "item": {
+        "left": "27",
+        "op": "+",
+        "right": "18",
+        "result": "35",
+        "blank": "RESULT"
+      },
+      "type": "READING",
+      "expected": [
+        "Em đặt tính thẳng cột, rồi cộng từ hàng đơn vị sang trái nhé.",
+        "Hàng đơn vị: 7 + 8 = 15, em viết 5 và nhớ 1 sang hàng chục. Em đã cộng thêm 1 nhớ chưa?",
+        "Ví dụ: 36 + 25. Hàng đơn vị: 6 + 5 = 11, viết 1, nhớ 1. Hàng chục: 3 + 2 = 5, thêm 1 nhớ là 6. Vậy 36 + 25 = 61."
+      ]
+    },
+    {
+      "note": "fill right, plus",
+      "item": {
+        "left": "35",
+        "op": "+",
+        "right": "25",
+        "result": "50",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm số hạng chưa biết, em lấy 50 − 35 nhé.",
+        "Ví dụ: 20 + ? = 32. Em lấy 32 − 20 = 12. Thử lại: 20 + 12 = 32. Vậy số cần điền là 12."
+      ]
+    },
+    {
+      "note": "fill left, plus",
+      "item": {
+        "left": "15",
+        "op": "+",
+        "right": "35",
+        "result": "40",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm số hạng chưa biết, em lấy 40 − 35 nhé.",
+        "Ví dụ: ? + 12 = 32. Em lấy 32 − 12 = 20. Thử lại: 20 + 12 = 32. Vậy số cần điền là 20."
+      ]
+    },
+    {
+      "note": "fill right, minus",
+      "item": {
+        "left": "50",
+        "op": "-",
+        "right": "15",
+        "result": "30",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm số trừ, em lấy 50 − 30 nhé.",
+        "Ví dụ: 45 − ? = 33. Em lấy 45 − 33 = 12. Thử lại: 45 − 12 = 33. Vậy số cần điền là 12."
+      ]
+    },
+    {
+      "note": "fill left, minus",
+      "item": {
+        "left": "18",
+        "op": "-",
+        "right": "12",
+        "result": "30",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm số bị trừ, em lấy 30 + 12 nhé.",
+        "Ví dụ: ? − 15 = 23. Em lấy 23 + 15 = 38. Thử lại: 38 − 15 = 23. Vậy số cần điền là 38."
+      ]
+    },
+    {
+      "note": "fill right, times",
+      "item": {
+        "left": "6",
+        "op": "×",
+        "right": "8",
+        "result": "42",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm thừa số chưa biết, em lấy 42 : 6 nhé.",
+        "Ví dụ: 5 × ? = 40. Em lấy 40 : 5 = 8. Thử lại: 5 × 8 = 40. Vậy số cần điền là 8."
+      ]
+    },
+    {
+      "note": "fill left, times",
+      "item": {
+        "left": "7",
+        "op": "x",
+        "right": "6",
+        "result": "48",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm thừa số chưa biết, em lấy 48 : 6 nhé.",
+        "Ví dụ: ? × 7 = 21. Em lấy 21 : 7 = 3. Thử lại: 3 × 7 = 21. Vậy số cần điền là 3."
+      ]
+    },
+    {
+      "note": "fill right, divide",
+      "item": {
+        "left": "42",
+        "op": ":",
+        "right": "7",
+        "result": "7",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm số chia, em lấy 42 : 7 nhé.",
+        "Ví dụ: 18 : ? = 9. Em lấy 18 : 9 = 2. Thử lại: 18 : 2 = 9. Vậy số cần điền là 2."
+      ]
+    },
+    {
+      "note": "fill left, divide",
+      "item": {
+        "left": "57",
+        "op": ":",
+        "right": "8",
+        "result": "7",
+        "blank": "LEFT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em thử đặt số của em vào chỗ trống, rồi tính lại xem phép tính có đúng không nhé.",
+        "Muốn tìm số bị chia, em lấy 7 × 8 nhé.",
+        "Ví dụ: ? : 4 = 6. Em lấy 6 × 4 = 24. Thử lại: 24 : 4 = 6. Vậy số cần điền là 24."
+      ]
+    },
+    {
+      "note": "fill with an unknown sign: general hints",
+      "item": {
+        "left": "5",
+        "op": "?",
+        "right": "3",
+        "result": "8",
+        "blank": "RIGHT"
+      },
+      "type": "FILL_BLANK",
+      "expected": [
+        "Em đọc lại phép tính và tính lại thật chậm nhé.",
+        "Em làm lại từng bước. Xong rồi em thử lại bằng phép tính ngược nhé.",
+        "Em đặt số của em vào phép tính, rồi kiểm tra xem phép tính có đúng không nhé."
+      ]
+    },
+    {
+      "note": "compare, two-digit numbers",
+      "item": {
+        "left": "45",
+        "op": "<",
+        "right": "38",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": [
+        "Em so sánh hai số từ chữ số bên trái nhé. Nhớ: đầu nhọn của dấu > hoặc < luôn chỉ vào số bé hơn.",
+        "Em nhìn hàng chục: 45 có 4, 38 có 3. Em so sánh 4 và 3 nhé.",
+        "Ví dụ: so sánh 52 và 57. Hàng chục đều là 5. Hàng đơn vị: 2 bé hơn 7. Vậy 52 < 57."
+      ]
+    },
+    {
+      "note": "compare, different digit counts",
+      "item": {
+        "left": "105",
+        "op": "<",
+        "right": "98",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": [
+        "Em so sánh hai số từ chữ số bên trái nhé. Nhớ: đầu nhọn của dấu > hoặc < luôn chỉ vào số bé hơn.",
+        "Số 105 có 3 chữ số, số 98 có 2 chữ số. Số nào có nhiều chữ số hơn thì lớn hơn nhé.",
+        "Ví dụ: so sánh 4512 và 4521. Hàng nghìn và hàng trăm giống nhau. Hàng chục: 1 bé hơn 2. Vậy 4512 < 4521."
+      ]
+    },
+    {
+      "note": "compare, same left digits (big examples, skip 4512)",
+      "item": {
+        "left": "4512",
+        "op": ">",
+        "right": "4521",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": [
+        "Em so sánh hai số từ chữ số bên trái nhé. Nhớ: đầu nhọn của dấu > hoặc < luôn chỉ vào số bé hơn.",
+        "Các chữ số bên trái giống nhau. Em nhìn hàng chục: 4512 có 1, 4521 có 2. Em so sánh 1 và 2 nhé.",
+        "Ví dụ: so sánh 105 và 98. Số 105 có 3 chữ số, số 98 có 2 chữ số. Vậy 105 > 98."
+      ]
+    },
+    {
+      "note": "compare, equal numbers",
+      "item": {
+        "left": "45",
+        "op": "<",
+        "right": "45",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": [
+        "Em so sánh hai số từ chữ số bên trái nhé. Nhớ: đầu nhọn của dấu > hoặc < luôn chỉ vào số bé hơn.",
+        "Em so sánh từng chữ số của 45 và 45 nhé. Các chữ số có giống nhau hết không?",
+        "Ví dụ: so sánh 52 và 57. Hàng chục đều là 5. Hàng đơn vị: 2 bé hơn 7. Vậy 52 < 57."
+      ]
+    },
+    {
+      "note": "compare, differ at the 10th digit from the right",
+      "item": {
+        "left": "9000000000",
+        "op": "<",
+        "right": "1000000000",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": [
+        "Em so sánh hai số từ chữ số bên trái nhé. Nhớ: đầu nhọn của dấu > hoặc < luôn chỉ vào số bé hơn.",
+        "Em nhìn chữ số đầu tiên khác nhau: 9000000000 có 9, 1000000000 có 1. Em so sánh 9 và 1 nhé.",
+        "Ví dụ: so sánh 4512 và 4521. Hàng nghìn và hàng trăm giống nhau. Hàng chục: 1 bé hơn 2. Vậy 4512 < 4521."
+      ]
+    },
+    {
+      "note": "compare, negative number: general compare hints",
+      "item": {
+        "left": "-5",
+        "op": ">",
+        "right": "3",
+        "result": "",
+        "blank": "OP"
+      },
+      "type": "COMPARE",
+      "expected": [
+        "Em so sánh hai số từ chữ số bên trái nhé.",
+        "Số nào có nhiều chữ số hơn thì lớn hơn. Nếu bằng nhau, em so sánh từng hàng từ trái sang phải nhé.",
+        "Nhớ nhé: đầu nhọn của dấu > hoặc < luôn chỉ vào số bé hơn."
+      ]
+    },
+    {
+      "note": "compare with blank NONE uses OP",
+      "item": {
+        "left": "45",
+        "op": "<",
+        "right": "38",
+        "result": "",
+        "blank": "NONE"
+      },
+      "type": "COMPARE",
+      "expected": [
+        "Em so sánh hai số từ chữ số bên trái nhé. Nhớ: đầu nhọn của dấu > hoặc < luôn chỉ vào số bé hơn.",
+        "Em nhìn hàng chục: 45 có 4, 38 có 3. Em so sánh 4 và 3 nhé.",
+        "Ví dụ: so sánh 52 và 57. Hàng chục đều là 5. Hàng đơn vị: 2 bé hơn 7. Vậy 52 < 57."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,241 @@
+@file:OptIn(ExperimentalSerializationApi::class)
+
+package com.dong.homeworkbuddy.core.sync
+
+import com.dong.homeworkbuddy.core.ai.MathItem
+import com.dong.homeworkbuddy.core.ai.ReviewOrigin
+import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.feature.check.Outcome
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonClassDiscriminator
+import kotlinx.serialization.json.JsonElement
+
+// The sync, decision and bootstrap shapes of server/src/shared/api.ts. Field names, enum values and
+// nullability must be the same as there. `kind` is the type field of Decision and Change.
+
+/**
+ * The Json for every sync body. SyncApi encodes and decodes with it, and Backend only moves JsonElement.
+ * Why our own Json: nullable fields like PushRow.row must always be written ("row": null), and an
+ * optional field like DecisionItem.id must be left out when null. This must not depend on the Json
+ * settings of the Backend implementation.
+ */
+val SyncJson: Json = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = true
+    encodeDefaults = false
+}
+
+// ---------- Push ----------
+
+/**
+ * One outbox entry. [op] "U": [row] is the full SQLite row (values as stored, plus `_rowid`).
+ * [op] "D": [row] is JSON null. review_items rows carry only id + box + dueDate + lastResultCorrect + `_rowid`.
+ * [row] is a JsonElement (an object or JsonNull) so it is always written, also when it is null.
+ */
+@Serializable
+data class PushRow(val table: String, val id: String, val op: String, val seq: Long, val row: JsonElement)
+
+@Serializable
+data class PushRequest(val installId: String, val appVersion: String, val rows: List<PushRow>)
+
+/** Keys `${table}:${id}:${seq}` of the rows the server stored or ignored on purpose. */
+@Serializable
+data class PushAnswer(val acked: List<String>)
+
+fun ackKey(table: String, id: String, seq: Long): String = "$table:$id:$seq"
+
+// ---------- Changes (pull, decision answers) ----------
+
+@Serializable
+enum class DecidedStatus { READY, REJECTED }
+
+@Serializable
+enum class PatchStatus { CORRECT, INCORRECT }
+
+/** The fields of a tablet question that a help decision changes. Null confirmed* = keep the tablet's value. */
+@Serializable
+data class QuestionPatch(
+    val status: PatchStatus,
+    val outcome: Outcome?,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val confirmedAnswer: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val confirmedMath: MathItem? = null,
+    val messageForKid: String,
+    val hints: List<String>,
+)
+
+/** A review item as the tablet stores it after approval (ids from the server). */
+@Serializable
+data class ReviewItemDto(
+    val id: String,
+    val lessonId: String,
+    val profileId: String,
+    val position: Int,
+    val question: String,
+    val answer: String,
+    val hint: String,
+    val criteria: String,
+    val sourceQuote: String,
+    val origin: ReviewOrigin,
+    val box: Int,
+    /** Vietnam date as epoch day (same as the Room column). Null = not scheduled. */
+    val dueDate: Long?,
+    val lastResultCorrect: Boolean?,
+    val createdOrder: Long,
+)
+
+/** One applied decision (change_feed.payload). */
+@Serializable
+@JsonClassDiscriminator("kind")
+sealed interface Change {
+    @Serializable
+    @SerialName("LESSON_DECIDED")
+    data class LessonDecided(
+        val lessonId: String,
+        val status: DecidedStatus,
+        val title: String,
+        val subject: Subject,
+        /** Epoch millis. */
+        val reviewedAt: Long,
+        /** Empty when REJECTED. */
+        val items: List<ReviewItemDto>,
+    ) : Change
+
+    @Serializable
+    @SerialName("HELP_RESOLVED")
+    data class HelpResolved(
+        val helpId: String,
+        val questionId: String?,
+        val note: String,
+        /** Epoch millis. */
+        val resolvedAt: Long,
+        /** Null for a page-level request (no question). */
+        val questionPatch: QuestionPatch?,
+    ) : Change
+
+    @Serializable
+    @SerialName("PROFILE_UPDATED")
+    data class ProfileUpdated(val profileId: String, val nickname: String, val grade: Int) : Change
+
+    /** [salt] and [hash] are null after this tablet pulled past it once. */
+    @Serializable
+    @SerialName("PIN_SET")
+    data class PinSet(val salt: String?, val hash: String?, val iterations: Int) : Change
+}
+
+@Serializable
+data class ChangeEntry(val seq: Long, val decisionId: String, val change: Change)
+
+@Serializable
+data class PullAnswer(val changes: List<ChangeEntry>, val cursor: Long)
+
+// ---------- Decisions ----------
+
+/** The final item list of an approval. [id] = the server's draft item id, or null for a new item. */
+@Serializable
+data class DecisionItem(
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    val question: String,
+    val answer: String,
+    val hint: String,
+    val criteria: String,
+    val sourceQuote: String,
+    val origin: ReviewOrigin,
+)
+
+/**
+ * A parent decision made on the tablet (POST /api/device/decisions). `pin.set` is web only, so it is
+ * not here. Always encode it with `Decision.serializer()`, so the `kind` field is written.
+ */
+@Serializable
+@JsonClassDiscriminator("kind")
+sealed interface Decision {
+    /** UUID. The same id again = the same decision (the server answers the first result again). */
+    val decisionId: String
+
+    @Serializable
+    @SerialName("lesson.approve")
+    data class LessonApprove(
+        override val decisionId: String,
+        val lessonId: String,
+        val title: String,
+        val subject: Subject,
+        val items: List<DecisionItem>,
+    ) : Decision
+
+    @Serializable
+    @SerialName("lesson.reject")
+    data class LessonReject(override val decisionId: String, val lessonId: String) : Decision
+
+    @Serializable
+    @SerialName("help.correct")
+    data class HelpCorrect(override val decisionId: String, val helpId: String) : Decision
+
+    @Serializable
+    @SerialName("help.wrong")
+    data class HelpWrong(override val decisionId: String, val helpId: String, val note: String) : Decision
+
+    @Serializable
+    @SerialName("help.regrade")
+    data class HelpRegrade(override val decisionId: String, val helpId: String, val answer: String) : Decision
+
+    /** A request with no question (page-level): close it with a note. */
+    @Serializable
+    @SerialName("help.resolve_page")
+    data class HelpResolvePage(override val decisionId: String, val helpId: String, val note: String) : Decision
+
+    @Serializable
+    @SerialName("profile.update")
+    data class ProfileUpdate(
+        override val decisionId: String,
+        val profileId: String,
+        val nickname: String,
+        val grade: Int,
+    ) : Decision
+}
+
+/** 200 answer of POST /api/device/decisions. */
+@Serializable
+data class DecisionAnswer(
+    /** False only for help.regrade when the AI still cannot grade: nothing changed, the request stays OPEN. */
+    val applied: Boolean,
+    /** Null when [applied] is false. */
+    val change: ChangeEntry?,
+    /** For help.regrade with applied = false: the text to show. */
+    val message: String?,
+)
+
+/** 409 ALREADY_DECIDED body: the error envelope plus the decision that won. */
+@Serializable
+data class AlreadyDecidedBody(val code: String, val message: String, val winner: ChangeEntry)
+
+// ---------- Bootstrap ----------
+
+@Serializable
+data class BootstrapProfile(val id: String, val nickname: String, val grade: Int)
+
+/** A READY lesson. */
+@Serializable
+data class BootstrapLesson(
+    val id: String,
+    val profileId: String,
+    val subject: Subject,
+    val title: String,
+    val sourceText: String,
+    val extracted: Boolean,
+    val createdAt: Long,
+    val submittedAt: Long?,
+    val reviewedAt: Long?,
+)
+
+@Serializable
+data class BootstrapAnswer(
+    val profiles: List<BootstrapProfile>,
+    val lessons: List<BootstrapLesson>,
+    val items: List<ReviewItemDto>,
+    /** The latest change_feed seq. Saved as the pull cursor. */
+    val cursor: Long,
+)

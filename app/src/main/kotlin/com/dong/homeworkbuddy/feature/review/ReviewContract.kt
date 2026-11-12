@@ -16,8 +16,8 @@ import java.time.LocalDate
 // The contract for M3: "add a lesson" (child), "approve a lesson" (parent mode) and "review session" (child).
 // Built by three parts at the same time:
 // - data: RoomLessonRepository (implements LessonRepository and ReviewRepository), Room tables, migration 2 → 3
-// - logic: HomeworkAi implements LessonAi, AddLessonViewModel, ReviewViewModel, ParentViewModel (lessons),
-//   LessonNotifyWorker
+// - logic: HomeworkAi implements LessonAi, AddLessonViewModel, ReviewViewModel, ParentViewModel (lessons)
+//   (v2: the server sends the Telegram "cần duyệt" message after sync; the tablet no longer does)
 // - ui: KidMenuScreen, AddLessonScreen, ReviewScreen, LessonReviewScreen (parent), SpeechInput, navigation
 // Change this file only on purpose: all three parts depend on it.
 //
@@ -206,11 +206,6 @@ interface ReviewRepository {
 
     /** Sets completedAt. M4 counts completed sessions for the streak. */
     suspend fun completeSession(sessionId: String, at: Instant)
-}
-
-/** Starts the Telegram "cần duyệt" message for a lesson (WorkManager, unique work "lesson-<id>", KEEP). */
-fun interface LessonNotifyScheduler {
-    fun schedule(lessonId: String)
 }
 
 // ---------- Add a lesson (child) ----------

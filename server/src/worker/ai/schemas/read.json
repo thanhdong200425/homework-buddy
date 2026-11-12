@@ -1,0 +1,103 @@
+{
+  "type": "object",
+  "properties": {
+    "imageQuality": {
+      "type": "string",
+      "enum": [
+        "CLEAR",
+        "BLURRY",
+        "UNREADABLE"
+      ]
+    },
+    "passageText": {
+      "type": "string"
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "ARITHMETIC",
+              "FILL_BLANK",
+              "COMPARE",
+              "WORD_PROBLEM",
+              "READING",
+              "OTHER"
+            ]
+          },
+          "taskText": {
+            "type": "string"
+          },
+          "answerLines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "math": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string"
+              },
+              "right": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "blank": {
+                "type": "string",
+                "enum": [
+                  "LEFT",
+                  "OP",
+                  "RIGHT",
+                  "RESULT",
+                  "NONE"
+                ]
+              }
+            },
+            "required": [
+              "left",
+              "op",
+              "right",
+              "result",
+              "blank"
+            ],
+            "additionalProperties": false
+          },
+          "unsure": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "label",
+          "type",
+          "taskText",
+          "answerLines",
+          "math",
+          "unsure"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "imageQuality",
+    "passageText",
+    "questions"
+  ],
+  "additionalProperties": false
+}

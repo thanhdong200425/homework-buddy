@@ -90,6 +90,7 @@ import com.dong.homeworkbuddy.core.ai.MathItem
 import com.dong.homeworkbuddy.core.ai.QuestionType
 import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.sync.SyncNotice
 import com.dong.homeworkbuddy.feature.check.AttemptSource
 import com.dong.homeworkbuddy.feature.check.CheckQuestion
 import com.dong.homeworkbuddy.feature.check.HelpReason
@@ -121,6 +122,9 @@ private const val PIN_MAX = 6
 
 /** A short nickname fits on the profile card and in the Telegram message. */
 private const val NICKNAME_MAX = 20
+
+/** The server takes notes and regrade answers of at most 500 characters (server/src/shared/api.ts). */
+private const val TEXT_MAX = 500
 
 private val MATH_TYPES = setOf(QuestionType.ARITHMETIC, QuestionType.FILL_BLANK, QuestionType.COMPARE)
 
@@ -465,6 +469,9 @@ private fun HomeStep(state: ParentUiState, actions: ParentActions, onClose: () -
                 Text("Đóng")
             }
         }
+        state.notices.forEach { notice ->
+            NoticeBanner(notice, enabled = !state.busy, onDismiss = { actions.onDismissNotice(notice.id) })
+        }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             // One list for both sections, so they scroll together.
             LazyColumn(Modifier.weight(1.6f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -497,6 +504,28 @@ private fun HomeStep(state: ParentUiState, actions: ParentActions, onClose: () -
                 StatsCard(state.stats, Modifier.fillMaxWidth())
                 SpeechStatusCard(Modifier.fillMaxWidth())
             }
+        }
+    }
+}
+
+/** v2: a note about sync, for example "Bài này đã được xử lý trên web". It stays until "Đã xem". */
+@Composable
+private fun NoticeBanner(notice: SyncNotice, enabled: Boolean, onDismiss: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Filled.Info, contentDescription = null)
+            Text(notice.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(formatTimeDate(notice.at), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onDismiss, enabled = enabled) { Text("Đã xem") }
         }
     }
 }
@@ -871,7 +900,7 @@ private fun QuestionDecision(requestId: String, question: CheckQuestion, busy: B
             HorizontalDivider()
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = { note = it.take(TEXT_MAX) },
                 label = { Text("Ghi chú cho em (khi bấm Sai)") },
                 supportingText = { Text("Em sẽ đọc ghi chú này. Không bắt buộc.") },
                 minLines = 2,
@@ -935,7 +964,7 @@ private fun RegradeEditor(
         } else {
             OutlinedTextField(
                 value = answer,
-                onValueChange = { answer = it },
+                onValueChange = { answer = it.take(TEXT_MAX) },
                 label = { Text("Chữ em viết thật") },
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
@@ -1013,7 +1042,7 @@ private fun PageDecision(request: HelpRequest, busy: Boolean, actions: ParentAct
             )
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = { note = it.take(TEXT_MAX) },
                 label = { Text("Ghi chú cho em (không bắt buộc)") },
                 minLines = 2,
                 modifier = Modifier.fillMaxWidth(),
@@ -1206,6 +1235,7 @@ private object PreviewParentActions : ParentActions {
     override fun onOpenAiLog() = Unit
     override fun onBack() = Unit
     override fun onDismissMessage() = Unit
+    override fun onDismissNotice(noticeId: String) = Unit
     override fun onOpenLesson(lessonId: String) = Unit
     override fun onApproveLesson(lessonId: String, title: String, subject: Subject, items: List<ReviewItemDraft>) = Unit
     override fun onRejectLesson(lessonId: String) = Unit

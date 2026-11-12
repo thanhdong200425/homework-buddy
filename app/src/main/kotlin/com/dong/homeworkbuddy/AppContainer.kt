@@ -5,15 +5,29 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
-import com.dong.homeworkbuddy.core.ai.AssetPromptSource
-import com.dong.homeworkbuddy.core.ai.ClaudeClient
 import com.dong.homeworkbuddy.core.ai.HomeworkAi
 import com.dong.homeworkbuddy.core.ai.ImagePreparer
-import com.dong.homeworkbuddy.core.ai.createAnthropicClient
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.common.ErrorReporter
+import com.dong.homeworkbuddy.core.common.map
 import com.dong.homeworkbuddy.core.data.AppDatabase
 import com.dong.homeworkbuddy.core.data.RoomAiCallLogger
+import com.dong.homeworkbuddy.core.remote.Backend
+import com.dong.homeworkbuddy.core.remote.OkHttpBackend
+import com.dong.homeworkbuddy.core.remote.PhotoUploads
+import com.dong.homeworkbuddy.core.sync.Bootstrap
+import com.dong.homeworkbuddy.core.sync.JpegSource
+import com.dong.homeworkbuddy.core.sync.PinSink
+import com.dong.homeworkbuddy.core.sync.PullApplier
+import com.dong.homeworkbuddy.core.sync.RoomErrorReporter
+import com.dong.homeworkbuddy.core.sync.RoomPhotoUploads
+import com.dong.homeworkbuddy.core.sync.RoomSyncNotices
+import com.dong.homeworkbuddy.core.sync.RoomSyncStore
+import com.dong.homeworkbuddy.core.sync.SyncApi
+import com.dong.homeworkbuddy.core.sync.SyncEngine
+import com.dong.homeworkbuddy.core.sync.SyncScheduler
+import com.dong.homeworkbuddy.core.sync.WorkManagerSyncQueue
 import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.core.time.SystemAppClock
 import com.dong.homeworkbuddy.feature.character.RoomStreakSource
@@ -28,21 +42,18 @@ import com.dong.homeworkbuddy.feature.help.HelpRepository
 import com.dong.homeworkbuddy.feature.help.ParentDataSource
 import com.dong.homeworkbuddy.feature.help.RoomHelpRepository
 import com.dong.homeworkbuddy.feature.help.RoomParentDataSource
-import com.dong.homeworkbuddy.feature.help.TelegramNotifier
-import com.dong.homeworkbuddy.feature.help.WorkManagerHelpScheduler
+import com.dong.homeworkbuddy.feature.parent.ParentSync
 import com.dong.homeworkbuddy.feature.parent.ParentViewModel
 import com.dong.homeworkbuddy.feature.parent.PinStore
 import com.dong.homeworkbuddy.feature.review.AddLessonViewModel
-import com.dong.homeworkbuddy.feature.review.LessonNotifyScheduler
 import com.dong.homeworkbuddy.feature.review.ReviewViewModel
 import com.dong.homeworkbuddy.feature.review.RoomLessonRepository
-import com.dong.homeworkbuddy.feature.review.WorkManagerLessonScheduler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
 
 /** Holds the app's long-lived objects. Add each new dependency here, not in a global object. */
 class AppContainer(private val context: Context) {
@@ -53,23 +64,60 @@ class AppContainer(private val context: Context) {
 
     val aiLogger: RoomAiCallLogger by lazy { RoomAiCallLogger(database.aiCallLogDao()) }
 
-    val hasClaudeKey: Boolean = BuildConfig.CLAUDE_API_KEY.isNotBlank()
-    val hasTelegramConfig: Boolean =
-        BuildConfig.TELEGRAM_BOT_TOKEN.isNotBlank() && BuildConfig.TELEGRAM_CHAT_ID.isNotBlank()
+    /** Background work that is not tied to a screen (sync loop, crash import). */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    val homeworkAi: HomeworkAi by lazy {
-        // No key: HomeworkAi returns MissingConfig, and the SDK client is never built.
-        val claude = if (hasClaudeKey) {
-            val baseUrl = BuildConfig.CLAUDE_BASE_URL.ifBlank { null } // only set in debug, for the mock server
-            ClaudeClient(createAnthropicClient(BuildConfig.CLAUDE_API_KEY, baseUrl), aiLogger, clock = { clock.now() })
-        } else {
-            null
-        }
-        HomeworkAi(ai = claude, prompts = AssetPromptSource(context), json = json)
+    /** The only HTTP path to our Cloudflare Worker (v2). The app never calls Claude or Telegram itself. */
+    val backend: Backend by lazy {
+        OkHttpBackend(OkHttpBackend.httpClient(), BuildConfig.SERVER_URL, BuildConfig.DEVICE_TOKEN)
     }
 
+    val photoUploads: PhotoUploads by lazy { RoomPhotoUploads(database.photoUploadDao(), clock) }
+
+    val errorReporter: ErrorReporter by lazy {
+        RoomErrorReporter(database.appEventDao(), clock, BuildConfig.VERSION_NAME)
+    }
+
+    val homeworkAi: HomeworkAi by lazy { HomeworkAi(backend, photoUploads, aiLogger, errorReporter, clock) }
+
+    // ---------- v2 sync ----------
+
+    val syncApi: SyncApi by lazy { SyncApi(backend) }
+
+    private val syncStore: RoomSyncStore by lazy { RoomSyncStore(database, json) }
+
+    val pullApplier: PullApplier by lazy {
+        PullApplier(
+            syncStore,
+            PinSink { salt, hash, iterations ->
+                pinStore.setHash(salt, hash, iterations)
+            },
+            errorReporter,
+        )
+    }
+
+    val syncEngine: SyncEngine by lazy {
+        SyncEngine(
+            store = syncStore,
+            remote = syncApi,
+            uploads = photoUploads,
+            jpegs = JpegSource { file -> imagePrep.prepare(file).map { it.jpeg } },
+            filesDir = context.filesDir,
+            applier = pullApplier,
+            reporter = errorReporter,
+            appVersion = BuildConfig.VERSION_NAME,
+        )
+    }
+
+    val syncScheduler: SyncScheduler by lazy {
+        SyncScheduler(database.syncDao().outboxCountFlow(), WorkManagerSyncQueue(context), syncEngine, appScope)
+    }
+
+    val syncNotices: RoomSyncNotices by lazy { RoomSyncNotices(database.syncNoticeDao()) }
+
     val checkRepository: CheckRepository by lazy {
-        RoomCheckRepository(database, context.filesDir, json, clock = clock)
+        // Bootstrap first: after a reinstall the server gives back the same profiles (no duplicate kids).
+        RoomCheckRepository(database, context.filesDir, json, clock = clock, bootstrap = Bootstrap(syncApi, syncStore))
     }
 
     /** ImagePreparer throws on a broken file; here it becomes an error value. Runs off the main thread. */
@@ -96,16 +144,11 @@ class AppContainer(private val context: Context) {
 
     val pinStore: PinStore by lazy { PinStore(parentPrefs, now = { clock.now() }) }
 
-    /** Saves a HelpRequest in Room, then WorkManager sends the Telegram message (retried when offline). */
-    val helpRequester: HelpRequester by lazy {
-        DefaultHelpRequester(helpRepository, WorkManagerHelpScheduler(context), clock)
-    }
+    /** Saves a HelpRequest in Room. The sync sends it to the server, and the server sends Telegram. */
+    val helpRequester: HelpRequester by lazy { DefaultHelpRequester(helpRepository, clock) }
 
     /** M3: lessons and review sessions. One class implements LessonRepository and ReviewRepository. */
     val lessonRepository: RoomLessonRepository by lazy { RoomLessonRepository(database, context.filesDir, clock) }
-
-    /** WorkManager sends the Telegram "cần duyệt" message for a new lesson (retried when offline). */
-    val lessonNotifyScheduler: LessonNotifyScheduler by lazy { WorkManagerLessonScheduler(context) }
 
     /** M4: the finished check and review sessions of a child, for the streak. */
     val streakSource: StreakSource by lazy { RoomStreakSource(database) }
@@ -116,10 +159,13 @@ class AppContainer(private val context: Context) {
         helpRepository = helpRepository,
         checkRepository = checkRepository,
         parentData = parentData,
-        ai = homeworkAi,
         lessonRepository = lessonRepository,
         lessonAi = homeworkAi,
         imagePrep = imagePrep,
+        decisions = syncApi,
+        changes = pullApplier,
+        notices = syncNotices,
+        sync = ParentSync { syncScheduler.syncNow() },
         clock = clock,
     )
 
@@ -128,7 +174,6 @@ class AppContainer(private val context: Context) {
         repo = lessonRepository,
         ai = homeworkAi,
         imagePrep = imagePrep,
-        notify = lessonNotifyScheduler,
         clock = clock,
     )
 
@@ -150,12 +195,4 @@ class AppContainer(private val context: Context) {
         clock = clock,
         streak = streakSource,
     )
-
-    private val okHttp: OkHttpClient by lazy {
-        OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
-    }
-
-    val telegram: TelegramNotifier by lazy {
-        TelegramNotifier(okHttp, BuildConfig.TELEGRAM_BOT_TOKEN, BuildConfig.TELEGRAM_CHAT_ID)
-    }
 }

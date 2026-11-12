@@ -1,6 +1,527 @@
 // OWNER: server-sync. Mounted at /api/web (session required): kids, history, stats, lessons, help,
-// profiles, pin, devices, ai usage.
-import { Hono } from "hono";
+// profiles, pin, devices, ai usage. Shapes: src/shared/web-api.ts. Auth (/auth/*) and GET /photos/:id
+// belong to server-core. Every write is a decision: applyDecision with source "web".
+import { asc, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
+import { Hono, type Context } from "hono";
+import { z } from "zod";
+import type { Decision, ReviewItemDto } from "../../shared/api";
+import {
+  type AppEventList,
+  type CheckSessionDetail,
+  type HelpDetail,
+  type HelpList,
+  type LessonDetail,
+  type LessonList,
+  type LessonSummary,
+  type Overview,
+  type ProfileList,
+  type ReviewSessionDetail,
+  type SessionList,
+  WebApproveRequest,
+  WebHelpCorrect,
+  WebHelpRegrade,
+  WebHelpResolvePage,
+  WebHelpWrong,
+  WebPinSet,
+  WebProfileUpdate,
+  WebRejectRequest,
+} from "../../shared/web-api";
+import { listDevices, revokeDevice } from "../auth/devices";
+import type { Db } from "../db/client";
+import {
+  appEvents,
+  attempts,
+  checkSessions,
+  devices,
+  helpRequests,
+  lessonDrafts,
+  lessonPages,
+  lessons,
+  photos,
+  profiles,
+  questions,
+  reviewAttempts,
+  reviewItems,
+  reviewSessions,
+} from "../db/schema";
+import { answerDecision } from "../decisions";
 import type { AppEnv } from "../env";
+import { fail } from "../http/errors";
+import { aiUsage, doneDaysByProfile, kidStats, overviewRows, sessionSummaries, vnDay } from "../stats/queries";
+import { currentStreak } from "../stats/streak";
+import { readJson } from "../sync/routes";
+import {
+  type HelpWithName,
+  helpResult,
+  helpSummary,
+  isoOrNull,
+  mathCheckOf,
+  patchOf,
+  photoRefs,
+  photoUrl,
+  questionView,
+} from "./views";
+
+type Out<T extends z.ZodType> = z.infer<T>;
+
+const MAX_BODY_BYTES = 64 * 1024;
+/** Upper bound for list endpoints without paging (lessons, help): keeps the answer small. */
+const LIST_CAP = 200;
+
+const LessonStatusQuery = z.enum(["PENDING_REVIEW", "READY", "REJECTED"]);
+const HelpStatusQuery = z.enum(["OPEN", "RESOLVED"]);
 
 export const webRoutes = new Hono<AppEnv>();
+
+// ---------------------------------------------------------------------------------------------
+// Overview, history, stats
+// ---------------------------------------------------------------------------------------------
+
+webRoutes.get("/overview", async (c) => {
+  const db = c.var.db;
+  const [kids, doneDays, deviceList] = await Promise.all([overviewRows(db), doneDaysByProfile(db), listDevices(db)]);
+  const today = vnDay(c.var.now());
+  const answer: Out<typeof Overview> = {
+    kids: kids.map((k) => {
+      const days = doneDays.get(k.id) ?? new Set<string>();
+      return {
+        profileId: k.id,
+        nickname: k.nickname,
+        grade: k.grade,
+        streakDays: currentStreak(days, today),
+        doneToday: days.has(today),
+        lastSessionAt: k.last_session_at,
+        pendingLessons: k.pending_lessons,
+        openHelp: k.open_help,
+      };
+    }),
+    devices: deviceList,
+  };
+  return c.json(answer);
+});
+
+webRoutes.get("/kids/:profileId/sessions", async (c) => {
+  const limit = intQuery(c, "limit", 20, 1, 100);
+  const beforeRaw = c.req.query("before");
+  const before = beforeRaw === undefined ? null : new Date(beforeRaw);
+  if (limit === null || (before !== null && Number.isNaN(before.getTime()))) {
+    return fail(c, "INVALID_BODY", "Bad before or limit");
+  }
+  const profileId = c.req.param("profileId");
+  if (!(await profileExists(c.var.db, profileId))) return fail(c, "NOT_FOUND", "Unknown profile");
+  const sessions = await sessionSummaries(c.var.db, profileId, before, limit);
+  const last = sessions[sessions.length - 1];
+  const answer: Out<typeof SessionList> = {
+    sessions,
+    // A full page may have more after it. The next page asks for sessions that started before this one.
+    nextBefore: sessions.length === limit && last ? last.startedAt : null,
+  };
+  return c.json(answer);
+});
+
+webRoutes.get("/kids/:profileId/stats", async (c) => {
+  const weeks = intQuery(c, "weeks", 8, 1, 52);
+  if (weeks === null) return fail(c, "INVALID_BODY", "Bad weeks");
+  const profileId = c.req.param("profileId");
+  if (!(await profileExists(c.var.db, profileId))) return fail(c, "NOT_FOUND", "Unknown profile");
+  return c.json(await kidStats(c.var.db, profileId, weeks, c.var.now()));
+});
+
+webRoutes.get("/check-sessions/:id", async (c) => {
+  const db = c.var.db;
+  const id = c.req.param("id");
+  const sessionQuestions = db.select({ id: questions.id }).from(questions).where(eq(questions.sessionId, id));
+  const [sessionRows, photoRows, questionRows, attemptRows, helps] = await Promise.all([
+    db
+      .select({ s: checkSessions, nickname: profiles.nickname })
+      .from(checkSessions)
+      .innerJoin(profiles, eq(profiles.id, checkSessions.profileId))
+      .where(eq(checkSessions.id, id)),
+    db.select({ id: photos.id, kind: photos.kind, syncedAt: photos.syncedAt }).from(photos).where(eq(photos.sessionId, id)),
+    db.select().from(questions).where(eq(questions.sessionId, id)).orderBy(asc(questions.questionIndex), asc(questions.id)),
+    db
+      .select({ a: attempts })
+      .from(attempts)
+      .innerJoin(questions, eq(questions.id, attempts.questionId))
+      .where(eq(questions.sessionId, id))
+      .orderBy(asc(attempts.at), asc(attempts.id)),
+    helpRows(db, or(eq(helpRequests.sessionId, id), inArray(helpRequests.questionId, sessionQuestions)) as SQL),
+  ]);
+  const session = sessionRows[0];
+  if (!session) return fail(c, "NOT_FOUND", "Unknown session");
+
+  const questionIds = new Set(questionRows.map((q) => q.id));
+  const latestHelp = new Map<string, HelpWithName>();
+  const pageHelp: HelpWithName[] = [];
+  for (const h of helps) {
+    // helps are newest first, so the first one per question is the latest.
+    if (h.questionId !== null && questionIds.has(h.questionId)) {
+      if (!latestHelp.has(h.questionId)) latestHelp.set(h.questionId, h);
+    } else {
+      pageHelp.push(h);
+    }
+  }
+  const attemptsOf = new Map<string, (typeof attemptRows)[number]["a"][]>();
+  for (const { a } of attemptRows) attemptsOf.set(a.questionId, [...(attemptsOf.get(a.questionId) ?? []), a]);
+
+  const answer: Out<typeof CheckSessionDetail> = {
+    id: session.s.id,
+    profileId: session.s.profileId,
+    nickname: session.nickname,
+    startedAt: session.s.startedAt.toISOString(),
+    completedAt: isoOrNull(session.s.completedAt),
+    photos: photoRefs(photoRows),
+    questions: questionRows.map((q) => questionView(q, attemptsOf.get(q.id) ?? [], latestHelp.get(q.id) ?? null)),
+    pageHelp: pageHelp.map(helpResult),
+  };
+  return c.json(answer);
+});
+
+webRoutes.get("/review-sessions/:id", async (c) => {
+  const db = c.var.db;
+  const id = c.req.param("id");
+  const [sessionRows, rows] = await Promise.all([
+    db
+      .select({ s: reviewSessions, nickname: profiles.nickname })
+      .from(reviewSessions)
+      .innerJoin(profiles, eq(profiles.id, reviewSessions.profileId))
+      .where(eq(reviewSessions.id, id)),
+    db
+      .select({ ra: reviewAttempts, question: reviewItems.question, expected: reviewItems.answer, lessonTitle: lessons.title })
+      .from(reviewAttempts)
+      .leftJoin(reviewItems, eq(reviewItems.id, reviewAttempts.itemId))
+      .leftJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+      .where(eq(reviewAttempts.sessionId, id))
+      .orderBy(asc(reviewAttempts.at), asc(reviewAttempts.id)),
+  ]);
+  const session = sessionRows[0];
+  if (!session) return fail(c, "NOT_FOUND", "Unknown session");
+  type Attempt = Out<typeof ReviewSessionDetail>["attempts"][number];
+  const answer: Out<typeof ReviewSessionDetail> = {
+    id: session.s.id,
+    profileId: session.s.profileId,
+    nickname: session.nickname,
+    startedAt: session.s.startedAt.toISOString(),
+    completedAt: isoOrNull(session.s.completedAt),
+    attempts: rows.map((r) => ({
+      id: r.ra.id,
+      itemId: r.ra.itemId,
+      lessonTitle: r.lessonTitle,
+      question: r.question,
+      expectedAnswer: r.expected,
+      answer: r.ra.answer,
+      source: r.ra.source as Attempt["source"],
+      verdict: r.ra.verdict as Attempt["verdict"],
+      note: r.ra.note,
+      at: r.ra.at.toISOString(),
+    })),
+  };
+  return c.json(answer);
+});
+
+webRoutes.get("/ai-usage", async (c) => {
+  const days = intQuery(c, "days", 30, 1, 366);
+  if (days === null) return fail(c, "INVALID_BODY", "Bad days");
+  return c.json(await aiUsage(c.var.db, c.env, days, c.var.now()));
+});
+
+webRoutes.get("/app-events", async (c) => {
+  const limit = intQuery(c, "limit", 100, 1, 500);
+  if (limit === null) return fail(c, "INVALID_BODY", "Bad limit");
+  const rows = await c.var.db.select().from(appEvents).orderBy(desc(appEvents.at), desc(appEvents.id)).limit(limit);
+  type Event = Out<typeof AppEventList>["events"][number];
+  const answer: Out<typeof AppEventList> = {
+    events: rows.map((e) => ({
+      id: e.id,
+      profileId: e.profileId,
+      kind: e.kind as Event["kind"],
+      detail: e.detail,
+      appVersion: e.appVersion,
+      at: e.at.toISOString(),
+    })),
+  };
+  return c.json(answer);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Lessons
+// ---------------------------------------------------------------------------------------------
+
+/** Lesson columns + nickname + counts. itemCount: final items when READY, else the AI proposals. */
+function lessonSelect(db: Db) {
+  return db
+    .select({
+      l: lessons,
+      nickname: profiles.nickname,
+      deviceName: devices.name,
+      pageCount: sql<number>`(SELECT count(*) FROM ${lessonPages} WHERE ${lessonPages.lessonId} = ${lessons.id})::int`,
+      itemCount: sql<number>`(CASE WHEN ${lessons.status} = 'READY'
+        THEN (SELECT count(*) FROM ${reviewItems} WHERE ${reviewItems.lessonId} = ${lessons.id})
+        ELSE COALESCE(jsonb_array_length(${lessonDrafts.items}), 0) END)::int`,
+    })
+    .from(lessons)
+    .innerJoin(profiles, eq(profiles.id, lessons.profileId))
+    .leftJoin(lessonDrafts, eq(lessonDrafts.lessonId, lessons.id))
+    .leftJoin(devices, sql`${devices.id}::text = ${lessons.decidedBy}`);
+}
+
+type LessonRow = Awaited<ReturnType<ReturnType<typeof lessonSelect>["where"]>>[number];
+
+function lessonSummary(r: LessonRow): Out<typeof LessonSummary> {
+  return {
+    id: r.l.id,
+    profileId: r.l.profileId,
+    nickname: r.nickname,
+    subject: r.l.subject as Out<typeof LessonSummary>["subject"],
+    title: r.l.title,
+    status: r.l.status as Out<typeof LessonSummary>["status"],
+    extracted: r.l.extracted,
+    submittedAt: isoOrNull(r.l.submittedAt),
+    pageCount: Number(r.pageCount),
+    itemCount: Number(r.itemCount),
+  };
+}
+
+webRoutes.get("/lessons", async (c) => {
+  const status = LessonStatusQuery.safeParse(c.req.query("status") ?? "PENDING_REVIEW");
+  if (!status.success) return fail(c, "INVALID_BODY", "Bad status");
+  const rows = await lessonSelect(c.var.db)
+    .where(eq(lessons.status, status.data))
+    .orderBy(sql`${lessons.submittedAt} DESC NULLS LAST`, desc(lessons.createdAt), asc(lessons.id))
+    .limit(LIST_CAP);
+  const answer: Out<typeof LessonList> = { lessons: rows.map(lessonSummary) };
+  return c.json(answer);
+});
+
+webRoutes.get("/lessons/:id", async (c) => {
+  const db = c.var.db;
+  const id = c.req.param("id");
+  const [rows, pageRows, draftRows, itemRows] = await Promise.all([
+    lessonSelect(db).where(eq(lessons.id, id)),
+    db.select({ id: lessonPages.id }).from(lessonPages).where(eq(lessonPages.lessonId, id)).orderBy(asc(lessonPages.pageOrder), asc(lessonPages.id)),
+    db.select().from(lessonDrafts).where(eq(lessonDrafts.lessonId, id)),
+    db.select().from(reviewItems).where(eq(reviewItems.lessonId, id)).orderBy(asc(reviewItems.position), asc(reviewItems.id)),
+  ]);
+  const row = rows[0];
+  if (!row) return fail(c, "NOT_FOUND", "Unknown lesson");
+  const draft = draftRows[0];
+  type Detail = Out<typeof LessonDetail>;
+  const answer: Detail = {
+    lesson: {
+      ...lessonSummary(row),
+      sourceText: row.l.sourceText,
+      reviewedAt: isoOrNull(row.l.reviewedAt),
+      decidedBy: row.l.decidedBy === null ? null : (row.deviceName ?? row.l.decidedBy),
+    },
+    pages: pageRows.map((p) => ({ id: p.id, url: photoUrl(p.id) })),
+    // AI proposals only while the parent still has to decide, and only for a lesson the AI read.
+    draft:
+      row.l.status === "PENDING_REVIEW" && row.l.extracted && draft
+        ? { imageQuality: draft.imageQuality as NonNullable<Detail["draft"]>["imageQuality"], items: draft.items as NonNullable<Detail["draft"]>["items"] }
+        : null,
+    items: row.l.status === "READY" ? itemRows.map(reviewItemDto) : [],
+  };
+  return c.json(answer);
+});
+
+webRoutes.post("/lessons/:id/approve", async (c) => {
+  const body = await bodyOf(c, WebApproveRequest);
+  if (!body) return fail(c, "INVALID_BODY", "Bad approve body");
+  return answerDecision(c, { kind: "lesson.approve", lessonId: c.req.param("id"), ...body }, "web");
+});
+
+webRoutes.post("/lessons/:id/reject", async (c) => {
+  const body = await bodyOf(c, WebRejectRequest);
+  if (!body) return fail(c, "INVALID_BODY", "Bad reject body");
+  return answerDecision(c, { kind: "lesson.reject", lessonId: c.req.param("id"), decisionId: body.decisionId }, "web");
+});
+
+function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
+  return {
+    id: r.id,
+    lessonId: r.lessonId,
+    profileId: r.profileId,
+    position: r.position,
+    question: r.question,
+    answer: r.answer,
+    hint: r.hint,
+    criteria: r.criteria,
+    sourceQuote: r.sourceQuote,
+    origin: r.origin as ReviewItemDto["origin"],
+    box: r.box,
+    dueDate: r.dueDate === null ? null : Math.round(Date.parse(`${r.dueDate}T00:00:00Z`) / 86_400_000),
+    lastResultCorrect: r.lastResultCorrect,
+    createdOrder: r.createdOrder,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Help requests
+// ---------------------------------------------------------------------------------------------
+
+webRoutes.get("/help", async (c) => {
+  const status = HelpStatusQuery.safeParse(c.req.query("status") ?? "OPEN");
+  if (!status.success) return fail(c, "INVALID_BODY", "Bad status");
+  const rows = await c.var.db
+    .select({ h: helpRequests, nickname: profiles.nickname, label: questions.label, type: questions.type })
+    .from(helpRequests)
+    .innerJoin(profiles, eq(profiles.id, helpRequests.profileId))
+    .leftJoin(questions, eq(questions.id, helpRequests.questionId))
+    .where(eq(helpRequests.status, status.data))
+    .orderBy(desc(helpRequests.createdAt), asc(helpRequests.id))
+    .limit(LIST_CAP);
+  const answer: Out<typeof HelpList> = {
+    requests: rows.map((r) =>
+      helpSummary(r.h, r.nickname, r.label !== null && r.type !== null ? { label: r.label, type: r.type } : null),
+    ),
+  };
+  return c.json(answer);
+});
+
+webRoutes.get("/help/:id", async (c) => {
+  const db = c.var.db;
+  const id = c.req.param("id");
+  const [found] = await db
+    .select({ h: helpRequests, nickname: profiles.nickname, grade: profiles.grade, deviceName: devices.name })
+    .from(helpRequests)
+    .innerJoin(profiles, eq(profiles.id, helpRequests.profileId))
+    .leftJoin(devices, sql`${devices.id}::text = ${helpRequests.decidedBy}`)
+    .where(eq(helpRequests.id, id));
+  if (!found) return fail(c, "NOT_FOUND", "Unknown help request");
+  const h: HelpWithName = { ...found.h, decidedByName: decidedName(found.h.decidedBy, found.deviceName) };
+
+  const [questionRows, attemptRows, photoRows] = await Promise.all([
+    h.questionId === null ? Promise.resolve([]) : db.select().from(questions).where(eq(questions.id, h.questionId)),
+    h.questionId === null
+      ? Promise.resolve([])
+      : db.select().from(attempts).where(eq(attempts.questionId, h.questionId)).orderBy(asc(attempts.at), asc(attempts.id)),
+    h.sessionId === null
+      ? Promise.resolve([])
+      : db.select({ id: photos.id, kind: photos.kind, syncedAt: photos.syncedAt }).from(photos).where(eq(photos.sessionId, h.sessionId)),
+  ]);
+  const question = questionRows[0] ?? null;
+  const summary = helpSummary(h, found.nickname, question);
+  const answer: Out<typeof HelpDetail> = {
+    request: {
+      ...summary,
+      sessionId: h.sessionId,
+      note: h.note,
+      verdict: h.verdict as "CORRECT" | "INCORRECT" | null,
+      questionPatch: patchOf(h.questionPatch),
+      decidedBy: h.decidedByName,
+      resolvedAt: isoOrNull(h.resolvedAt),
+    },
+    grade: found.grade,
+    question: question ? questionView(question, attemptRows, h) : null,
+    photos: photoRefs(photoRows),
+    mathCheck: question ? mathCheckOf(question) : null,
+  };
+  return c.json(answer);
+});
+
+webRoutes.post("/help/:id/correct", async (c) => {
+  const body = await bodyOf(c, WebHelpCorrect);
+  if (!body) return fail(c, "INVALID_BODY", "Bad body");
+  return decide(c, { kind: "help.correct", helpId: c.req.param("id"), decisionId: body.decisionId });
+});
+
+webRoutes.post("/help/:id/wrong", async (c) => {
+  const body = await bodyOf(c, WebHelpWrong);
+  if (!body) return fail(c, "INVALID_BODY", "Bad body");
+  return decide(c, { kind: "help.wrong", helpId: c.req.param("id"), ...body });
+});
+
+webRoutes.post("/help/:id/regrade", async (c) => {
+  const body = await bodyOf(c, WebHelpRegrade);
+  if (!body) return fail(c, "INVALID_BODY", "Bad body");
+  return decide(c, { kind: "help.regrade", helpId: c.req.param("id"), ...body });
+});
+
+webRoutes.post("/help/:id/resolve-page", async (c) => {
+  const body = await bodyOf(c, WebHelpResolvePage);
+  if (!body) return fail(c, "INVALID_BODY", "Bad body");
+  return decide(c, { kind: "help.resolve_page", helpId: c.req.param("id"), ...body });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Settings: profiles, PIN, devices
+// ---------------------------------------------------------------------------------------------
+
+webRoutes.get("/profiles", async (c) => {
+  const rows = await c.var.db
+    .select({ id: profiles.id, nickname: profiles.nickname, grade: profiles.grade })
+    .from(profiles)
+    .orderBy(asc(profiles.nickname), asc(profiles.id));
+  const answer: Out<typeof ProfileList> = { profiles: rows };
+  return c.json(answer);
+});
+
+webRoutes.patch("/profiles/:id", async (c) => {
+  const body = await bodyOf(c, WebProfileUpdate);
+  if (!body) return fail(c, "INVALID_BODY", "Bad profile body");
+  return decide(c, { kind: "profile.update", profileId: c.req.param("id"), ...body });
+});
+
+webRoutes.put("/pin", async (c) => {
+  const body = await bodyOf(c, WebPinSet);
+  if (!body) return fail(c, "INVALID_BODY", "Bad PIN body");
+  return decide(c, { kind: "pin.set", ...body });
+});
+
+webRoutes.get("/devices", async (c) => c.json({ devices: await listDevices(c.var.db) }));
+
+webRoutes.post("/devices/:id/revoke", async (c) => {
+  const id = c.req.param("id");
+  // devices.id is a uuid column: another text would be a Postgres error, so it is simply unknown.
+  if (!z.uuid().safeParse(id).success) return fail(c, "NOT_FOUND", "Unknown device");
+  const done = await revokeDevice(c.var.db, id, c.var.now());
+  if (!done) return fail(c, "NOT_FOUND", "Unknown device");
+  return c.body(null, 204);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
+
+function decide(c: Context<AppEnv>, decision: Decision) {
+  return answerDecision(c, decision, "web");
+}
+
+/** Body checked with a web-api.ts schema. null = not JSON, too large, or the wrong shape. */
+async function bodyOf<T extends z.ZodType>(c: Context<AppEnv>, schema: T): Promise<z.infer<T> | null> {
+  const body = await readJson(c.req.raw, MAX_BODY_BYTES);
+  if (!body.ok) return null;
+  const parsed = schema.safeParse(body.value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** An integer query parameter in [min, max]; [def] when missing; null when invalid. */
+function intQuery(c: Context<AppEnv>, name: string, def: number, min: number, max: number): number | null {
+  const raw = c.req.query(name);
+  if (raw === undefined || raw === "") return def;
+  if (!/^\d{1,6}$/.test(raw)) return null;
+  const value = Number(raw);
+  return value >= min && value <= max ? value : null;
+}
+
+async function profileExists(db: Db, id: string): Promise<boolean> {
+  const rows = await db.select({ id: profiles.id }).from(profiles).where(eq(profiles.id, id));
+  return rows.length > 0;
+}
+
+/** "web" stays "web"; a device id becomes the device name (the raw id when the device is gone). */
+function decidedName(decidedBy: string | null, deviceName: string | null): string | null {
+  if (decidedBy === null) return null;
+  return deviceName ?? decidedBy;
+}
+
+/** Help rows (newest first) with the decided_by name. */
+async function helpRows(db: Db, where: SQL): Promise<HelpWithName[]> {
+  const rows = await db
+    .select({ h: helpRequests, deviceName: devices.name })
+    .from(helpRequests)
+    .leftJoin(devices, sql`${devices.id}::text = ${helpRequests.decidedBy}`)
+    .where(where)
+    .orderBy(desc(helpRequests.createdAt), desc(helpRequests.id));
+  return rows.map((r) => ({ ...r.h, decidedByName: decidedName(r.h.decidedBy, r.deviceName) }));
+}

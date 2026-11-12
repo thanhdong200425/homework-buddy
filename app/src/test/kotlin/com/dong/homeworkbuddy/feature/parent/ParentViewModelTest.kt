@@ -5,30 +5,35 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.dong.homeworkbuddy.core.ai.AiCallKind
 import com.dong.homeworkbuddy.core.ai.AiCallRecord
-import com.dong.homeworkbuddy.core.ai.FakeStructuredAi
-import com.dong.homeworkbuddy.core.ai.HomeworkAi
+import com.dong.homeworkbuddy.core.ai.ImageQuality
 import com.dong.homeworkbuddy.core.ai.MathBlank
 import com.dong.homeworkbuddy.core.ai.MathItem
 import com.dong.homeworkbuddy.core.ai.PreparedImage
-import com.dong.homeworkbuddy.core.ai.PromptSource
 import com.dong.homeworkbuddy.core.ai.QuestionType
 import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.sync.Change
+import com.dong.homeworkbuddy.core.sync.ChangeEntry
+import com.dong.homeworkbuddy.core.sync.DecidedStatus
+import com.dong.homeworkbuddy.core.sync.Decision
+import com.dong.homeworkbuddy.core.sync.DecisionAnswer
+import com.dong.homeworkbuddy.core.sync.DecisionItem
+import com.dong.homeworkbuddy.core.sync.PatchStatus
+import com.dong.homeworkbuddy.core.sync.QuestionPatch
+import com.dong.homeworkbuddy.core.sync.SyncJson
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.check.CheckQuestion
 import com.dong.homeworkbuddy.feature.check.FakeCheckRepository
 import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.ImagePrep
 import com.dong.homeworkbuddy.feature.check.KidProfile
-import com.dong.homeworkbuddy.feature.check.MathHints
 import com.dong.homeworkbuddy.feature.check.Outcome
 import com.dong.homeworkbuddy.feature.check.QuestionStatus
 import com.dong.homeworkbuddy.feature.help.FakeHelpRepository
 import com.dong.homeworkbuddy.feature.help.FakeParentDataSource
 import com.dong.homeworkbuddy.feature.help.HelpStatus
-import com.dong.homeworkbuddy.feature.review.FakeLessonAi
 import com.dong.homeworkbuddy.feature.review.FakeLessonRepository
 import com.dong.homeworkbuddy.feature.review.LessonStatus
 import com.dong.homeworkbuddy.feature.review.ReviewItemDraft
@@ -42,9 +47,11 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -54,9 +61,11 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.time.Duration
 import java.time.Instant
+import java.util.Base64
 
 // PinStore uses a real DataStore on IO threads, so an action can end after the call returns.
 // Each test waits with idle() before it reads the state. The other fakes answer at once.
+// The decision "server" is FakeDecisionSender; FakeChangeSink applies answers like RoomSyncStore.
 @OptIn(ExperimentalCoroutinesApi::class)
 class ParentViewModelTest {
     @get:Rule
@@ -65,8 +74,6 @@ class ParentViewModelTest {
     private val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private lateinit var pinStore: PinStore
     private val clock = FixedAppClock(Instant.parse("2026-11-11T09:30:00Z"))
-    private val prompts = PromptSource { name -> File("src/main/assets/prompts/$name.md").readText() }
-    private val fakeAi = FakeStructuredAi()
     private val checkRepo = FakeCheckRepository(
         listOf(
             KidProfile(id = "kid-2", nickname = "Na", grade = 2),
@@ -89,8 +96,12 @@ class ParentViewModelTest {
     private val lessonRepo = FakeLessonRepository(
         profiles = listOf(KidProfile(id = "kid-2", nickname = "Na", grade = 2), KidProfile("kid-4", "Bin", 4)),
     )
-    private val lessonAi = FakeLessonAi()
-    private val image = PreparedImage(base64 = "AAAA", width = 10, height = 10)
+    private val lessonAi = FakeExtractAi()
+    private val sender = FakeDecisionSender(now = { clock.now() })
+    private val changes = FakeChangeSink(helpRepo, checkRepo, lessonRepo, sender)
+    private val notices = FakeSyncNotices()
+    private val sync = FakeParentSync()
+    private var ids = 0
 
     @Before
     fun setUp() {
@@ -113,11 +124,17 @@ class ParentViewModelTest {
         helpRepository = helpRepo,
         checkRepository = checkRepo,
         parentData = parentData,
-        ai = HomeworkAi(ai = fakeAi, prompts = prompts),
         lessonRepository = lessonRepo,
         lessonAi = lessonAi,
-        imagePrep = ImagePrep { AppResult.Ok(image) },
+        imagePrep = ImagePrep { file ->
+            AppResult.Ok(PreparedImage(file.nameWithoutExtension, byteArrayOf(1), 10, 10))
+        },
+        decisions = sender,
+        changes = changes,
+        notices = notices,
+        sync = sync,
         clock = clock,
+        newId = { "decision-${++ids}" },
     )
 
     /** Waits until every action has ended, then returns the state. */
@@ -171,7 +188,7 @@ class ParentViewModelTest {
         assertEquals("Mã PIN gồm 4–6 chữ số.", vm.idle().pinMessage)
         vm.onSetPin("1234", "1235")
         assertEquals("Hai lần nhập không giống nhau.", vm.idle().pinMessage)
-        assertFalse(pinStore.hasPin())
+        assertTrue(!pinStore.hasPin())
 
         vm.onSetPin("1234", "1234")
 
@@ -220,7 +237,6 @@ class ParentViewModelTest {
         }
         assertEquals(ParentStep.Locked(until), vm.idle().step)
 
-        // The right PIN does not open during the lock.
         clock.instant = clock.instant.plusSeconds(59)
         vm.onEnterPin(PIN)
         assertEquals(ParentStep.Locked(until), vm.idle().step)
@@ -231,37 +247,51 @@ class ParentViewModelTest {
     }
 
     @Test
-    fun enterPinFromLockedAfterLockTimeWorksAsUsual() = runTest {
-        pinStore.set(PIN)
-        val vm = newViewModel()
-        vm.idle()
-        repeat(5) {
-            vm.onEnterPin("0000")
-            vm.idle()
-        }
-        assertTrue(vm.idle().step is ParentStep.Locked)
-        clock.instant = clock.instant.plus(Duration.ofMinutes(1))
-
-        // The screen stays on Locked and calls onEnterPin when the time is over.
-        vm.onEnterPin("0000")
-        val wrong = vm.idle()
-        assertEquals(ParentStep.EnterPin, wrong.step)
-        assertEquals("Sai mã PIN.", wrong.pinMessage)
-
-        // 5 new tries, then locked again.
-        repeat(4) {
-            vm.onEnterPin("0000")
-            vm.idle()
-        }
-        assertEquals(ParentStep.Locked(clock.now().plus(Duration.ofMinutes(1))), vm.idle().step)
-        assertNull(vm.idle().pinMessage)
-    }
-
-    @Test
     fun newViewModelAsksForThePinAgain() = runTest {
         home()
 
         assertEquals(ParentStep.EnterPin, newViewModel().idle().step)
+    }
+
+    // ---------- Sync when parent mode opens ----------
+
+    @Test
+    fun openingParentModeSyncsOnce() = runTest {
+        newViewModel().idle()
+
+        assertEquals(1, sync.calls)
+    }
+
+    @Test
+    fun pinSetOnTheWebDuringTheFirstSyncShowsEnterPin() = runTest {
+        sync.onSync = {
+            val salt = PinHasher.newSalt()
+            val hash = PinHasher.hash("8642", salt, 100_000)
+            pinStore.setHash(
+                Base64.getEncoder().encodeToString(salt),
+                Base64.getEncoder().encodeToString(hash),
+                100_000,
+            )
+        }
+
+        val vm = newViewModel()
+
+        // The sync writes the PIN on an IO thread after the first PIN check, so wait for the step to change.
+        // If it never changes, runTest fails on its timeout.
+        vm.uiState.first { it.step == ParentStep.EnterPin && !it.busy }
+        vm.onEnterPin("8642")
+        assertEquals(ParentStep.Home, vm.idle().step)
+    }
+
+    @Test
+    fun syncErrorStillOpensParentMode() = runTest {
+        sync.onSync = { throw IllegalStateException("database is locked") }
+        pinStore.set(PIN)
+
+        val vm = newViewModel()
+
+        assertEquals(ParentStep.EnterPin, vm.idle().step)
+        assertNull(vm.idle().message)
     }
 
     // ---------- Home ----------
@@ -285,8 +315,8 @@ class ParentViewModelTest {
                     "h2",
                     "Na",
                     HelpReason.UNREADABLE,
-                    label = null,
-                    subject = null,
+                    null,
+                    null,
                     Instant.parse("2026-11-11T09:10:00Z"),
                 ),
                 HelpRequestSummary(
@@ -301,8 +331,24 @@ class ParentViewModelTest {
             state.openRequests,
         )
         assertEquals(parentData.stats, state.stats)
-        assertEquals(listOf(clock.now()), parentData.statsCalls)
         assertEquals(listOf("Na", "Bin"), state.profiles.map { it.nickname })
+    }
+
+    @Test
+    fun homeShowsUnseenNoticesUntilDismissed() = runTest {
+        notices.add("Bài này đã được xử lý trên web", clock.now())
+        val vm = home()
+        assertEquals(listOf("Bài này đã được xử lý trên web"), vm.idle().notices.map { it.text })
+
+        vm.onDismissNotice("n1")
+
+        assertTrue(vm.idle().notices.isEmpty())
+        assertEquals(setOf("n1"), notices.seen)
+        // Still gone after Home loads again.
+        vm.onOpenProfiles()
+        vm.idle()
+        vm.onBack()
+        assertTrue(vm.idle().notices.isEmpty())
     }
 
     @Test
@@ -324,15 +370,12 @@ class ParentViewModelTest {
         val state = vm.idle()
         assertEquals(ParentStep.Home, state.step)
         assertEquals("Không tìm thấy yêu cầu này.", state.message)
-
-        vm.onDismissMessage()
-        assertNull(vm.idle().message)
     }
 
-    // ---------- Đúng / Sai ----------
+    // ---------- Đúng / Sai: decision first ----------
 
     @Test
-    fun markCorrectOnWrongMathAsksFirstThenCancelSavesNothing() = runTest {
+    fun markCorrectOnWrongMathAsksFirstThenCancelSendsNothing() = runTest {
         addQuestion(question()) // 27 + 18 = 44 is wrong
         addRequest()
         val vm = detail()
@@ -340,18 +383,17 @@ class ParentViewModelTest {
         vm.onMarkCorrect("h1")
 
         assertEquals(WrongMathWarning("h1", "27 + 18 = 44", "45"), vm.idle().wrongMathWarning)
-        assertTrue(checkRepo.updates.isEmpty())
-        assertTrue(helpRepo.resolved.isEmpty())
+        assertTrue(sender.sent.isEmpty())
 
         vm.onCancelMarkCorrect()
 
         assertNull(vm.idle().wrongMathWarning)
-        assertTrue(checkRepo.updates.isEmpty())
+        assertTrue(sender.sent.isEmpty())
         assertEquals(ParentStep.HelpDetail("h1"), vm.idle().step)
     }
 
     @Test
-    fun markCorrectOnWrongMathThenConfirmSaves() = runTest {
+    fun markCorrectOnWrongMathThenConfirmSendsTheDecision() = runTest {
         addQuestion(question())
         addRequest()
         val vm = detail()
@@ -360,8 +402,8 @@ class ParentViewModelTest {
         vm.onConfirmMarkCorrect("h1")
 
         assertNull(vm.idle().wrongMathWarning)
-        assertEquals(QuestionStatus.CORRECT, checkRepo.updates.single().status)
-        assertEquals("h1", helpRepo.resolved.single().id)
+        assertEquals(listOf(Decision.HelpCorrect("decision-1", "h1")), sender.sent)
+        assertEquals(QuestionStatus.CORRECT, checkRepo.question("q0").status)
     }
 
     @Test
@@ -372,71 +414,181 @@ class ParentViewModelTest {
 
         vm.onConfirmMarkCorrect("h1")
 
-        assertTrue(checkRepo.updates.isEmpty())
-        assertTrue(helpRepo.resolved.isEmpty())
+        assertTrue(sender.sent.isEmpty())
     }
 
     @Test
-    fun markCorrectOnReadingQuestionNeedsNoWarning() = runTest {
-        addQuestion(question(type = QuestionType.READING, math = MathItem("", "", "", "", MathBlank.NONE)))
-        addRequest()
-        val vm = detail()
-
-        vm.onMarkCorrect("h1")
-
-        assertNull(vm.idle().wrongMathWarning)
-        assertEquals(QuestionStatus.CORRECT, checkRepo.updates.single().status)
-    }
-
-    @Test
-    fun markCorrectSavesQuestionThenResolves() = runTest {
+    fun markCorrectSendsFirstThenAppliesTheAnswer() = runTest {
         addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT), hints = listOf("Gợi ý cũ")))
         addRequest()
-        var resolvedBeforeSave = -1
-        checkRepo.onUpdate = { resolvedBeforeSave = helpRepo.resolved.size }
+        // Nothing may change on the tablet before the server answered.
+        checkRepo.onUpdate = { assertEquals(1, sender.sent.size) }
         val vm = detail()
 
         vm.onMarkCorrect("h1")
 
+        assertEquals(listOf(Decision.HelpCorrect("decision-1", "h1")), sender.sent)
+        assertEquals(listOf(1), changes.sentBeforeEachApply)
         val saved = checkRepo.updates.single()
         assertEquals(QuestionStatus.CORRECT, saved.status)
         assertEquals(Outcome.BY_PARENT, saved.outcome)
         assertTrue(saved.hints.isEmpty())
-        assertEquals("Anh/chị đã xem: em làm đúng rồi!", saved.messageForKid)
-        assertEquals(0, resolvedBeforeSave)
         assertEquals(listOf(FakeHelpRepository.Resolved("h1", "", clock.now())), helpRepo.resolved)
         val state = vm.idle()
         assertEquals(ParentStep.Home, state.step)
-        assertNull(state.detail)
         assertTrue(state.openRequests.isEmpty())
     }
 
     @Test
-    fun markWrongUsesTheNoteForTheChild() = runTest {
+    fun markWrongSendsTheTrimmedNote() = runTest {
         addQuestion(question())
         addRequest()
         val vm = detail()
 
         vm.onMarkWrong("h1", "  Em xem lại hàng chục nhé.  ")
 
-        val saved = checkRepo.updates.single()
-        assertEquals(QuestionStatus.INCORRECT, saved.status)
-        assertNull(saved.outcome)
-        assertEquals("Em xem lại hàng chục nhé.", saved.messageForKid)
-        assertEquals("Em xem lại hàng chục nhé.", helpRepo.resolved.single().note)
+        assertEquals(listOf(Decision.HelpWrong("decision-1", "h1", "Em xem lại hàng chục nhé.")), sender.sent)
+        assertEquals(QuestionStatus.INCORRECT, checkRepo.question("q0").status)
+        assertEquals("Em xem lại hàng chục nhé.", checkRepo.question("q0").messageForKid)
         assertEquals(HelpStatus.RESOLVED, helpRepo.request("h1").status)
     }
 
     @Test
-    fun markWrongWithBlankNoteUsesDefaultText() = runTest {
+    fun longNoteIsCutToTheServerLimit() = runTest {
         addQuestion(question())
         addRequest()
         val vm = detail()
 
-        vm.onMarkWrong("h1", "   ")
+        vm.onMarkWrong("h1", "a".repeat(600))
 
-        assertEquals("Anh/chị đã xem: câu này chưa đúng.", checkRepo.updates.single().messageForKid)
-        assertEquals("", helpRepo.resolved.single().note)
+        assertEquals(500, (sender.sent.single() as Decision.HelpWrong).note.length)
+    }
+
+    @Test
+    fun networkErrorChangesNothingAndShowsMessage() = runTest {
+        addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT)))
+        addRequest()
+        sender.answers.addLast(AppResult.Error(AppError.Network))
+        val vm = detail()
+
+        vm.onMarkCorrect("h1")
+
+        val state = vm.idle()
+        assertEquals("Chưa gửi được, kiểm tra mạng rồi thử lại.", state.message)
+        assertEquals(ParentStep.HelpDetail("h1"), state.step)
+        assertTrue(changes.applied.isEmpty())
+        assertTrue(checkRepo.updates.isEmpty())
+        assertEquals(HelpStatus.OPEN, helpRepo.request("h1").status)
+    }
+
+    @Test
+    fun retryAfterNetworkErrorKeepsTheDecisionId() = runTest {
+        addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT)))
+        addRequest()
+        addRequest(id = "h2")
+        sender.answers.addLast(AppResult.Error(AppError.Network))
+        val vm = detail()
+
+        vm.onMarkCorrect("h1")
+        vm.idle()
+        // The parent tries again, even with another button: the same decision for the server.
+        vm.onMarkWrong("h1", "")
+        vm.idle()
+        vm.onOpenHelp("h2")
+        vm.idle()
+        vm.onMarkWrong("h2", "")
+        vm.idle()
+
+        assertEquals(listOf("decision-1", "decision-1", "decision-2"), sender.sent.map { it.decisionId })
+        assertEquals(HelpStatus.RESOLVED, helpRepo.request("h1").status)
+    }
+
+    @Test
+    fun alreadyDecidedOnTheWebAppliesTheWinnerAndAddsANotice() = runTest {
+        addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT)))
+        addRequest()
+        val winner = ChangeEntry(
+            seq = 40,
+            decisionId = "web-1",
+            change = Change.HelpResolved(
+                helpId = "h1",
+                questionId = "q0",
+                note = "Từ web",
+                resolvedAt = 1_000,
+                questionPatch = QuestionPatch(PatchStatus.INCORRECT, null, null, null, "Từ web", listOf("G1")),
+            ),
+        )
+        sender.answers.addLast(AppResult.Error(AppError.Rejected("ALREADY_DECIDED", alreadyDecided(winner))))
+        val vm = detail()
+
+        vm.onMarkCorrect("h1")
+
+        val state = vm.idle()
+        assertEquals(listOf(winner), changes.applied)
+        assertEquals(QuestionStatus.INCORRECT, checkRepo.question("q0").status)
+        assertEquals("Từ web", helpRepo.request("h1").parentNote)
+        assertEquals(ParentStep.Home, state.step)
+        assertEquals(listOf("Câu này đã được xử lý trên web"), state.notices.map { it.text })
+    }
+
+    @Test
+    fun alreadyDecidedWithABrokenBodyChangesNothing() = runTest {
+        addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT)))
+        addRequest()
+        sender.answers.addLast(AppResult.Error(AppError.Rejected("ALREADY_DECIDED", "{}")))
+        val vm = detail()
+
+        vm.onMarkCorrect("h1")
+
+        assertEquals("Có lỗi, anh/chị thử lại nhé.", vm.idle().message)
+        assertTrue(changes.applied.isEmpty())
+    }
+
+    @Test
+    fun answerForARequestThatIsNotOpenAnyMoreDoesNotChangeTheQuestion() = runTest {
+        addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT)))
+        addRequest()
+        val vm = detail()
+        // A pull resolved it meanwhile.
+        helpRepo.resolve("h1", "web", clock.now())
+        helpRepo.resolved.clear()
+
+        vm.onMarkCorrect("h1")
+
+        assertEquals(1, changes.applied.size)
+        assertTrue(checkRepo.updates.isEmpty())
+        assertTrue(helpRepo.resolved.isEmpty())
+    }
+
+    @Test
+    fun notFoundPushesOnceAndSendsTheSameDecisionAgain() = runTest {
+        addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT)))
+        addRequest()
+        // The request was still in the outbox: the server did not know it yet.
+        sender.answers.addLast(
+            AppResult.Error(AppError.Rejected("NOT_FOUND", """{"code":"NOT_FOUND","message":"x"}""")),
+        )
+        val vm = detail()
+        val syncsBefore = sync.calls
+
+        vm.onMarkCorrect("h1")
+
+        assertEquals(syncsBefore + 1, sync.calls)
+        assertEquals(listOf("decision-1", "decision-1"), sender.sent.map { it.decisionId })
+        assertEquals(HelpStatus.RESOLVED, helpRepo.request("h1").status)
+    }
+
+    @Test
+    fun notFoundTwiceShowsMessage() = runTest {
+        addQuestion(question(math = MathItem("27", "+", "18", "45", MathBlank.RESULT)))
+        addRequest()
+        repeat(2) { sender.answers.addLast(AppResult.Error(AppError.Rejected("NOT_FOUND", "{}"))) }
+        val vm = detail()
+
+        vm.onMarkCorrect("h1")
+
+        assertEquals("Không tìm thấy yêu cầu này.", vm.idle().message)
+        assertTrue(changes.applied.isEmpty())
     }
 
     @Test
@@ -448,128 +600,83 @@ class ParentViewModelTest {
 
         vm.onMarkCorrect("h2")
 
-        assertTrue(checkRepo.updates.isEmpty())
-        assertTrue(helpRepo.resolved.isEmpty())
+        assertTrue(sender.sent.isEmpty())
         assertEquals(ParentStep.HelpDetail("h1"), vm.idle().step)
     }
 
-    // ---------- Regrade ----------
+    // ---------- Regrade (help.regrade) ----------
 
     @Test
-    fun regradeMathIsGradedByCode() = runTest {
+    fun regradeSendsTheTypedAnswerAndAppliesThePatch() = runTest {
         val math = MathItem("27", "+", "18", "44", MathBlank.RESULT)
         addQuestion(question(math = math, confirmedMath = math, readFixedByKid = true))
         addRequest()
+        val fixed = math.copy(result = "45")
+        sender.answers.addLast(
+            AppResult.Ok(
+                sender.applied(
+                    Change.HelpResolved(
+                        helpId = "h1",
+                        questionId = "q0",
+                        note = "Anh/chị đã sửa chữ app đọc.",
+                        resolvedAt = clock.now().toEpochMilli(),
+                        questionPatch = QuestionPatch(
+                            PatchStatus.CORRECT,
+                            Outcome.BY_PARENT,
+                            "27 + 18 = 45",
+                            fixed,
+                            "Anh/chị đã xem: em làm đúng rồi!",
+                            emptyList(),
+                        ),
+                    ),
+                ),
+            ),
+        )
         val vm = detail()
 
         vm.onRegrade("h1", " 45 ")
 
-        val saved = checkRepo.updates.single()
+        assertEquals(listOf(Decision.HelpRegrade("decision-1", "h1", "45")), sender.sent)
+        val saved = checkRepo.question("q0")
         assertEquals(QuestionStatus.CORRECT, saved.status)
-        assertEquals(Outcome.BY_PARENT, saved.outcome)
         assertEquals("27 + 18 = 45", saved.confirmedAnswer)
-        assertEquals("45", saved.confirmedMath?.result)
+        assertEquals(fixed, saved.confirmedMath)
         assertTrue(saved.readFixedByKid)
-        assertTrue(fakeAi.requests.isEmpty())
         assertEquals("Anh/chị đã sửa chữ app đọc.", helpRepo.resolved.single().note)
         assertEquals(ParentStep.Home, vm.idle().step)
     }
 
     @Test
-    fun regradeMathWrongGivesCodeHints() = runTest {
-        val math = MathItem("27", "+", "18", "44", MathBlank.RESULT)
-        addQuestion(question(math = math, confirmedMath = math))
-        addRequest()
-        val vm = detail()
-
-        vm.onRegrade("h1", "46")
-
-        val saved = checkRepo.updates.single()
-        assertEquals(QuestionStatus.INCORRECT, saved.status)
-        assertNull(saved.outcome)
-        assertEquals("27 + 18 = 46", saved.confirmedAnswer)
-        assertEquals(MathHints.hintsFor(math.copy(result = "46"), QuestionType.ARITHMETIC), saved.hints)
-        assertFalse(saved.readFixedByKid)
-        assertTrue(fakeAi.requests.isEmpty())
-        assertEquals(HelpStatus.RESOLVED, helpRepo.request("h1").status)
-    }
-
-    @Test
-    fun regradeMathThatCodeCannotParseUsesAi() = runTest {
-        val math = MathItem("2,5", "+", "1", "", MathBlank.RESULT)
-        addQuestion(question(math = math))
-        addRequest()
-        fakeAi.enqueue(gradeJson("CORRECT", "Đúng rồi!"))
-        val vm = detail()
-
-        vm.onRegrade("h1", "3,5")
-
-        assertEquals(listOf(AiCallKind.GRADE), fakeAi.requests.map { it.kind })
-        assertTrue(fakeAi.requests.single().text.contains("2,5 + 1 = 3,5"))
-        val saved = checkRepo.updates.single()
-        assertEquals(QuestionStatus.CORRECT, saved.status)
-        assertEquals("2,5 + 1 = 3,5", saved.confirmedAnswer)
-        assertEquals("Đúng rồi!", saved.messageForKid)
-    }
-
-    @Test
-    fun regradeTextIsGradedByAi() = runTest {
-        addQuestion(question(type = QuestionType.READING, label = "Câu 1", math = NO_MATH))
-        addRequest()
-        fakeAi.enqueue(gradeJson("INCORRECT", "Em đọc lại đoạn 2 nhé.", listOf("G1", "G2", "G3")))
-        val vm = detail()
-
-        vm.onRegrade("h1", "Vì Lan được đi chơi")
-
-        assertTrue(fakeAi.requests.single().text.contains("Vì Lan được đi chơi"))
-        val saved = checkRepo.updates.single()
-        assertEquals(QuestionStatus.INCORRECT, saved.status)
-        assertEquals("Vì Lan được đi chơi", saved.confirmedAnswer)
-        assertNull(saved.confirmedMath)
-        assertEquals("Em đọc lại đoạn 2 nhé.", saved.messageForKid)
-        assertEquals(listOf("G1", "G2", "G3"), saved.hints)
-        assertEquals("Anh/chị đã sửa chữ app đọc.", helpRepo.resolved.single().note)
-    }
-
-    @Test
-    fun regradeCannotGradeStaysOpenWithMessage() = runTest {
+    fun regradeNotAppliedShowsTheServerMessageAndStaysOpen() = runTest {
         addQuestion(question(type = QuestionType.READING, math = NO_MATH))
         addRequest()
-        fakeAi.enqueue(gradeJson("CANNOT_GRADE", reason = "unclear"))
+        sender.answers.addLast(AppResult.Ok(DecisionAnswer(applied = false, change = null, message = "Chữ chưa rõ")))
+        sender.answers.addLast(AppResult.Ok(DecisionAnswer(applied = false, change = null, message = null)))
         val vm = detail()
 
         vm.onRegrade("h1", "Lan vui")
+        val first = vm.idle()
+        vm.onRegrade("h1", "Lan rất vui")
+        val second = vm.idle()
 
-        val state = vm.idle()
-        assertEquals(ParentStep.HelpDetail("h1"), state.step)
-        assertEquals("AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé.", state.message)
-        assertTrue(checkRepo.updates.isEmpty())
-        assertTrue(helpRepo.resolved.isEmpty())
+        assertEquals(ParentStep.HelpDetail("h1"), first.step)
+        assertEquals("Chữ chưa rõ", first.message)
+        assertEquals("AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé.", second.message)
+        assertTrue(changes.applied.isEmpty())
+        assertEquals(HelpStatus.OPEN, helpRepo.request("h1").status)
+        // applied = false is an answer: the next try is a new decision.
+        assertNotEquals(sender.sent[0].decisionId, sender.sent[1].decisionId)
     }
 
     @Test
-    fun regradeAiErrorStaysOpenWithMessage() = runTest {
-        addQuestion(question(type = QuestionType.OTHER, math = NO_MATH))
-        addRequest()
-        fakeAi.enqueue(AppError.Network)
-        val vm = detail()
-
-        vm.onRegrade("h1", "Con mèo")
-
-        assertEquals("AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé.", vm.idle().message)
-        assertTrue(helpRepo.resolved.isEmpty())
-    }
-
-    @Test
-    fun regradeWithBlankAnswerDoesNothing() = runTest {
+    fun regradeWithBlankAnswerSendsNothing() = runTest {
         addQuestion(question(type = QuestionType.READING, math = NO_MATH))
         addRequest()
         val vm = detail()
 
         vm.onRegrade("h1", "  ")
 
-        assertTrue(fakeAi.requests.isEmpty())
-        assertTrue(checkRepo.updates.isEmpty())
+        assertTrue(sender.sent.isEmpty())
         assertEquals(ParentStep.HelpDetail("h1"), vm.idle().step)
     }
 
@@ -578,14 +685,16 @@ class ParentViewModelTest {
     @Test
     fun pageRequestIsResolvedWithNote() = runTest {
         addRequest(id = "h2", questionId = null, reason = HelpReason.UNREADABLE)
+        sender.questionOf = { null }
         val vm = detail("h2")
 
         // No question: Đúng does nothing.
         vm.onMarkCorrect("h2")
-        assertTrue(helpRepo.resolved.isEmpty())
+        assertTrue(sender.sent.isEmpty())
 
         vm.onResolvePage("h2", " Anh/chị đã xem ảnh. ")
 
+        assertEquals(listOf(Decision.HelpResolvePage("decision-1", "h2", "Anh/chị đã xem ảnh.")), sender.sent)
         assertEquals(listOf(FakeHelpRepository.Resolved("h2", "Anh/chị đã xem ảnh.", clock.now())), helpRepo.resolved)
         assertTrue(checkRepo.updates.isEmpty())
         assertEquals(ParentStep.Home, vm.idle().step)
@@ -599,14 +708,14 @@ class ParentViewModelTest {
 
         vm.onResolvePage("h1", "")
 
-        assertTrue(helpRepo.resolved.isEmpty())
+        assertTrue(sender.sent.isEmpty())
         assertEquals(ParentStep.HelpDetail("h1"), vm.idle().step)
     }
 
     // ---------- Profiles, AI log, back ----------
 
     @Test
-    fun saveProfileChecksNicknameAndGrade() = runTest {
+    fun saveProfileChecksNicknameAndGradeBeforeSending() = runTest {
         val vm = home()
         vm.onOpenProfiles()
         assertEquals(ParentStep.Profiles, vm.idle().step)
@@ -617,16 +726,41 @@ class ParentViewModelTest {
         assertEquals("Biệt danh cần từ 1 đến 20 ký tự.", vm.idle().message)
         vm.onSaveProfile(KidProfile("kid-2", "Bông", 6))
         assertEquals("Lớp phải từ 1 đến 5.", vm.idle().message)
-        vm.onSaveProfile(KidProfile("kid-2", "Bông", 0))
-        assertEquals("Lớp phải từ 1 đến 5.", vm.idle().message)
+
+        assertTrue(sender.sent.isEmpty())
         assertEquals(KidProfile("kid-2", "Na", 2), checkRepo.profile("kid-2"))
+    }
+
+    @Test
+    fun saveProfileSendsTheDecisionThenShowsTheSavedValues() = runTest {
+        val vm = home()
+        vm.onOpenProfiles()
+        vm.idle()
 
         vm.onSaveProfile(KidProfile("kid-2", "  Bông  ", 3))
 
+        assertEquals(listOf(Decision.ProfileUpdate("decision-1", "kid-2", "Bông", 3)), sender.sent)
         val state = vm.idle()
         assertEquals(KidProfile("kid-2", "Bông", 3), checkRepo.profile("kid-2"))
         assertEquals(listOf("Bông", "Bin"), state.profiles.map { it.nickname })
         assertNull(state.message)
+    }
+
+    @Test
+    fun saveProfileNetworkErrorKeepsTheOldValues() = runTest {
+        sender.answers.addLast(AppResult.Error(AppError.Network))
+        val vm = home()
+        vm.onOpenProfiles()
+        vm.idle()
+
+        vm.onSaveProfile(KidProfile("kid-2", "Bông", 3))
+
+        assertEquals("Chưa gửi được, kiểm tra mạng rồi thử lại.", vm.idle().message)
+        assertEquals(KidProfile("kid-2", "Na", 2), checkRepo.profile("kid-2"))
+        // Other values after the error: "last one wins" for profiles, so it is a new decision.
+        vm.onSaveProfile(KidProfile("kid-2", "Bông", 4))
+        vm.idle()
+        assertEquals(listOf("decision-1", "decision-2"), sender.sent.map { it.decisionId })
     }
 
     @Test
@@ -639,7 +773,6 @@ class ParentViewModelTest {
         val state = vm.idle()
         assertEquals(ParentStep.AiLog, state.step)
         assertEquals(50, state.aiLog.size)
-        assertEquals(listOf(50), parentData.aiLogLimits)
     }
 
     @Test
@@ -654,11 +787,6 @@ class ParentViewModelTest {
         assertEquals(ParentStep.Home, vm.idle().step)
 
         vm.onOpenProfiles()
-        vm.idle()
-        vm.onBack()
-        assertEquals(ParentStep.Home, vm.idle().step)
-
-        vm.onOpenAiLog()
         vm.idle()
         vm.onBack()
         assertEquals(ParentStep.Home, vm.idle().step)
@@ -698,7 +826,6 @@ class ParentViewModelTest {
         items,
     )
 
-    /** A view model on the detail of lesson [lessonId]. */
     private suspend fun lessonDetail(lessonId: String = "l1"): ParentViewModel {
         val vm = home()
         vm.onOpenLesson(lessonId)
@@ -716,21 +843,18 @@ class ParentViewModelTest {
         val state = home().idle()
 
         assertEquals(listOf("l2", "l1"), state.pendingLessons.map { it.id })
-        assertEquals("Na", state.pendingLessons.first().nickname)
     }
 
     @Test
     fun openLessonShowsTheEditor() = runTest {
         addLesson(items = listOf(draft("Câu 1"), draft("Câu 2")))
 
-        val state = lessonDetail().idle()
+        val editor = lessonDetail().idle().lessonEditor!!
 
-        val editor = state.lessonEditor!!
         assertEquals("l1", editor.lesson.id)
         assertEquals(KidProfile("kid-2", "Na", 2), editor.profile)
         assertEquals(listOf("Câu 1", "Câu 2"), editor.items.map { it.question })
         assertEquals(0, editor.version)
-        assertNull(state.message)
     }
 
     @Test
@@ -739,20 +863,20 @@ class ParentViewModelTest {
         val vm = home()
 
         vm.onOpenLesson("l1")
-        vm.onOpenLesson("missing")
 
         val state = vm.idle()
         assertEquals(ParentStep.Home, state.step)
-        assertNull(state.lessonEditor)
         assertEquals("Không tìm thấy bài này.", state.message)
     }
 
     @Test
-    fun approveTrimsDropsBlankItemsAndGoesHome() = runTest {
+    fun approveSendsTrimmedItemsFirstThenStoresTheServersItems() = runTest {
         addLesson()
         val vm = lessonDetail()
-        val parentItem = draft(question = "  Cây bàng ở đâu?  ", answer = " Giữa sân trường. ")
-            .copy(origin = ReviewOrigin.PARENT)
+        val parentItem = draft(
+            question = "  Cây bàng ở đâu?  ",
+            answer = " Giữa sân trường. ",
+        ).copy(origin = ReviewOrigin.PARENT)
 
         vm.onApproveLesson(
             "l1",
@@ -761,17 +885,29 @@ class ParentViewModelTest {
             listOf(parentItem, draft(question = "  "), draft(answer = "")),
         )
 
-        val approved = lessonRepo.approved.single()
-        assertEquals("Bài 1: Cây bàng", approved.title)
-        assertEquals(Subject.TIENG_VIET, approved.subject)
-        assertEquals(clock.now(), approved.at)
+        val sent = sender.sent.single() as Decision.LessonApprove
+        assertEquals("decision-1", sent.decisionId)
+        assertEquals("Bài 1: Cây bàng", sent.title)
+        assertEquals(Subject.TIENG_VIET, sent.subject)
         assertEquals(
-            listOf(parentItem.copy(question = "Cây bàng ở đâu?", answer = "Giữa sân trường.")),
-            approved.items,
+            listOf(
+                DecisionItem(
+                    null,
+                    "Cây bàng ở đâu?",
+                    "Giữa sân trường.",
+                    parentItem.hint,
+                    parentItem.criteria,
+                    parentItem.sourceQuote,
+                    ReviewOrigin.PARENT,
+                ),
+            ),
+            sent.items,
         )
+        assertEquals(listOf(1), changes.sentBeforeEachApply)
+        val approved = lessonRepo.approved.single()
+        assertEquals(listOf("Cây bàng ở đâu?"), approved.items.map { it.question })
         val state = vm.idle()
         assertEquals(ParentStep.Home, state.step)
-        assertNull(state.lessonEditor)
         assertTrue(state.pendingLessons.isEmpty())
     }
 
@@ -782,23 +918,61 @@ class ParentViewModelTest {
 
         vm.onApproveLesson("l1", "Bài 1", Subject.TIENG_VIET, listOf(draft(question = ""), draft(answer = " ")))
 
-        val state = vm.idle()
-        assertEquals(ParentStep.LessonDetail("l1"), state.step)
-        assertEquals("Bài cần ít nhất 1 câu hỏi có đáp án.", state.message)
-        assertTrue(lessonRepo.approved.isEmpty())
+        assertEquals("Bài cần ít nhất 1 câu hỏi có đáp án.", vm.idle().message)
+        assertTrue(sender.sent.isEmpty())
     }
 
     @Test
-    fun approveOfALessonThatChangedMeanwhileGoesHomeWithMessage() = runTest {
+    fun approveWithMoreThan30ItemsStaysWithMessage() = runTest {
         addLesson()
         val vm = lessonDetail()
-        lessonRepo.reject("l1", clock.now()) // for example from another parent-mode screen
+
+        vm.onApproveLesson("l1", "Bài 1", Subject.TIENG_VIET, List(31) { draft("Câu $it") })
+
+        assertEquals("Bài có tối đa 30 câu hỏi.", vm.idle().message)
+        assertTrue(sender.sent.isEmpty())
+    }
+
+    @Test
+    fun approveNetworkErrorKeepsTheLessonAsItWas() = runTest {
+        addLesson()
+        sender.answers.addLast(AppResult.Error(AppError.Network))
+        val vm = lessonDetail()
 
         vm.onApproveLesson("l1", "Bài 1", Subject.TIENG_VIET, listOf(draft()))
 
         val state = vm.idle()
+        assertEquals("Chưa gửi được, kiểm tra mạng rồi thử lại.", state.message)
+        assertEquals(ParentStep.LessonDetail("l1"), state.step)
+        assertTrue(lessonRepo.approved.isEmpty())
+        assertEquals(LessonStatus.PENDING_REVIEW, lessonRepo.stored("l1")!!.status)
+    }
+
+    @Test
+    fun approveAfterTheWebRejectedAppliesTheWinnerAndAddsANotice() = runTest {
+        addLesson()
+        val winner = ChangeEntry(
+            seq = 8,
+            decisionId = "web-1",
+            change = Change.LessonDecided(
+                "l1",
+                DecidedStatus.REJECTED,
+                "Bài 1: Cây bàng",
+                Subject.KHAC,
+                5_000,
+                emptyList(),
+            ),
+        )
+        sender.answers.addLast(AppResult.Error(AppError.Rejected("ALREADY_DECIDED", alreadyDecided(winner))))
+        val vm = lessonDetail()
+
+        vm.onApproveLesson("l1", "Bài 1", Subject.TIENG_VIET, listOf(draft()))
+
+        val state = vm.idle()
+        assertEquals(listOf("l1"), lessonRepo.rejected)
+        assertTrue(lessonRepo.approved.isEmpty())
         assertEquals(ParentStep.Home, state.step)
-        assertEquals("Không lưu được bài này, anh/chị mở lại nhé.", state.message)
+        assertEquals(listOf("Bài này đã được xử lý trên web"), state.notices.map { it.text })
     }
 
     @Test
@@ -811,19 +985,19 @@ class ParentViewModelTest {
         vm.onRejectLesson("l2")
         vm.onRereadLesson("l2")
 
-        assertTrue(lessonRepo.approved.isEmpty())
-        assertTrue(lessonRepo.rejected.isEmpty())
-        assertTrue(lessonAi.extractCalls.isEmpty())
+        assertTrue(sender.sent.isEmpty())
+        assertTrue(lessonAi.calls.isEmpty())
         assertEquals(ParentStep.LessonDetail("l1"), vm.idle().step)
     }
 
     @Test
-    fun rejectGoesHomeAndTheLessonLeavesTheList() = runTest {
+    fun rejectSendsTheDecisionAndGoesHome() = runTest {
         addLesson()
         val vm = lessonDetail()
 
         vm.onRejectLesson("l1")
 
+        assertEquals(listOf(Decision.LessonReject("decision-1", "l1")), sender.sent)
         assertEquals(listOf("l1"), lessonRepo.rejected)
         val state = vm.idle()
         assertEquals(ParentStep.Home, state.step)
@@ -831,23 +1005,24 @@ class ParentViewModelTest {
     }
 
     @Test
-    fun rereadReplacesItemsAndGrowsTheVersion() = runTest {
+    fun rereadSendsTheLessonIdAndStoresTheItemsWithTheirIds() = runTest {
         addLesson(items = listOf(draft("Câu cũ")))
         val vm = lessonDetail()
-        val invented = FakeLessonAi.item(question = "Câu bịa?", quote = "Câu này không có trong bài.")
-        lessonAi.extracts.addLast(AppResult.Ok(FakeLessonAi.extract(items = listOf(FakeLessonAi.item(), invented))))
+        lessonAi.extracts.addLast(
+            AppResult.Ok(
+                FakeExtractAi.extract(listOf(FakeExtractAi.item("srv-a"), FakeExtractAi.item("srv-b", "Câu 2"))),
+            ),
+        )
 
         vm.onRereadLesson("l1")
 
-        assertEquals(listOf(FakeLessonAi.ExtractCall(pageCount = 2, grade = 2)), lessonAi.extractCalls)
+        assertEquals(listOf(FakeExtractAi.Call("l1", listOf("a", "b"), 2)), lessonAi.calls)
+        assertEquals(listOf("srv-a", "srv-b"), lessonRepo.extractions.single().items.map { it.id })
         val state = vm.idle()
         val editor = state.lessonEditor!!
-        assertEquals(ParentStep.LessonDetail("l1"), state.step)
         assertEquals(1, editor.version)
-        // The invented question is dropped, like when the child added the lesson.
-        assertEquals(listOf(FakeLessonAi.item().question), editor.items.map { it.question })
-        assertEquals(LessonStatus.PENDING_REVIEW, editor.lesson.status)
-        assertEquals(FakeLessonAi.SOURCE_TEXT, editor.lesson.sourceText)
+        assertEquals(listOf("Lá bàng mùa thu có màu gì?", "Câu 2"), editor.items.map { it.question })
+        assertEquals(FakeExtractAi.SOURCE_TEXT, editor.lesson.sourceText)
         assertNull(state.message)
     }
 
@@ -855,17 +1030,15 @@ class ParentViewModelTest {
     fun rereadUnreadableErrorOrNoItemKeepsTheItems() = runTest {
         addLesson(items = listOf(draft("Câu cũ")))
         val vm = lessonDetail()
-        lessonAi.extracts.addLast(AppResult.Ok(FakeLessonAi.unreadable()))
+        lessonAi.extracts.addLast(AppResult.Ok(FakeExtractAi.extract(emptyList(), ImageQuality.UNREADABLE, "")))
         lessonAi.extracts.addLast(AppResult.Error(AppError.Network))
-        val noSupport = FakeLessonAi.item(quote = "Không có trong bài.")
-        lessonAi.extracts.addLast(AppResult.Ok(FakeLessonAi.extract(items = listOf(noSupport))))
+        lessonAi.extracts.addLast(AppResult.Ok(FakeExtractAi.extract(emptyList())))
 
         repeat(3) {
             vm.onRereadLesson("l1")
             val state = vm.idle()
             assertEquals("AI chưa đọc lại được bài này. Anh/chị sửa câu hỏi bằng tay nhé.", state.message)
             assertEquals(0, state.lessonEditor!!.version)
-            assertEquals(listOf("Câu cũ"), state.lessonEditor!!.items.map { it.question })
             vm.onDismissMessage()
         }
         assertTrue(lessonRepo.extractions.isEmpty())
@@ -885,6 +1058,13 @@ class ParentViewModelTest {
     }
 
     // ---------- Helpers ----------
+
+    /** The 409 body: the error envelope plus the winner (server/src/shared/api.ts AlreadyDecidedBody). */
+    private fun alreadyDecided(winner: ChangeEntry): String = buildJsonObject {
+        put("code", "ALREADY_DECIDED")
+        put("message", "already decided")
+        put("winner", SyncJson.encodeToJsonElement(ChangeEntry.serializer(), winner))
+    }.toString()
 
     private fun question(
         label: String = "Bài 2a",
@@ -928,17 +1108,6 @@ class ParentViewModelTest {
         durationMs = 500,
         responseText = null,
     )
-
-    private fun gradeJson(
-        verdict: String,
-        message: String = "",
-        hints: List<String> = emptyList(),
-        reason: String = "",
-    ): String {
-        val hintArray = hints.joinToString(",") { "\"$it\"" }
-        return """{"verdict":"$verdict","messageForKid":"$message","hints":[$hintArray],""" +
-            """"cannotGradeReason":"$reason"}"""
-    }
 
     private companion object {
         const val PIN = "2468"

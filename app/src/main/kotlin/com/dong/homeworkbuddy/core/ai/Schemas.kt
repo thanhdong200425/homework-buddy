@@ -1,18 +1,11 @@
 package com.dong.homeworkbuddy.core.ai
 
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 
-// Data shapes that Claude returns (structured outputs), and their JSON schemas.
-// Rules for structured outputs: every object has additionalProperties = false and lists all its
-// fields in "required". No minimum/maximum/minLength/maxLength. So every field is always present,
-// and "not used" is an empty string or an empty list.
+// Data shapes that Claude returns (structured outputs), as our server sends them to the tablet.
+// Same shapes as `ReadResult` and `GradeResult` in server/src/shared/api.ts. The JSON schemas live on
+// the server (server/src/worker/ai/schemas/): every object has additionalProperties = false and lists
+// all its fields in "required". So every field is always present, and "not used" is "" or an empty list.
 
 @Serializable
 enum class ImageQuality { CLEAR, BLURRY, UNREADABLE }
@@ -71,53 +64,3 @@ data class GradeResult(
     /** Why the model cannot grade. "" unless verdict = CANNOT_GRADE. */
     val cannotGradeReason: String,
 )
-
-/** JSON schemas for the structured-output requests. Keep them in sync with the classes above. */
-object JsonSchemas {
-    val read: JsonObject = obj(
-        "imageQuality" to enumOf(ImageQuality.entries.map { it.name }),
-        "passageText" to string(),
-        "questions" to arrayOf(
-            obj(
-                "label" to string(),
-                "type" to enumOf(QuestionType.entries.map { it.name }),
-                "taskText" to string(),
-                "answerLines" to arrayOf(string()),
-                "math" to obj(
-                    "left" to string(),
-                    "op" to string(),
-                    "right" to string(),
-                    "result" to string(),
-                    "blank" to enumOf(MathBlank.entries.map { it.name }),
-                ),
-                "unsure" to arrayOf(string()),
-            ),
-        ),
-    )
-
-    val grade: JsonObject = obj(
-        "verdict" to enumOf(Verdict.entries.map { it.name }),
-        "messageForKid" to string(),
-        "hints" to arrayOf(string()),
-        "cannotGradeReason" to string(),
-    )
-
-    internal fun string(): JsonObject = buildJsonObject { put("type", "string") }
-
-    internal fun enumOf(values: List<String>): JsonObject = buildJsonObject {
-        put("type", "string")
-        putJsonArray("enum") { values.forEach { add(JsonPrimitive(it)) } }
-    }
-
-    internal fun arrayOf(items: JsonObject): JsonObject = buildJsonObject {
-        put("type", "array")
-        put("items", items)
-    }
-
-    internal fun obj(vararg fields: Pair<String, JsonObject>): JsonObject = buildJsonObject {
-        put("type", "object")
-        putJsonObject("properties") { fields.forEach { (name, schema) -> put(name, schema) } }
-        put("required", JsonArray(fields.map { JsonPrimitive(it.first) }))
-        put("additionalProperties", false)
-    }
-}

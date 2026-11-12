@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "CORRECT",
+        "INCORRECT",
+        "CANNOT_GRADE"
+      ]
+    },
+    "messageForKid": {
+      "type": "string"
+    },
+    "cannotGradeReason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "verdict",
+    "messageForKid",
+    "cannotGradeReason"
+  ],
+  "additionalProperties": false
+}
