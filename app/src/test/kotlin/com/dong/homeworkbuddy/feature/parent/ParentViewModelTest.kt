@@ -51,6 +51,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -332,6 +333,27 @@ class ParentViewModelTest {
         )
         assertEquals(parentData.stats, state.stats)
         assertEquals(listOf("Na", "Bin"), state.profiles.map { it.nickname })
+    }
+
+    @Test
+    fun homeDoesNotListOrCountReviewExplainRequests() = runTest {
+        addRequest(id = "h1")
+        helpRepo.add(
+            FakeHelpRepository.openRequest(
+                id = "h2",
+                sessionId = null,
+                questionId = null,
+                reason = HelpReason.REVIEW_EXPLAIN,
+                createdAt = Instant.parse("2026-11-11T09:30:00Z"),
+                reviewItemId = "i1",
+                reviewSessionId = "rs1",
+            ),
+        )
+
+        val state = home().idle()
+
+        // The parent answers "Nhờ anh/chị giải thích" on the web only (server/CONTRACT.md §16).
+        assertEquals(listOf("h1"), state.openRequests.map { it.id })
     }
 
     @Test
@@ -903,6 +925,9 @@ class ParentViewModelTest {
             ),
             sent.items,
         )
+        // The tablet never sets similarOf, and the JSON body has no "similarOf" key (not even null).
+        val body = SyncJson.encodeToString(Decision.serializer(), sent)
+        assertFalse(body.contains("similarOf"))
         assertEquals(listOf(1), changes.sentBeforeEachApply)
         val approved = lessonRepo.approved.single()
         assertEquals(listOf("Cây bàng ở đâu?"), approved.items.map { it.question })

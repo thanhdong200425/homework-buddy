@@ -78,6 +78,17 @@ fun helpRequest(id: String = "h1", questionId: String? = "q1", status: HelpStatu
         resolvedAt = null,
         parentNote = "",
         seenByKid = false,
+        reviewItemId = null,
+        reviewSessionId = null,
+    )
+
+/** A REVIEW_EXPLAIN request ("Nhờ anh/chị giải thích"): no check session, no question. */
+fun explainRequest(id: String = "h9", itemId: String = "i1", status: HelpStatus = HelpStatus.OPEN) =
+    helpRequest(id = id, questionId = null, status = status).copy(
+        sessionId = null,
+        reason = HelpReason.REVIEW_EXPLAIN,
+        reviewItemId = itemId,
+        reviewSessionId = "rs1",
     )
 
 fun lesson(id: String = "l1", status: LessonStatus = LessonStatus.DRAFT) = LessonEntity(
@@ -98,7 +109,7 @@ fun lesson(id: String = "l1", status: LessonStatus = LessonStatus.DRAFT) = Lesso
 fun page(id: String, lessonId: String = "l1") =
     LessonPageEntity(id = id, lessonId = lessonId, path = "lessons/$lessonId/$id.jpg")
 
-fun item(id: String, lessonId: String = "l1", position: Int = 0) = ReviewItemEntity(
+fun item(id: String, lessonId: String = "l1", position: Int = 0, similarOf: String? = null) = ReviewItemEntity(
     id = id,
     lessonId = lessonId,
     profileId = "p1",
@@ -113,6 +124,7 @@ fun item(id: String, lessonId: String = "l1", position: Int = 0) = ReviewItemEnt
     dueDate = null,
     lastResultCorrect = null,
     createdOrder = 0,
+    similarOf = similarOf,
 )
 
 fun rewardGrant(

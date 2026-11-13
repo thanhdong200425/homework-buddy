@@ -15,6 +15,13 @@
       "when": 1794466184284,
       "tag": "0001_rewards",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794538310770,
+      "tag": "0002_similar_explain",
+      "breakpoints": true
     }
   ]
 }

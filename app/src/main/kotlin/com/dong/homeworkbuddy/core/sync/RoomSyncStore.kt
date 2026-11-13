@@ -164,6 +164,8 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
      * The question patch and RESOLVED together, and only while the request is OPEN.
      * Why: the old v1 code saved the question and then resolved in two steps. A request that was
      * resolved meanwhile (for example from the web) then got its question changed a second time.
+     * A page-level request and a REVIEW_EXPLAIN request have no question and no patch: only the status and
+     * the note change (for REVIEW_EXPLAIN the note is the explanation, or "" after IN_PERSON).
      */
     private suspend fun applyHelp(change: Change.HelpResolved) {
         val helpDao = db.helpRequestDao()
@@ -275,7 +277,10 @@ internal fun CheckQuestion.patched(patch: QuestionPatch): CheckQuestion = copy(
     hints = patch.hints,
 )
 
-/** The lesson's [profileId], not the DTO's: the item must point to the same child as its lesson. */
+/**
+ * The lesson's [profileId], not the DTO's: the item must point to the same child as its lesson.
+ * Used by LESSON_DECIDED (pull and decision answers) and by bootstrap, so both keep [ReviewItemDto.similarOf].
+ */
 internal fun ReviewItemDto.toEntity(profileId: String) = ReviewItemEntity(
     id = id,
     lessonId = lessonId,
@@ -291,6 +296,7 @@ internal fun ReviewItemDto.toEntity(profileId: String) = ReviewItemEntity(
     dueDate = dueDate?.let(LocalDate::ofEpochDay),
     lastResultCorrect = lastResultCorrect,
     createdOrder = createdOrder,
+    similarOf = similarOf,
 )
 
 /** A new grant from a pull or a decision answer: not used yet, and not seen by the child yet. */

@@ -89,6 +89,60 @@ describe("mock API", () => {
     await expect(api.kidRewards("nope")).rejects.toMatchObject({ kind: "not_found" });
   });
 
+  it("similar items: canned answers for l1, same taskId = same answer, AI_BUSY once for l3, 409 for a READY lesson", async () => {
+    installMock();
+    const body = (taskId: string) => ({
+      taskId,
+      item: { question: "Câu hỏi?", answer: "Đáp án", hint: "", criteria: "", sourceQuote: "", origin: "BOOK" as const },
+      avoid: [],
+    });
+    const taskId = crypto.randomUUID();
+    const first = await api.similarItem("l1", body(taskId));
+    expect(first.item.question).toBe("Vì sao voi con muốn có đôi sừng như hươu?");
+    expect(await api.similarItem("l1", body(taskId))).toEqual(first);
+    expect((await api.similarItem("l1", body(crypto.randomUUID()))).item.question).toBe("Voi con lấy gì để làm sừng cho mình?");
+    await expect(api.similarItem("l3", body(crypto.randomUUID()))).rejects.toMatchObject({ kind: "server", code: "AI_BUSY" });
+    expect((await api.similarItem("l3", body(crypto.randomUUID()))).item.answer).toBe("Đáp án");
+    await expect(api.similarItem("l4", body(crypto.randomUUID()))).rejects.toMatchObject({ kind: "already_decided", winner: null });
+    await expect(api.similarItem("nope", body(crypto.randomUUID()))).rejects.toMatchObject({ kind: "not_found" });
+  });
+
+  it("approve stores similarOf as the final id of the root item", async () => {
+    installMock();
+    const parentId = crypto.randomUUID();
+    const base = { hint: "", criteria: "", sourceQuote: "" };
+    await api.approveLesson("l1", {
+      decisionId: crypto.randomUUID(),
+      title: "Bài 5",
+      subject: "TIENG_VIET",
+      items: [
+        { ...base, id: "d-1", question: "A?", answer: "a", origin: "BOOK" },
+        { ...base, question: "A2?", answer: "a", origin: "SIMILAR", similarOf: "d-1" },
+        { ...base, id: parentId, question: "B?", answer: "b", origin: "PARENT" },
+        { ...base, question: "B2?", answer: "b", origin: "SIMILAR", similarOf: parentId },
+        { ...base, question: "C2?", answer: "c", origin: "SIMILAR", similarOf: "gone" },
+      ],
+    });
+    const items = (await api.lesson("l1")).items;
+    expect(items.map((item) => item.similarOf)).toEqual([null, "d-1", null, parentId, null]);
+  });
+
+  it("explain: works on an OPEN REVIEW_EXPLAIN request only", async () => {
+    installMock();
+    const decisionId = crypto.randomUUID();
+    const answer = await api.explainHelp("h5", { decisionId, mode: "WRITTEN", note: " Em đếm thêm 6 nhé. " });
+    expect(answer.change?.change).toMatchObject({ kind: "HELP_RESOLVED", helpId: "h5", questionId: null, note: "Em đếm thêm 6 nhé." });
+    expect((await api.help("h5")).request.status).toBe("RESOLVED");
+    await expect(api.explainHelp("h6", { decisionId: crypto.randomUUID(), mode: "IN_PERSON", note: "" })).rejects.toMatchObject({
+      kind: "already_decided",
+    });
+    await expect(api.explainHelp("h1", { decisionId: crypto.randomUUID(), mode: "IN_PERSON", note: "" })).rejects.toMatchObject({
+      kind: "not_found",
+    });
+    // The check-homework actions are not for REVIEW_EXPLAIN requests.
+    await expect(api.helpCorrect("h6", crypto.randomUUID())).rejects.toMatchObject({ kind: "not_found" });
+  });
+
   it("rejects a write without X-HB, like the Worker", async () => {
     installMock();
     const response = await fetch("/api/web/help/h1/correct", { method: "POST", body: "{}" });
@@ -106,11 +160,14 @@ describe("every page renders with the mock data", () => {
     ["/review-sessions/p1-rs-1", "Các lần trả lời"],
     ["/lessons", "Bài 5: Em có xinh tươi không?"],
     ["/lessons/l1", "Câu 1"],
-    ["/lessons/l4", "Câu hỏi ôn (2)"],
+    ["/lessons/l4", "Câu hỏi ôn (3)"],
     ["/help", /Bé lớp 2 · Bài 2/],
     ["/help/h1", "Anh/chị chấm"],
     ["/help/h3", "Anh/chị xem"],
     ["/help/h4", "Anh/chị đã xử lý"],
+    ["/help/h5", "Anh/chị giải thích"],
+    ["/help/h6", "Đã gửi giải thích"],
+    ["/help?status=RESOLVED", /Bé lớp 2 · 7 × 8 bằng bao nhiêu\?/],
     ["/settings", "Hồ sơ các em"],
     ["/nope", "Không tìm thấy trang"],
   ];

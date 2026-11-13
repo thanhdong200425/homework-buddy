@@ -10,6 +10,9 @@ export const PROMPT_NAMES = [
   "grade_v1",
   "extract_lesson_v1",
   "grade_review_v1",
+  // Server-only (CONTRACT.md §16): "Tạo câu tương tự", and grading a SIMILAR item.
+  "similar_item_v1",
+  "grade_review_similar_v1",
 ] as const;
 export type PromptName = (typeof PROMPT_NAMES)[number];
 
@@ -97,6 +100,41 @@ export function gradeReviewText(template: string, input: ReviewGradeInput): stri
     CRITERIA: ktIfBlank(input.criteria, NONE),
     SOURCE_QUOTE: ktIfBlank(input.sourceQuote, NONE),
     ANSWER: ktIfBlank(input.answer, NO_ANSWER),
+  });
+}
+
+export interface SimilarItemPromptInput {
+  grade: number;
+  subject: string;
+  lessonTitle: string;
+  lessonText: string;
+  /** The item the parent clicked (its current text on the web page). */
+  item: { question: string; answer: string; hint: string; criteria: string; sourceQuote: string };
+  /** The other questions on the page. The new question must differ from all of them. */
+  avoid: string[];
+}
+
+/**
+ * similar_item_v1. Every value goes inside its own tag, so Claude reads it as data.
+ * AVOID = one question per line ("- ..."), blank ones dropped, "(không có)" when none is left.
+ */
+export function similarItemText(template: string, input: SimilarItemPromptInput): string {
+  const avoid = input.avoid
+    .map((q) => q.trim().replace(/\s+/g, " "))
+    .filter((q) => q !== "")
+    .map((q) => `- ${q}`)
+    .join("\n");
+  return fillPrompt(template, {
+    GRADE: String(input.grade),
+    SUBJECT: subjectForPrompt(input.subject),
+    LESSON_TITLE: ktIfBlank(input.lessonTitle, NONE),
+    LESSON_TEXT: ktIfBlank(input.lessonText, NONE),
+    QUESTION: ktIfBlank(input.item.question, NONE),
+    ANSWER: ktIfBlank(input.item.answer, NONE),
+    HINT: ktIfBlank(input.item.hint, NONE),
+    CRITERIA: ktIfBlank(input.item.criteria, NONE),
+    SOURCE_QUOTE: ktIfBlank(input.item.sourceQuote, NONE),
+    AVOID: ktIfBlank(avoid, NONE),
   });
 }
 

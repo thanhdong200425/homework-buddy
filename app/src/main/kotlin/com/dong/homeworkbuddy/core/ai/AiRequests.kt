@@ -67,4 +67,6 @@ data class GradeReviewRequest(
     val criteria: String,
     val sourceQuote: String,
     val answer: String,
+    /** Origin SIMILAR. Always sent (false for other items), so the server never has to guess. */
+    val similar: Boolean,
 )

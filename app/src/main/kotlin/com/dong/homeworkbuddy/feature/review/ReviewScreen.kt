@@ -99,6 +99,11 @@ import com.dong.homeworkbuddy.ui.theme.TABLET_PREVIEW
 private const val NOTHING_DUE_TEXT = "Hôm nay em ôn xong rồi!"
 private const val NOT_GRADED_TEXT = "Câu này mình chưa chấm được. Em xem đáp án nhé."
 
+/** Above the question of a SIMILAR card: the child answers without the book (server/CONTRACT.md §16.1). */
+private const val CLOSED_BOOK_TEXT = "📕 Em gấp sách lại rồi làm nhé!"
+private const val ASK_EXPLAIN_TEXT = "🙋 Nhờ anh/chị giải thích"
+private const val EXPLAIN_SENT_TEXT = "✅ Mình đã nhắn anh/chị rồi. Anh/chị sẽ giải thích cho em sau nhé."
+
 /** A typed answer is short. This only stops a stuck key from filling the screen. */
 private const val MAX_TYPED_LENGTH = 300
 
@@ -202,9 +207,15 @@ private fun CardStep(
                     modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    if (step is ReviewStep.Ask && entry.item.origin == ReviewOrigin.SIMILAR) ClosedBookCard(speaker)
                     QuestionCard(entry.item.question, speaker)
                     if (ask != null && (ask.hint != null || ask.message != null)) {
                         HintCard(hint = ask.hint, message = ask.message, speaker = speaker)
+                    }
+                    // Under the question, not in the right column: there the feedback, the answer and
+                    // "Câu tiếp theo" already fill the height, and a new card pushed the button off the screen.
+                    if (step is ReviewStep.Feedback) {
+                        ExplainArea(step.explainRequested, state.busy, speaker, actions::onAskExplain)
                     }
                 }
                 // The owl stays in the bottom-start corner, under the question. It hides while the keyboard
@@ -261,7 +272,13 @@ private fun CardStep(
 
                     is ReviewStep.GradeFailed -> GradeFailedPanel(step.error, state.busy, actions)
 
-                    is ReviewStep.Feedback -> FeedbackPanel(step, entry, isLast, speaker, onNext = actions::onNext)
+                    is ReviewStep.Feedback -> FeedbackPanel(
+                        step = step,
+                        entry = entry,
+                        isLast = isLast,
+                        speaker = speaker,
+                        onNext = actions::onNext,
+                    )
 
                     // Not card steps: ReviewContent shows them.
                     ReviewStep.Loading, ReviewStep.NothingDue, is ReviewStep.Summary -> Unit
@@ -317,6 +334,25 @@ private fun QuestionCard(question: String, speaker: Speaker) {
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
             SpeakButton(question, speaker)
+        }
+    }
+}
+
+/** "📕 Em gấp sách lại rồi làm nhé!": a similar question is answered without the book. */
+@Composable
+private fun ClosedBookCard(speaker: Speaker) {
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(CLOSED_BOOK_TEXT, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            SpeakButton(CLOSED_BOOK_TEXT, speaker)
         }
     }
 }
@@ -654,6 +690,25 @@ private fun FeedbackPanel(
     )
 }
 
+/**
+ * "Nhờ anh/chị giải thích" on the Feedback step (every outcome), or the "sent" card after the tap.
+ * Only the step flag changes, never the schedule.
+ */
+@Composable
+private fun ExplainArea(requested: Boolean, busy: Boolean, speaker: Speaker, onAskExplain: () -> Unit) {
+    if (requested) {
+        KidMessageCard(EXPLAIN_SENT_TEXT, KidTone.Good, speaker)
+    } else {
+        KidButton(
+            text = ASK_EXPLAIN_TEXT,
+            onClick = onAskExplain,
+            style = KidButtonStyle.Outlined,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
 /** The right answer and the sentence from the lesson that supports it. */
 @Composable
 private fun AnswerCard(answer: String, quote: String, speaker: Speaker) {
@@ -749,9 +804,17 @@ private object PreviewReviewActions : ReviewActions {
     override fun onRetryGrade() = Unit
     override fun onSkip() = Unit
     override fun onNext() = Unit
+    override fun onAskExplain() = Unit
 }
 
-private fun previewEntry(id: String, question: String, answer: String, quote: String) = ReviewEntry(
+private fun previewEntry(
+    id: String,
+    question: String,
+    answer: String,
+    quote: String,
+    origin: ReviewOrigin = ReviewOrigin.GENERATED,
+    similarOf: String? = null,
+) = ReviewEntry(
     item = ReviewItem(
         id = id,
         lessonId = "l1",
@@ -761,11 +824,12 @@ private fun previewEntry(id: String, question: String, answer: String, quote: St
         hint = "Em đọc lại đoạn đầu của bài nhé.",
         criteria = "",
         sourceQuote = quote,
-        origin = ReviewOrigin.GENERATED,
+        origin = origin,
         box = 1,
         dueDate = null,
         lastResultCorrect = null,
         createdOrder = 1,
+        similarOf = similarOf,
     ),
     lessonTitle = "Bài 5: Em có xinh tươi không?",
     subject = Subject.TIENG_VIET,
@@ -878,6 +942,33 @@ private fun FeedbackNotGradedPreview() = PreviewReview(
     PREVIEW_STATE.copy(
         step = ReviewStep.Feedback("i2", CardOutcome.NOT_GRADED, NOT_GRADED_TEXT),
         index = 1,
+    ),
+)
+
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun FeedbackExplainSentPreview() = PreviewReview(
+    PREVIEW_STATE.copy(
+        step = ReviewStep.Feedback("i1", CardOutcome.SHOWN_ANSWER, "", explainRequested = true),
+    ),
+)
+
+/** A SIMILAR card: "📕 Em gấp sách lại rồi làm nhé!" above the question. */
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun AskSimilarPreview() = PreviewReview(
+    PREVIEW_STATE.copy(
+        entries = listOf(
+            previewEntry(
+                "s1",
+                "Lan có 24 cái kẹo, Lan cho bạn 9 cái. Lan còn lại mấy cái kẹo?",
+                "15 cái kẹo.",
+                "",
+                origin = ReviewOrigin.SIMILAR,
+                similarOf = "i1",
+            ),
+        ),
+        step = ReviewStep.Ask("s1", hint = null, message = null),
     ),
 )
 

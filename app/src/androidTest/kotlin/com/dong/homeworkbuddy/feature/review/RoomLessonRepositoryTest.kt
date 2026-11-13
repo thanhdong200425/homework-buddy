@@ -13,9 +13,17 @@ import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.data.AppDatabase
 import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
+import com.dong.homeworkbuddy.core.sync.exec
+import com.dong.homeworkbuddy.core.sync.outboxKeys
 import com.dong.homeworkbuddy.core.time.FixedAppClock
+import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.KidProfile
+import com.dong.homeworkbuddy.feature.help.HelpStatus
 import com.dong.homeworkbuddy.feature.help.NotifyResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -573,6 +581,129 @@ class RoomLessonRepositoryTest {
         assertNotEquals(sessionId, repo.startSession(KID2, at("16:10:00Z")))
     }
 
+    // ---------- v6: group rule reads, "Nhờ anh/chị giải thích" ----------
+
+    @Test
+    fun entries_carrySimilarOf() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "root", "sim")
+        val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
+        makeSimilar(ids.getValue("sim"), ids.getValue("root"))
+
+        val byQuestion = repo.entries(KID2).associateBy { it.item.question }
+
+        assertNull(byQuestion.getValue("root").item.similarOf)
+        assertEquals(ids.getValue("root"), byQuestion.getValue("sim").item.similarOf)
+        assertEquals(ReviewOrigin.SIMILAR, byQuestion.getValue("sim").item.origin)
+        assertEquals(ids.getValue("root"), byQuestion.getValue("sim").item.toCard().group)
+    }
+
+    @Test
+    fun itemsAnsweredOn_usesTheVietnamDay_andOnlyThisChild() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "before", "start", "end", "after")
+        readyLesson(KID4, at("08:06:00Z"), "other child")
+        val ids = (repo.entries(KID2) + repo.entries(KID4)).associate { it.item.question to it.item.id }
+        val session = repo.startSession(KID2, at("08:10:00Z"))
+        val other = repo.startSession(KID4, at("08:10:00Z"))
+        // Vietnam is UTC+7: Nov 11 in Vietnam is from Nov 10 17:00 UTC to Nov 11 17:00 UTC.
+        answer(session, ids.getValue("before"), "2026-11-10T16:59:59.999Z")
+        answer(session, ids.getValue("start"), "2026-11-10T17:00:00Z")
+        answer(session, ids.getValue("end"), "2026-11-11T16:59:59.999Z")
+        answer(session, ids.getValue("after"), "2026-11-11T17:00:00Z")
+        answer(session, ids.getValue("end"), "2026-11-11T10:00:00Z")
+        answer(other, ids.getValue("other child"), "2026-11-11T10:00:00Z")
+
+        val nov11 = repo.itemsAnsweredOn(KID2, LocalDate.of(2026, 11, 11))
+
+        assertEquals(setOf(ids.getValue("start"), ids.getValue("end")), nov11)
+        assertEquals(setOf(ids.getValue("before")), repo.itemsAnsweredOn(KID2, LocalDate.of(2026, 11, 10)))
+        assertEquals(setOf(ids.getValue("after")), repo.itemsAnsweredOn(KID2, LocalDate.of(2026, 11, 12)))
+        assertEquals(setOf(ids.getValue("other child")), repo.itemsAnsweredOn(KID4, LocalDate.of(2026, 11, 11)))
+        assertTrue(repo.itemsAnsweredOn("missing", LocalDate.of(2026, 11, 11)).isEmpty())
+    }
+
+    @Test
+    fun dueCount_followsTheGroupRule_likeTheSession() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "root", "sim-1", "sim-2", "single")
+        val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
+        makeSimilar(ids.getValue("sim-1"), ids.getValue("root"))
+        makeSimilar(ids.getValue("sim-2"), ids.getValue("root"))
+        val today = LocalDate.of(2026, 11, 11)
+
+        // One card for the whole group, plus the single item.
+        assertEquals(2, repo.dueCount(KID2, today))
+
+        // The child answers "root" right today (16:30 in Vietnam): due in 3 days. The similar cards wait.
+        val session = repo.startSession(KID2, at("09:30:00Z"))
+        answer(session, ids.getValue("root"), "2026-11-11T09:30:00Z")
+        repo.updateSchedule(ids.getValue("root"), 2, today.plusDays(3), true)
+
+        assertEquals(1, repo.dueCount(KID2, today))
+        // Tomorrow the group has a card again (one similar card).
+        assertEquals(2, repo.dueCount(KID2, today.plusDays(1)))
+    }
+
+    @Test
+    fun requestExplain_savesOneOpenRequest_anOpenOneIsNotRepeated() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "Câu 1", "Câu 2")
+        val (first, second) = repo.entries(KID2).map { it.item }
+        val session = repo.startSession(KID2, at("16:00:00Z"))
+        val entriesBefore = repo.entries(KID2)
+        db.exec("DELETE FROM sync_outbox")
+
+        assertEquals(AppResult.Ok(Unit), repo.requestExplain(KID2, session, first.id, at("16:01:00.123456Z")))
+        assertEquals(AppResult.Ok(Unit), repo.requestExplain(KID2, session, first.id, at("16:02:00Z")))
+
+        val saved = db.helpRequestDao().openReviewExplain(first.id)!!
+        assertEquals(KID2, saved.profileId)
+        assertEquals(HelpReason.REVIEW_EXPLAIN, saved.reason)
+        assertEquals(HelpStatus.OPEN, saved.status)
+        assertEquals(first.id, saved.reviewItemId)
+        assertEquals(session, saved.reviewSessionId)
+        assertNull(saved.sessionId)
+        assertNull(saved.questionId)
+        assertEquals(at("16:01:00.123Z"), saved.createdAt)
+        assertEquals("", saved.parentNote)
+        assertNull(saved.notifyResult)
+        assertEquals(listOf(1L), rows("SELECT COUNT(*) FROM help_requests"))
+        // The sync pushes it (the server sends the Telegram message), once.
+        assertEquals(listOf(Triple("help_requests", saved.id, "U")), db.outboxKeys())
+        // The Leitner schedule does not change.
+        assertEquals(entriesBefore, repo.entries(KID2))
+
+        // Another item gets its own request.
+        repo.requestExplain(KID2, session, second.id, at("16:03:00Z"))
+        assertEquals(listOf(2L), rows("SELECT COUNT(*) FROM help_requests"))
+
+        // After the parent answered, the child can ask again about the same item.
+        db.helpRequestDao().resolve(saved.id, "Giải thích", at("17:00:00Z"))
+        repo.requestExplain(KID2, session, first.id, at("17:05:00Z"))
+        assertEquals(listOf(3L), rows("SELECT COUNT(*) FROM help_requests"))
+    }
+
+    @Test
+    fun requestExplain_twoAtTheSameTime_makeOneRow() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "Câu 1")
+        val item = repo.entries(KID2).single().item
+        val session = repo.startSession(KID2, at("16:00:00Z"))
+
+        val results = coroutineScope {
+            List(4) { async(Dispatchers.IO) { repo.requestExplain(KID2, session, item.id, at("16:01:00Z")) } }
+                .awaitAll()
+        }
+
+        assertTrue(results.all { it == AppResult.Ok(Unit) })
+        assertEquals(listOf(1L), rows("SELECT COUNT(*) FROM help_requests"))
+    }
+
+    @Test
+    fun requestExplain_databaseError_isAnErrorValue() = runTest {
+        // A missing profile fails the foreign key. It must come back as a value, not as an exception.
+        val result = repo.requestExplain("missing", "rs1", "i1", at("16:01:00Z"))
+
+        assertTrue(result is AppResult.Error)
+        assertEquals(listOf(0L), rows("SELECT COUNT(*) FROM help_requests"))
+    }
+
     // ---------- Foreign keys ----------
 
     @Test
@@ -664,6 +795,16 @@ class RoomLessonRepositoryTest {
             ),
         )
         return repo.lesson(lesson.id)!!
+    }
+
+    /** One answer at [isoTime] (an ISO instant). */
+    private suspend fun answer(sessionId: String, itemId: String, isoTime: String) {
+        repo.addAttempt(sessionId, itemId, "x", AnswerSource.TYPED, Verdict.CORRECT, "", Instant.parse(isoTime))
+    }
+
+    /** Only the server makes similar items (LESSON_DECIDED), so the test writes the columns with SQL. */
+    private suspend fun makeSimilar(itemId: String, rootId: String) {
+        db.exec("UPDATE review_items SET origin = 'SIMILAR', similarOf = '$rootId' WHERE id = '$itemId'")
     }
 
     /** The first column of each row, for COUNT(*) checks. */

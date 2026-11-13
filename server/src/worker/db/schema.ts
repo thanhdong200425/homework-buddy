@@ -129,6 +129,9 @@ export const helpRequests = pgTable(
     profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
     sessionId: text("session_id"),
     questionId: text("question_id"),
+    // REVIEW_EXPLAIN only (CONTRACT.md §16): the review item and the review session. No foreign key, like question_id.
+    reviewItemId: text("review_item_id"),
+    reviewSessionId: text("review_session_id"),
     reason: text("reason").notNull(), // HelpReason
     status: text("status").notNull(), // OPEN | RESOLVED
     createdAt: ts("created_at").notNull(),
@@ -146,6 +149,7 @@ export const helpRequests = pgTable(
     index("help_requests_profile_idx").on(t.profileId, t.createdAt),
     index("help_requests_status_idx").on(t.status),
     index("help_requests_question_idx").on(t.questionId),
+    index("help_requests_review_item_idx").on(t.reviewItemId),
   ],
 );
 
@@ -200,7 +204,9 @@ export const reviewItems = pgTable(
     hint: text("hint").notNull(),
     criteria: text("criteria").notNull(),
     sourceQuote: text("source_quote").notNull(),
-    origin: text("origin").notNull(), // BOOK | GENERATED | PARENT
+    origin: text("origin").notNull(), // BOOK | GENERATED | PARENT | SIMILAR
+    // SIMILAR only: the id of the item it was made from (same lesson), else null (CONTRACT.md §16).
+    similarOf: text("similar_of"),
     box: integer("box").notNull(),
     dueDate: date("due_date", { mode: "string" }), // "YYYY-MM-DD", Vietnam date
     lastResultCorrect: boolean("last_result_correct"),
@@ -292,7 +298,7 @@ export const aiCalls = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     taskId: text("task_id").notNull(),
     deviceId: uuid("device_id"),
-    kind: text("kind").notNull(), // READ | READ_SINGLE | GRADE | EXTRACT_LESSON | GRADE_REVIEW
+    kind: text("kind").notNull(), // READ | READ_SINGLE | GRADE | EXTRACT_LESSON | GRADE_REVIEW | SIMILAR_ITEM
     promptVersion: text("prompt_version").notNull(), // for example "read_v1"
     model: text("model").notNull(),
     inputTokens: integer("input_tokens").notNull().default(0),

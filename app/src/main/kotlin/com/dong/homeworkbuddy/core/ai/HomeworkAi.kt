@@ -121,6 +121,7 @@ class HomeworkAi(
             criteria = input.criteria,
             sourceQuote = input.sourceQuote,
             answer = input.answer,
+            similar = input.similar,
         )
     }
 

@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "../../src/worker/db/client";
-import { notifications, rewardGrants, rewards } from "../../src/worker/db/schema";
+import { notifications, reviewItems, rewardGrants, rewards } from "../../src/worker/db/schema";
 import type { Env } from "../../src/worker/env";
 import {
   PENDING_FLAG,
@@ -11,7 +11,7 @@ import {
   setNotifyDbForTest,
   type DbOpener,
 } from "../../src/worker/notify/telegram";
-import { lessonReviewMessage, rewardUsedMessage, shortName } from "../../src/worker/notify/texts";
+import { lessonReviewMessage, lessonSubjectName, reviewExplainMessage, rewardUsedMessage, shortName } from "../../src/worker/notify/texts";
 import { createTestDb } from "../helpers/db";
 import { fakeCtx, fakeEnv } from "../helpers/fakes";
 import { addHelp, addLesson, addProfile, addQuestion, depsFor, freshDb, throwingDb } from "./rows";
@@ -244,6 +244,60 @@ describe("messageFor", () => {
     await drain();
     expect((await db.select().from(notifications).where(eq(notifications.targetId, "h1")))[0]!.text).toBe(text);
     expect(sentBodies()[0].text.endsWith(`\nMở: ${LINK}/help/h1`)).toBe(true);
+  });
+});
+
+describe("messageFor HELP, REVIEW_EXPLAIN (CONTRACT §16.3)", () => {
+  async function addItem(id: string, lessonId: string) {
+    await db.insert(reviewItems).values({
+      id,
+      lessonId,
+      profileId: "kid4",
+      position: 0,
+      question: "SECRET QUESTION TEXT",
+      answer: "SECRET ANSWER",
+      hint: "",
+      criteria: "",
+      sourceQuote: "",
+      origin: "SIMILAR",
+      box: 1,
+      createdOrder: 0,
+    });
+  }
+
+  beforeEach(async () => {
+    await addProfile(db, "kid4", "Bé Na", 4);
+    await addLesson(db, "L1", { profileId: "kid4", status: "READY", subject: "KHOA_HOC", title: "  Bài 7:\n Nước  " });
+    await addLesson(db, "L2", { profileId: "kid4", status: "READY", subject: "KHAC", title: "  " });
+    await addItem("ri1", "L1");
+    await addItem("ri2", "L2");
+  });
+
+  const help = (id: string) => messageFor(depsFor(db, fakeEnv()).deps, { kind: "HELP", targetId: id });
+
+  it("nickname, lesson subject and title, then the link; no question text", async () => {
+    await addHelp(db, "hx", { profileId: "kid4", questionId: null, reason: "REVIEW_EXPLAIN", reviewItemId: "ri1" });
+    const text = await help("hx");
+    expect(text).toBe(`🙋 Bé Na nhờ anh/chị giải thích 1 câu ôn bài (Khoa học, "Bài 7: Nước").\nMở: ${LINK}/help/hx`);
+    expect(text).not.toMatch(/SECRET/);
+  });
+
+  it("no title → only the subject; an unknown item → no brackets; a resolved request → null", async () => {
+    await addHelp(db, "h2", { profileId: "kid4", questionId: null, reason: "REVIEW_EXPLAIN", reviewItemId: "ri2" });
+    await addHelp(db, "h3", { profileId: "kid4", questionId: null, reason: "REVIEW_EXPLAIN", reviewItemId: "ri-gone" });
+    await addHelp(db, "h4", { profileId: "kid4", questionId: null, reason: "REVIEW_EXPLAIN", reviewItemId: "ri1", status: "RESOLVED" });
+    expect(await help("h2")).toBe(`🙋 Bé Na nhờ anh/chị giải thích 1 câu ôn bài (Khác).\nMở: ${LINK}/help/h2`);
+    expect(await help("h3")).toBe(`🙋 Bé Na nhờ anh/chị giải thích 1 câu ôn bài.\nMở: ${LINK}/help/h3`);
+    expect(await help("h4")).toBeNull();
+  });
+
+  it("reviewExplainMessage cuts the title at 80 characters; every subject has a Vietnamese name", () => {
+    expect(reviewExplainMessage("An", { subject: "TOAN", title: "x".repeat(100) })).toBe(
+      `🙋 Bé An nhờ anh/chị giải thích 1 câu ôn bài (Toán, "${"x".repeat(80)}").`,
+    );
+    expect(
+      ["TIENG_VIET", "TOAN", "TU_NHIEN_XA_HOI", "KHOA_HOC", "LICH_SU_DIA_LI", "DAO_DUC", "TIENG_ANH", "KHAC"].map(lessonSubjectName),
+    ).toEqual(["Tiếng Việt", "Toán", "Tự nhiên và Xã hội", "Khoa học", "Lịch sử và Địa lí", "Đạo đức", "Tiếng Anh", "Khác"]);
   });
 });
 

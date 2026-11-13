@@ -203,6 +203,52 @@ describe("the other 4 routes", () => {
     expect(text).toContain("<cau_hoi>Nước sôi ở bao nhiêu độ?</cau_hoi>");
     expect((await rows())[0]).toMatchObject({ kind: "GRADE_REVIEW", promptVersion: "grade_review_v1", ok: true });
   });
+
+  it("grade-review with similar: true uses grade_review_similar_v1 (same kind and schema); false uses v1", async () => {
+    const fake = fakeAnthropic(() => message(REVIEW_GRADE));
+    const body = (similar: boolean) => ({
+      taskId: uuid(),
+      grade: 2,
+      subject: "TOAN",
+      lessonTitle: "Bài 12",
+      lessonText: "25 + 12 = 37",
+      question: "31 + 14 = ?",
+      expectedAnswer: "45",
+      criteria: "Nói được 45.",
+      sourceQuote: "25 + 12 = 37",
+      answer: "bốn mươi lăm",
+      similar,
+    });
+
+    const similarBody = body(true);
+    const plainBody = body(false);
+    const { json } = await post(appFor(fake.client), "grade-review", similarBody, fakeEnv());
+    await post(appFor(fake.client), "grade-review", plainBody, fakeEnv());
+
+    expect(json).toMatchObject({ ok: true, result: REVIEW_GRADE });
+    const [similar, plain] = fake.calls.map((c) => (c.params.messages[0]!.content as { text: string }[])[0]!.text);
+    expect(similar).toBe(
+      PROMPT_TEXT.grade_review_similar_v1
+        .replace("{{GRADE}}", "2")
+        .replace("{{SUBJECT}}", "Toán")
+        .replace("{{LESSON_TITLE}}", "Bài 12")
+        .replace("{{LESSON_TEXT}}", "25 + 12 = 37")
+        .replace("{{QUESTION}}", "31 + 14 = ?")
+        .replace("{{EXPECTED_ANSWER}}", "45")
+        .replace("{{CRITERIA}}", "Nói được 45.")
+        .replace("{{SOURCE_QUOTE}}", "25 + 12 = 37")
+        .replace("{{ANSWER}}", "bốn mươi lăm"),
+    );
+    expect(plain).not.toContain("câu hỏi tương tự");
+    expect(fake.calls.map((c) => c.params.output_config?.format)).toEqual([
+      { type: "json_schema", schema: SCHEMAS.gradeReview },
+      { type: "json_schema", schema: SCHEMAS.gradeReview },
+    ]);
+    expect(fake.calls.map((c) => c.params.max_tokens)).toEqual([3_000, 3_000]);
+    const saved = new Map((await rows()).map((r) => [r.taskId, [r.kind, r.promptVersion]]));
+    expect(saved.get(similarBody.taskId)).toEqual(["GRADE_REVIEW", "grade_review_similar_v1"]);
+    expect(saved.get(plainBody.taskId)).toEqual(["GRADE_REVIEW", "grade_review_v1"]);
+  });
 });
 
 describe("POST /ai/extract-lesson", () => {

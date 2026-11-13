@@ -197,8 +197,10 @@ class SyncTriggersTest {
         db.exec("DELETE FROM sync_outbox")
 
         // The server makes the items: an insert or a text change is not sent.
-        db.reviewItemDao().insertAll(listOf(item("i1")))
+        db.reviewItemDao().insertAll(listOf(item("i1"), item("i2", similarOf = "i1")))
         db.exec("UPDATE review_items SET question = 'Hỏi khác' WHERE id = 'i1'")
+        // v6: similarOf is not a schedule column either.
+        db.exec("UPDATE review_items SET similarOf = NULL WHERE id = 'i2'")
         assertTrue(db.outboxKeys().isEmpty())
 
         db.reviewItemDao().updateSchedule("i1", 2, LocalDate.of(2026, 11, 14), true)

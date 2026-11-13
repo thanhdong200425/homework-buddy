@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "question": {
+      "type": "string"
+    },
+    "answer": {
+      "type": "string"
+    },
+    "hint": {
+      "type": "string"
+    },
+    "criteria": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "question",
+    "answer",
+    "hint",
+    "criteria"
+  ],
+  "additionalProperties": false
+}

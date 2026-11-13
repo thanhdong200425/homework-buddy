@@ -68,6 +68,7 @@ class HomeworkAiTest {
         criteria = "Có nước và ánh sáng.",
         sourceQuote = "Cây cần nước, ánh sáng và không khí.",
         answer = "cay can nuoc va anh sang",
+        similar = false,
     )
 
     // ---------- Photos first, then the task ----------
@@ -304,9 +305,21 @@ class HomeworkAiTest {
             "criteria" to "Có nước và ánh sáng.",
             "sourceQuote" to "Cây cần nước, ánh sáng và không khí.",
             "answer" to "cay can nuoc va anh sang",
+            // Always sent, also false (AiRequests.kt: every field is in the JSON).
+            "similar" to "false",
         )
         assertEquals(expected.keys + "taskId", request.body.keys)
         expected.forEach { (key, value) -> assertEquals(key, value, request.string(key)) }
+        assertEquals(JsonPrimitive(false), request.body["similar"])
+    }
+
+    @Test
+    fun gradeReviewOfASimilarItemSendsSimilarTrue() = runTest {
+        backend.enqueue("""{"verdict":"CORRECT","messageForKid":"Đúng rồi!","cannotGradeReason":""}""")
+
+        ai.gradeReview(reviewInput().copy(similar = true))
+
+        assertEquals(JsonPrimitive(true), backend.requests.single().body["similar"])
     }
 
     // ---------- AI log ----------

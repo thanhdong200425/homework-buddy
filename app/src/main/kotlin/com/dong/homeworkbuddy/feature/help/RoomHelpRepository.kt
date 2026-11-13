@@ -50,6 +50,9 @@ class RoomHelpRepository(private val db: AppDatabase, private val filesDir: File
             resolvedAt = null,
             parentNote = "",
             seenByKid = false,
+            // Only REVIEW_EXPLAIN uses them, and RoomLessonRepository.requestExplain writes those rows.
+            reviewItemId = null,
+            reviewSessionId = null,
         )
         return dao.insertWithExistingLinks(entity).toRequest()
     }
@@ -106,6 +109,11 @@ class RoomHelpRepository(private val db: AppDatabase, private val filesDir: File
             db.photoDao().forSession(sessionId, PhotoKind.FIX).lastOrNull()?.let { File(filesDir, it.path) }
         }
         val attempts = question?.let { db.attemptDao().forQuestion(it.id) }.orEmpty().map { it.toRecord() }
+        // REVIEW_EXPLAIN: the review card. Null when the item is gone (for example its lesson was deleted).
+        val review = request.reviewItemId
+            ?.takeIf { request.reason == HelpReason.REVIEW_EXPLAIN }
+            ?.let { db.reviewItemDao().byId(it) }
+            ?.let { ReviewHelpInfo(question = it.question, answer = it.answer) }
         return HelpRequestDetail(
             request = request.toRequest(),
             profile = profile,
@@ -113,6 +121,7 @@ class RoomHelpRepository(private val db: AppDatabase, private val filesDir: File
             answerPhotos = answerPhotos,
             fixPhoto = fixPhoto,
             attempts = attempts,
+            review = review,
         )
     }
 
@@ -129,6 +138,8 @@ class RoomHelpRepository(private val db: AppDatabase, private val filesDir: File
         resolvedAt = resolvedAt,
         parentNote = parentNote,
         seenByKid = seenByKid,
+        reviewItemId = reviewItemId,
+        reviewSessionId = reviewSessionId,
     )
 
     private fun AttemptEntity.toRecord() = AttemptRecord(answer = answer, source = source, correct = correct, at = at)

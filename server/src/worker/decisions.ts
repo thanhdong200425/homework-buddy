@@ -22,6 +22,7 @@ import { changeFeed, helpRequests, lessons, profiles, questions, reviewItems, re
 import { depsOf } from "./deps";
 import type { AppEnv, Deps, Env } from "./env";
 import { checkArithmetic, hintsFor, mathLine, withAnswer } from "./grading/arithmetic";
+import { isReviewExplain } from "./help-kind";
 import { fail } from "./http/errors";
 import { messageFor, queueNotification } from "./notify/telegram";
 
@@ -72,6 +73,7 @@ export class InvalidDecisionError extends Error {
  * give the same result. null = nothing valid is left (for example a nickname of only spaces).
  * - lesson.approve: like onApproveLesson: trim title and item texts, drop items without question or answer.
  * - help.wrong / help.resolve_page: note.trim(). help.regrade: answer.trim(). profile.update: nickname.trim().
+ * - help.explain (CONTRACT.md §16): WRITTEN needs a note after trim. IN_PERSON always stores "".
  */
 export function normalizeDecision(d: Decision): Decision | null {
   switch (d.kind) {
@@ -94,6 +96,11 @@ export function normalizeDecision(d: Decision): Decision | null {
     case "help.regrade": {
       const answer = d.answer.trim();
       return answer === "" ? null : { ...d, answer };
+    }
+    case "help.explain": {
+      if (d.mode === "IN_PERSON") return { ...d, note: "" };
+      const note = d.note.trim();
+      return note === "" ? null : { ...d, note };
     }
     case "profile.update": {
       const nickname = d.nickname.trim();
@@ -126,6 +133,7 @@ export async function applyDecision(deps: Deps, decision: Decision, source: stri
     case "help.wrong":
     case "help.regrade":
     case "help.resolve_page":
+    case "help.explain":
       return decideHelp(deps, d, source);
     case "profile.update":
       return updateProfile(deps, d, source);
@@ -170,6 +178,7 @@ async function approveLesson(deps: Deps, d: ApproveDecision, source: string): Pr
     if (!lesson) return null;
 
     const ids = await itemIds(tx, d.lessonId, d.items);
+    const roots = similarRoots(d.items, ids);
     const items: ReviewItemDto[] = d.items.map((item, index) => ({
       id: ids[index] as string,
       lessonId: d.lessonId,
@@ -185,6 +194,7 @@ async function approveLesson(deps: Deps, d: ApproveDecision, source: string): Pr
       dueDate: null,
       lastResultCorrect: null,
       createdOrder: reviewedAt * CREATED_ORDER_STEP + index,
+      similarOf: roots[index] ?? null,
     }));
     await tx.delete(reviewItems).where(eq(reviewItems.lessonId, d.lessonId));
     await tx.insert(reviewItems).values(
@@ -203,6 +213,7 @@ async function approveLesson(deps: Deps, d: ApproveDecision, source: string): Pr
         dueDate: null,
         lastResultCorrect: null,
         createdOrder: it.createdOrder,
+        similarOf: it.similarOf ?? null,
         updatedAt: now,
       })),
     );
@@ -244,6 +255,36 @@ async function itemIds(tx: Tx, lessonId: string, items: DecisionItem[]): Promise
   });
 }
 
+/**
+ * similar_of of each item (CONTRACT.md §16.3), in the order of [items]. [ids] = the final ids (itemIds).
+ * - Only SIMILAR items get a value. similarOf = the `id` of another item in the same list.
+ * - That item is not SIMILAR → its final id. It is SIMILAR → its own root (one group per root).
+ * - Not found, the item itself, or a loop of SIMILAR items → null (the item stays SIMILAR, no group).
+ * - The final id, not the sent one: itemIds can give the root a new UUID (an id clash).
+ * - Two items with the same id: the first one counts (itemIds keeps the id only for it).
+ */
+export function similarRoots(items: DecisionItem[], ids: string[]): (string | null)[] {
+  const indexOf = new Map<string, number>();
+  items.forEach((it, i) => {
+    if (it.id !== undefined && it.id !== "" && !indexOf.has(it.id)) indexOf.set(it.id, i);
+  });
+  /** Index of the root of item [i], or null. */
+  const rootIndex = (i: number, seen: Set<number>): number | null => {
+    const item = items[i] as DecisionItem;
+    if (item.origin !== "SIMILAR") return i;
+    if (seen.has(i)) return null; // a loop: A → B → A
+    seen.add(i);
+    const target = item.similarOf === undefined ? undefined : indexOf.get(item.similarOf);
+    if (target === undefined || target === i) return null;
+    return rootIndex(target, seen);
+  };
+  return items.map((item, i) => {
+    if (item.origin !== "SIMILAR") return null;
+    const root = rootIndex(i, new Set());
+    return root === null ? null : (ids[root] ?? null);
+  });
+}
+
 async function rejectLesson(deps: Deps, d: RejectDecision, source: string): Promise<DecisionResult> {
   const now = deps.now();
   const entry = await deps.db.transaction(async (tx) => {
@@ -279,7 +320,10 @@ async function lostLesson(db: Db, lessonId: string, decisionId: string): Promise
 // Help requests
 // ---------------------------------------------------------------------------------------------
 
-type HelpDecision = Extract<Decision, { kind: "help.correct" | "help.wrong" | "help.regrade" | "help.resolve_page" }>;
+type HelpDecision = Extract<
+  Decision,
+  { kind: "help.correct" | "help.wrong" | "help.regrade" | "help.resolve_page" | "help.explain" }
+>;
 
 type HelpOutcome = { verdict: "CORRECT" | "INCORRECT" | null; patch: QuestionPatch | null; note: string };
 
@@ -291,16 +335,23 @@ async function decideHelp(deps: Deps, d: HelpDecision, source: string): Promise<
     .leftJoin(questions, eq(questions.id, helpRequests.questionId))
     .where(eq(helpRequests.id, d.helpId));
   if (!found) return { kind: "not_found" };
+  // The wrong kind for this request is not_found, also when it is decided already (§16.3).
+  if ((d.kind === "help.explain") !== isReviewExplain(found.help)) return { kind: "not_found" };
   // Already decided (or a retry): answer before any AI call.
   if (found.help.status !== "OPEN") return lost(deps.db, found.help, d.decisionId);
 
   const pageLevel = d.kind === "help.resolve_page";
   // resolve_page for a request without a question row (none, or the tablet replaced it on a re-read);
-  // the others need the question row.
-  if (pageLevel ? found.question !== null : found.question === null) return { kind: "not_found" };
+  // the others need the question row. help.explain needs no question.
+  if (d.kind !== "help.explain" && (pageLevel ? found.question !== null : found.question === null)) {
+    return { kind: "not_found" };
+  }
 
   let outcome: HelpOutcome;
-  if (d.kind === "help.resolve_page") {
+  if (d.kind === "help.explain") {
+    // The note is already trimmed (WRITTEN) or "" (IN_PERSON) by normalizeDecision. No verdict, no patch.
+    outcome = { verdict: null, patch: null, note: d.note };
+  } else if (d.kind === "help.resolve_page") {
     outcome = { verdict: null, patch: null, note: d.note };
   } else {
     const question = found.question as QuestionRow;
@@ -350,7 +401,8 @@ async function decideHelp(deps: Deps, d: HelpDecision, source: string): Promise<
     const change: Change = {
       kind: "HELP_RESOLVED",
       helpId: d.helpId,
-      questionId: row.questionId,
+      // REVIEW_EXPLAIN has no question (§16.2).
+      questionId: d.kind === "help.explain" ? null : row.questionId,
       note: outcome.note,
       resolvedAt: now.getTime(),
       questionPatch: outcome.patch,

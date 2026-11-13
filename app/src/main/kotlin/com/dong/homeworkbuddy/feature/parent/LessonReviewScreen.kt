@@ -325,8 +325,13 @@ private fun LessonText(lesson: Lesson) {
 
 private fun originText(origin: ReviewOrigin): String = when (origin) {
     ReviewOrigin.BOOK -> "Câu trong sách"
+
     ReviewOrigin.GENERATED -> "AI soạn"
+
     ReviewOrigin.PARENT -> "Anh/chị thêm"
+
+    // Made on the web only, so a tablet draft never has it. Here so every origin has a text.
+    ReviewOrigin.SIMILAR -> "Câu tương tự"
 }
 
 @Composable

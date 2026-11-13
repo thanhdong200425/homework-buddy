@@ -50,17 +50,19 @@ export const Subject = z.enum([
   "TIENG_ANH",
   "KHAC",
 ]);
-export const ReviewOrigin = z.enum(["BOOK", "GENERATED", "PARENT"]);
+/** SIMILAR: made by the AI from another item on the web ("Tạo câu tương tự", CONTRACT.md §16). */
+export const ReviewOrigin = z.enum(["BOOK", "GENERATED", "PARENT", "SIMILAR"]);
 export const QuestionStatus = z.enum(["READ", "CONFIRMED", "CORRECT", "INCORRECT", "NEEDS_HELP"]);
 export const Outcome = z.enum(["FIRST_TRY", "AFTER_HINT", "AFTER_GUIDANCE", "BY_PARENT"]);
-export const HelpReason = z.enum(["CANNOT_GRADE", "TOO_MANY_TRIES", "KID_ASKED", "UNREADABLE"]);
+/** REVIEW_EXPLAIN: the child tapped "Nhờ anh/chị giải thích" in a review session (CONTRACT.md §16). */
+export const HelpReason = z.enum(["CANNOT_GRADE", "TOO_MANY_TRIES", "KID_ASKED", "UNREADABLE", "REVIEW_EXPLAIN"]);
 export const HelpStatus = z.enum(["OPEN", "RESOLVED"]);
 export const LessonStatus = z.enum(["DRAFT", "PENDING_REVIEW", "READY", "REJECTED"]);
 export const PhotoKind = z.enum(["TASK", "ANSWER", "FIX"]);
 export const AttemptSource = z.enum(["PHOTO", "KEYPAD"]);
 export const AnswerSource = z.enum(["VOICE", "TYPED", "DONT_KNOW"]);
 export const AppEventKind = z.enum(["CRASH", "NETWORK", "PHOTO_SAVE", "AI_CLIENT", "OTHER"]);
-export const AiKind = z.enum(["READ", "READ_SINGLE", "GRADE", "EXTRACT_LESSON", "GRADE_REVIEW"]);
+export const AiKind = z.enum(["READ", "READ_SINGLE", "GRADE", "EXTRACT_LESSON", "GRADE_REVIEW", "SIMILAR_ITEM"]);
 
 // ---------------------------------------------------------------------------------------------
 // AI results (identical to the Kotlin data classes in core/ai/Schemas.kt and LessonSchemas.kt)
@@ -135,6 +137,18 @@ export const ReviewGrade = z.object({
 });
 export type ReviewGrade = z.infer<typeof ReviewGrade>;
 
+/**
+ * What Claude returns for "Tạo câu tương tự" (prompt similar_item_v1, CONTRACT.md §16): one new item.
+ * The web copies sourceQuote from the item it was made from.
+ */
+export const SimilarItem = z.object({
+  question: z.string(),
+  answer: z.string(),
+  hint: z.string(),
+  criteria: z.string(),
+});
+export type SimilarItem = z.infer<typeof SimilarItem>;
+
 // ---------------------------------------------------------------------------------------------
 // /api/device/ai/* requests and the answer envelope
 // ---------------------------------------------------------------------------------------------
@@ -182,6 +196,11 @@ export const GradeReviewRequest = z.object({
   criteria: z.string(),
   sourceQuote: z.string(),
   answer: z.string(),
+  /**
+   * true for an item with origin SIMILAR: the server uses prompt grade_review_similar_v1 (the numbers or
+   * the wording can differ from the lesson text). Missing = false (an older app).
+   */
+  similar: z.boolean().optional(),
 });
 
 export const AiUsage = z.object({
@@ -207,7 +226,10 @@ export const aiEnvelope = <T extends z.ZodType>(result: T) =>
 // Decisions (POST /api/device/decisions, and the same functions behind the web routes)
 // ---------------------------------------------------------------------------------------------
 
-/** The final item list of an approval. id = the DraftItem id when the item came from the AI, else omitted. */
+/**
+ * The final item list of an approval. id = the DraftItem id when the item came from the AI, else omitted.
+ * The web also sends a new id (UUID) for a PARENT item that a SIMILAR item points to.
+ */
 export const DecisionItem = z.object({
   id: z.string().optional(),
   question: z.string().min(1),
@@ -216,6 +238,11 @@ export const DecisionItem = z.object({
   criteria: z.string(),
   sourceQuote: z.string(),
   origin: ReviewOrigin,
+  /**
+   * SIMILAR items only: the `id` of another item in the same list (the item it was made from).
+   * The server stores the final id of that item (CONTRACT.md §16). Ignored for other origins.
+   */
+  similarOf: z.string().min(1).max(64).optional(),
 });
 export type DecisionItem = z.infer<typeof DecisionItem>;
 
@@ -241,6 +268,18 @@ export const Decision = z.discriminatedUnion("kind", [
   }),
   /** A request with no question (page-level): close it with a note. */
   z.object({ kind: z.literal("help.resolve_page"), decisionId: DecisionId, helpId: z.string(), note: z.string().max(500) }),
+  /**
+   * Web only: close a REVIEW_EXPLAIN request (CONTRACT.md §16). WRITTEN = the note is the explanation
+   * for the child (not empty after trim). IN_PERSON = the parent explained face to face; the note is ignored
+   * and stored as "".
+   */
+  z.object({
+    kind: z.literal("help.explain"),
+    decisionId: DecisionId,
+    helpId: z.string(),
+    mode: z.enum(["WRITTEN", "IN_PERSON"]),
+    note: z.string().max(1000),
+  }),
   z.object({
     kind: z.literal("profile.update"),
     decisionId: DecisionId,
@@ -292,6 +331,11 @@ export const ReviewItemDto = z.object({
   dueDate: z.number().int().nullable(),
   lastResultCorrect: z.boolean().nullable(),
   createdOrder: z.number().int(),
+  /**
+   * SIMILAR items: the id of the item it was made from (an item of the same lesson), else null.
+   * Missing in change_feed rows written before §16: read it as null.
+   */
+  similarOf: z.string().nullable().optional(),
 });
 export type ReviewItemDto = z.infer<typeof ReviewItemDto>;
 
@@ -334,7 +378,7 @@ export const Change = z.discriminatedUnion("kind", [
     note: z.string(),
     /** epoch millis */
     resolvedAt: z.number().int(),
-    /** null for a page-level request (no question). */
+    /** null for a page-level request (no question) and for a REVIEW_EXPLAIN request. */
     questionPatch: QuestionPatch.nullable(),
   }),
   z.object({ kind: z.literal("PROFILE_UPDATED"), profileId: z.string(), nickname: z.string(), grade: Grade }),

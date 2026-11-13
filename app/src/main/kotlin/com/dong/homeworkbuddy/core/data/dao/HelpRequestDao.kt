@@ -13,6 +13,7 @@ import java.time.Instant
  * Help requests. Every update with a missing id changes nothing (no error).
  * - rowid breaks ties when two requests have the same time. SQLite gives each new row a larger rowid.
  * - 'OPEN' and 'RESOLVED' in the SQL are [HelpStatus] names: Room saves enums by name.
+ *   'REVIEW_EXPLAIN' is a HelpReason name.
  */
 @Dao
 interface HelpRequestDao {
@@ -45,6 +46,30 @@ interface HelpRequestDao {
         return saved
     }
 
+    /** The OPEN "explain" request (REVIEW_EXPLAIN) for [reviewItemId], if there is one. */
+    @Query(
+        """
+        SELECT * FROM help_requests
+        WHERE reviewItemId = :reviewItemId AND reason = 'REVIEW_EXPLAIN' AND status = 'OPEN'
+        ORDER BY createdAt ASC, rowid ASC LIMIT 1
+        """,
+    )
+    suspend fun openReviewExplain(reviewItemId: String): HelpRequestEntity?
+
+    /**
+     * Inserts [request] (a REVIEW_EXPLAIN request) only when no OPEN one exists for the same review item.
+     * Returns the new row, or the OPEN row that was already there.
+     * - Why one transaction: two taps (or two sessions) cannot both see "none" and insert two rows.
+     * - A RESOLVED request for the item does not count: the child can ask again about the same card later.
+     */
+    @Transaction
+    suspend fun insertReviewExplainIfNone(request: HelpRequestEntity): HelpRequestEntity {
+        val itemId = requireNotNull(request.reviewItemId) { "REVIEW_EXPLAIN needs reviewItemId" }
+        openReviewExplain(itemId)?.let { return it }
+        insert(request)
+        return request
+    }
+
     @Query("UPDATE help_requests SET notifyResult = :result, notifiedAt = :at WHERE id = :id")
     suspend fun markNotified(id: String, result: NotifyResult, at: Instant)
 
@@ -75,11 +100,16 @@ interface HelpRequestDao {
     )
     suspend fun resolveIfOpen(id: String, note: String, at: Instant): Int
 
-    /** In the order the child asked (createdAt), so the answers follow the homework order. */
+    /**
+     * In the order the child asked (createdAt), so the answers follow the homework order.
+     * - Leaves out REVIEW_EXPLAIN requests with an empty note: the parent explained in person, so the child
+     *   has nothing to read (server/CONTRACT.md §16.1). They stay unseen and never show.
+     */
     @Query(
         """
         SELECT * FROM help_requests
         WHERE profileId = :profileId AND status = 'RESOLVED' AND seenByKid = 0
+            AND NOT (reason = 'REVIEW_EXPLAIN' AND TRIM(parentNote) = '')
         ORDER BY createdAt ASC, rowid ASC
         """,
     )

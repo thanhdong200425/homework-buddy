@@ -98,6 +98,7 @@ class FakeHelpRepository(
             answerPhotos = emptyList(),
             fixPhoto = null,
             attempts = emptyList(),
+            review = null,
         )
     }
 
@@ -130,6 +131,8 @@ class FakeHelpRepository(
             reason: HelpReason = HelpReason.CANNOT_GRADE,
             createdAt: Instant = Instant.parse("2026-11-11T09:00:00Z"),
             notifyResult: NotifyResult? = null,
+            reviewItemId: String? = null,
+            reviewSessionId: String? = null,
         ) = HelpRequest(
             id = id,
             profileId = profileId,
@@ -143,6 +146,8 @@ class FakeHelpRepository(
             resolvedAt = null,
             parentNote = "",
             seenByKid = false,
+            reviewItemId = reviewItemId,
+            reviewSessionId = reviewSessionId,
         )
     }
 }

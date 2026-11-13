@@ -20,6 +20,8 @@ import {
   QuestionStatus,
   QuestionType,
   ReviewItemDto,
+  ReviewOrigin,
+  SimilarItem,
   Subject,
   Verdict,
 } from "./api";
@@ -259,6 +261,28 @@ export const WebApproveRequest = z.object({
 /** POST /api/web/lessons/:id/reject → DecisionAnswer, or 409 */
 export const WebRejectRequest = z.object({ decisionId: DecisionId });
 
+/**
+ * POST /api/web/lessons/:id/similar — "Tạo câu tương tự" (CONTRACT.md §16). Only for a PENDING_REVIEW lesson.
+ * The browser makes taskId (one per click). The same taskId again answers the saved result (no second AI call).
+ * 200 WebSimilarAnswer · 404 NOT_FOUND (unknown lesson) · 409 ALREADY_DECIDED (lesson not PENDING_REVIEW,
+ * body without `winner`) · AI errors with their normal status (429 BUDGET_EXCEEDED, 503 AI_BUSY, ...).
+ */
+export const WebSimilarRequest = z.object({
+  taskId: z.uuid(),
+  /** The item on the screen (the parent's current text, trimmed). */
+  item: z.object({
+    question: z.string().min(1).max(1000),
+    answer: z.string().min(1).max(1000),
+    hint: z.string().max(1000),
+    criteria: z.string().max(1000),
+    sourceQuote: z.string().max(2000),
+    origin: ReviewOrigin,
+  }),
+  /** The other questions on the screen (also earlier similar items), so the AI does not repeat one. */
+  avoid: z.array(z.string().max(1000)).max(30),
+});
+export const WebSimilarAnswer = z.object({ item: SimilarItem });
+
 // ---------- Help requests (server-sync) ----------
 
 /** GET /api/web/help?status=OPEN (default) | RESOLVED */
@@ -271,6 +295,11 @@ export const HelpSummary = z.object({
   createdAt: Iso,
   questionLabel: z.string().nullable(),
   questionType: QuestionType.nullable(),
+  /**
+   * REVIEW_EXPLAIN only (else null): the review question and its lesson. question is null when the item is
+   * unknown on the server.
+   */
+  review: z.object({ lessonTitle: z.string().nullable(), question: z.string().nullable() }).nullable(),
 });
 export const HelpList = z.object({ requests: z.array(HelpSummary) });
 
@@ -294,13 +323,45 @@ export const HelpDetail = z.object({
   mathCheck: z
     .object({ kind: z.enum(["CORRECT", "INCORRECT", "CANNOT_PARSE"]), expected: z.string().nullable(), line: z.string() })
     .nullable(),
+  /**
+   * REVIEW_EXPLAIN only (else null, CONTRACT.md §16): the review item and the child's answers to it in that
+   * review session (oldest first). item is null when the item is unknown on the server.
+   */
+  review: z
+    .object({
+      reviewSessionId: z.string().nullable(),
+      lessonId: z.string().nullable(),
+      lessonTitle: z.string().nullable(),
+      subject: Subject.nullable(),
+      item: z
+        .object({
+          id: z.string(),
+          question: z.string(),
+          answer: z.string(),
+          hint: z.string(),
+          criteria: z.string(),
+          sourceQuote: z.string(),
+          origin: ReviewOrigin,
+        })
+        .nullable(),
+      attempts: z.array(
+        z.object({ answer: z.string(), source: AnswerSource, verdict: Verdict.nullable(), note: z.string(), at: Iso }),
+      ),
+    })
+    .nullable(),
 });
 
-/** POST /api/web/help/:id/correct | /wrong | /regrade | /resolve-page → DecisionAnswer, or 409 */
+/** POST /api/web/help/:id/correct | /wrong | /regrade | /resolve-page → DecisionAnswer, or 409. Not for REVIEW_EXPLAIN (404). */
 export const WebHelpCorrect = z.object({ decisionId: DecisionId });
 export const WebHelpWrong = z.object({ decisionId: DecisionId, note: z.string().max(500) });
 export const WebHelpRegrade = z.object({ decisionId: DecisionId, answer: z.string().min(1).max(500) });
 export const WebHelpResolvePage = z.object({ decisionId: DecisionId, note: z.string().max(500) });
+/** POST /api/web/help/:id/explain → DecisionAnswer, or 409 (REVIEW_EXPLAIN requests only, CONTRACT.md §16). */
+export const WebHelpExplain = z.object({
+  decisionId: DecisionId,
+  mode: z.enum(["WRITTEN", "IN_PERSON"]),
+  note: z.string().max(1000),
+});
 
 // ---------- Settings (server-sync) ----------
 

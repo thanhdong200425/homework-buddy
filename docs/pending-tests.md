@@ -9,5 +9,6 @@ Tests that still need to run. Tests that spend Claude API credit need the user's
 | M0.4 eval again after the prompt fix (only the child's name becomes [tên]) | Mac (`ReadingEvalTest`) | about $0.011 | the user's OK | not done |
 | Reading eval with the children's real notebook photos (with answer labels) | Mac | about $0.01–0.03 | photos from the user + OK | not done |
 | M4 owl on the real tablet: smooth animation (no lag next to the camera), looks right at 96–360 dp | Galaxy Tab S10 FE (real) | free | tablet on USB | not done |
+| §16 on the real tablet + prod Worker: "Tạo câu tương tự" on 1 real lesson (math and Tiếng Việt), check the AI answer; next day the similar card shows "📕 Em gấp sách lại"; "Nhờ anh/chị giải thích" → Telegram → write the explanation on the web → the child sees it | Galaxy Tab S10 FE (real) + web on the phone | about $0.003 | the user's OK; first `db:migrate`, deploy, install (`server/CONTRACT.md` §16.5) | not done (passed with mock Claude on the emulator on 2026-11-13) |
 
 Free checks (mock server, emulator) are in `CLAUDE.md` → Commands.

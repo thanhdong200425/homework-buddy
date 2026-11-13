@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 import { AlreadyDecidedBody, DecisionAnswer, ErrorBody } from "../shared/api";
-import type { ChangeEntry, DecisionItem, ErrorCode } from "../shared/api";
+import type { ChangeEntry, DecisionItem, ErrorCode, ReviewOrigin } from "../shared/api";
 import {
   AiUsageReport,
   AppEventList,
@@ -28,6 +28,7 @@ import {
   Stats,
   WebApproveRequest,
   WebHelpCorrect,
+  WebHelpExplain,
   WebHelpRegrade,
   WebHelpResolvePage,
   WebHelpWrong,
@@ -36,6 +37,8 @@ import {
   WebRejectRequest,
   WebRewardCreate,
   WebRewardUpdate,
+  WebSimilarAnswer,
+  WebSimilarRequest,
 } from "../shared/web-api";
 
 export type ApiErrorKind =
@@ -220,6 +223,27 @@ const seg = encodeURIComponent;
 export type LessonStatusFilter = "PENDING_REVIEW" | "READY" | "REJECTED";
 export type HelpStatusFilter = "OPEN" | "RESOLVED";
 
+/** The body of POST /api/web/lessons/:id/similar (CONTRACT.md §16). */
+export interface SimilarRequestBody {
+  taskId: string;
+  item: {
+    question: string;
+    answer: string;
+    hint: string;
+    criteria: string;
+    sourceQuote: string;
+    origin: z.infer<typeof ReviewOrigin>;
+  };
+  avoid: string[];
+}
+
+/** The body of POST /api/web/help/:id/explain (CONTRACT.md §16). */
+export interface ExplainRequestBody {
+  decisionId: string;
+  mode: "WRITTEN" | "IN_PERSON";
+  note: string;
+}
+
 export const api = {
   // Auth (server-core)
   authConfig: () => get("/api/web/auth/config", AuthConfig),
@@ -250,6 +274,12 @@ export const api = {
     writeChecked("POST", `/api/web/lessons/${seg(id)}/approve`, WebApproveRequest, body, DecisionAnswer),
   rejectLesson: (id: string, decisionId: string) =>
     writeChecked("POST", `/api/web/lessons/${seg(id)}/reject`, WebRejectRequest, { decisionId }, DecisionAnswer),
+  /**
+   * "Tạo câu tương tự": the AI makes one new item from [body.item]. Not a decision: nothing is saved
+   * on the lesson. The same taskId again answers the saved result (no second AI call).
+   */
+  similarItem: (lessonId: string, body: SimilarRequestBody) =>
+    writeChecked("POST", `/api/web/lessons/${seg(lessonId)}/similar`, WebSimilarRequest, body, WebSimilarAnswer),
 
   // Help requests
   helpList: (status: HelpStatusFilter = "OPEN") => get(`/api/web/help?status=${status}`, HelpList),
@@ -262,6 +292,9 @@ export const api = {
     writeChecked("POST", `/api/web/help/${seg(id)}/regrade`, WebHelpRegrade, { decisionId, answer }, DecisionAnswer),
   helpResolvePage: (id: string, decisionId: string, note: string) =>
     writeChecked("POST", `/api/web/help/${seg(id)}/resolve-page`, WebHelpResolvePage, { decisionId, note }, DecisionAnswer),
+  /** Closes a REVIEW_EXPLAIN request: a written explanation, or "explained in person". */
+  explainHelp: (helpId: string, body: ExplainRequestBody) =>
+    writeChecked("POST", `/api/web/help/${seg(helpId)}/explain`, WebHelpExplain, body, DecisionAnswer),
 
   // Rewards (CONTRACT.md §15). Plain writes, not decisions: the browser makes the reward id, so a
   // retried create with the same id answers the saved row.

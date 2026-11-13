@@ -168,6 +168,51 @@ describe("POST /sync/push", () => {
     expect(h2?.status).toBe("OPEN");
   });
 
+  it("help_requests: REVIEW_EXPLAIN columns are stored; an older app's row without them still works (CONTRACT §16)", async () => {
+    const explain = room.help("hx", "p1", null, null, { reason: "REVIEW_EXPLAIN", reviewItemId: "ri-1", reviewSessionId: "rs-1" });
+    // An app before Room v6: no reviewItemId / reviewSessionId keys at all.
+    const older = room.help("ho", "p1", "s1", "q1");
+    expect("reviewItemId" in older).toBe(false);
+    const rows = [U("profiles", room.profile("p1"), 1), U("help_requests", explain, 2), U("help_requests", older, 3)];
+    expect(await acked(rows)).toEqual(keys(rows));
+
+    const byId = new Map((await db.select().from(s.helpRequests)).map((r) => [r.id, r]));
+    expect(byId.get("hx")).toMatchObject({
+      reason: "REVIEW_EXPLAIN",
+      status: "OPEN",
+      sessionId: null,
+      questionId: null,
+      reviewItemId: "ri-1",
+      reviewSessionId: "rs-1",
+    });
+    expect(byId.get("ho")).toMatchObject({ reason: "TOO_MANY_TRIES", reviewItemId: null, reviewSessionId: null });
+    // A new OPEN REVIEW_EXPLAIN request gets its Telegram message like any new request.
+    expect(vi.mocked(queueNotification).mock.calls.map((c) => c[1].targetId)).toEqual(["hx", "ho"]);
+
+    // A newer row: kid columns change. A row without the keys keeps the stored values.
+    await acked([U("help_requests", { ...explain, seenByKid: 1 }, 4)]);
+    const withoutKeys = room.help("hx", "p1", null, null, { reason: "REVIEW_EXPLAIN", seenByKid: 0 });
+    expect("reviewItemId" in withoutKeys).toBe(false);
+    await acked([U("help_requests", withoutKeys, 5)]);
+    const [hx] = await db.select().from(s.helpRequests).where(eq(s.helpRequests.id, "hx"));
+    expect(hx).toMatchObject({ seenByKid: false, reviewItemId: "ri-1", reviewSessionId: "rs-1", srcSeq: 5 });
+  });
+
+  it("help_requests: a bad reviewItemId (not text, too long) is not acked", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await acked([U("profiles", room.profile("p1"), 1)]);
+    const rows = [
+      U("help_requests", room.help("h1", "p1", null, null, { reason: "REVIEW_EXPLAIN", reviewItemId: 5 }), 2),
+      U("help_requests", room.help("h2", "p1", null, null, { reason: "REVIEW_EXPLAIN", reviewSessionId: "x".repeat(65) }), 3),
+    ];
+    expect(await acked(rows)).toEqual([]);
+    expect(warn.mock.calls).toEqual([
+      ["sync_bad_row", "help_requests", "h1"],
+      ["sync_bad_row", "help_requests", "h2"],
+    ]);
+    warn.mockRestore();
+  });
+
   it("lessons: status and reviewed_at only on insert; title/subject only while PENDING_REVIEW; DRAFT ignored", async () => {
     await acked([U("profiles", room.profile("p1"), 1), U("lessons", room.lesson("l1", "p1"), 2)]);
     await acked([U("lessons", room.lesson("l1", "p1", { status: "READY", reviewedAt: 99, title: "Đọc lại" }), 3)]);

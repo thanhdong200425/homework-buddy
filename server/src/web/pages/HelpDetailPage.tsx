@@ -5,36 +5,47 @@
 //   `applied: false` = the AI still cannot grade: show the message, the request stays open.
 // A request with no question (page-level) is closed with "Đã xem" and an optional note.
 // 409 ALREADY_DECIDED → "Câu này đã được xử lý trên tablet" and reload.
+// A REVIEW_EXPLAIN request (CONTRACT.md §16, web only) has its own view: the review question and the
+// child's answers, no photo. The parent writes an explanation (WRITTEN) or says "explained in person".
 
 import { useId, useState } from "react";
 import type { z } from "zod";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { HelpDetail } from "../../shared/web-api";
 import {
   MATH_TYPES,
+  answerSourceText,
   blankValue,
   decidedByText,
   formatTimeDate,
+  originText,
   photoLabels,
   reasonText,
+  subjectLabel,
   typeText,
+  verdictText,
 } from "../format";
 import { useDecision, useLoad } from "../hooks";
 import type { DecisionOutcome } from "../hooks";
-import { Banner, ConfirmDialog, Info, LoadView, PageTitle, PhotoGrid, Section, decisionErrorText } from "../ui";
+import { Banner, Chip, ConfirmDialog, Info, LoadView, PageTitle, PhotoGrid, Section, decisionErrorText } from "../ui";
 import type { BannerTone } from "../ui";
-import { helpTarget } from "./HelpListPage";
+import { helpTarget, reviewQuestionText } from "./HelpListPage";
 import { AttemptList, QuestionFacts } from "./questionParts";
 import type { QuestionValue } from "./questionParts";
 import type { DecisionAnswer } from "../../shared/api";
 
 type Detail = z.infer<typeof HelpDetail>;
 type MathCheck = NonNullable<Detail["mathCheck"]>;
+type ReviewAnswer = NonNullable<Detail["review"]>["attempts"][number];
 
 export const MSG_HELP_ALREADY_DECIDED = "Câu này đã được xử lý trên tablet";
+/** Only the web answers REVIEW_EXPLAIN requests, so a 409 comes from another browser tab. */
+export const MSG_EXPLAIN_ALREADY_DECIDED = "Yêu cầu này đã được xử lý rồi.";
 export const MSG_CANNOT_GRADE = "AI vẫn chưa chấm được câu này, anh/chị chọn Đúng hoặc Sai nhé.";
 const NOTE_MAX = 500;
+/** WebHelpExplain allows at most 1000 characters. */
+export const EXPLAIN_MAX = 1000;
 
 interface Notice {
   tone: BannerTone;
@@ -66,8 +77,8 @@ export function HelpDetailPage() {
             key={`${detail.request.id}:${detail.request.status}`}
             detail={detail}
             onNotice={setNotice}
-            onAlreadyDecided={() => {
-              setNotice({ tone: "warn", text: MSG_HELP_ALREADY_DECIDED });
+            onAlreadyDecided={(text) => {
+              setNotice({ tone: "warn", text });
               reload();
             }}
           />
@@ -80,12 +91,23 @@ export function HelpDetailPage() {
 function HelpBody({
   detail,
   onNotice,
-  onAlreadyDecided,
+  onAlreadyDecided: onAlreadyDecidedText,
 }: {
   detail: Detail;
   onNotice: (notice: Notice | null) => void;
-  onAlreadyDecided: () => void;
+  onAlreadyDecided: (text: string) => void;
 }) {
+  // Check the reason too: a REVIEW_EXPLAIN request must never get the Đúng/Sai buttons.
+  if (detail.review !== null || detail.request.reason === "REVIEW_EXPLAIN") {
+    return (
+      <ReviewHelpBody
+        detail={detail}
+        onNotice={onNotice}
+        onAlreadyDecided={() => onAlreadyDecidedText(MSG_EXPLAIN_ALREADY_DECIDED)}
+      />
+    );
+  }
+  const onAlreadyDecided = () => onAlreadyDecidedText(MSG_HELP_ALREADY_DECIDED);
   const { request, question } = detail;
   const labels = photoLabels(detail.photos);
   const photos = detail.photos.map((photo, index) => ({ key: photo.id, url: photo.url, label: labels[index] ?? "" }));
@@ -445,6 +467,216 @@ function PageDecision({
         <button type="button" className="btn btn-primary btn-wide" onClick={() => void close()} disabled={busy}>
           {busy ? "Đang gửi…" : <><span aria-hidden="true">✓</span> Đã xem</>}
         </button>
+      </div>
+    </Section>
+  );
+}
+
+// ---------- REVIEW_EXPLAIN ("Nhờ anh/chị giải thích", CONTRACT.md §16) ----------
+
+function ReviewHelpBody({
+  detail,
+  onNotice,
+  onAlreadyDecided,
+}: {
+  detail: Detail;
+  onNotice: (notice: Notice | null) => void;
+  onAlreadyDecided: () => void;
+}) {
+  const { request, review } = detail;
+  const item = review?.item ?? null;
+  const lessonTitle = review?.lessonTitle ?? null;
+  return (
+    <>
+      <PageTitle
+        title={`${request.nickname} · Câu ôn bài`}
+        subtitle={`${reasonText(request.reason)} · ${formatTimeDate(request.createdAt)}`}
+        back={{ to: request.status === "OPEN" ? "/help" : "/help?status=RESOLVED", label: "Cần anh/chị" }}
+      />
+      <Section title="Thông tin">
+        <div className="card">
+          <dl className="facts">
+            <Info label="Em">
+              {request.nickname} · Lớp {detail.grade}
+            </Info>
+            <Info label="Lý do">{reasonText(request.reason)}</Info>
+            {lessonTitle !== null && (
+              <Info label="Bài">
+                {review?.lessonId ? (
+                  <Link to={`/lessons/${encodeURIComponent(review.lessonId)}`}>{lessonTitle.trim() || "(chưa có tên bài)"}</Link>
+                ) : (
+                  lessonTitle.trim() || "(chưa có tên bài)"
+                )}
+              </Info>
+            )}
+            {review?.subject && <Info label="Môn">{subjectLabel(review.subject)}</Info>}
+            <Info label="Câu hỏi">
+              {item === null ? (
+                <span className="muted">{reviewQuestionText(null)}</span>
+              ) : (
+                <span className="pre-wrap">{item.question}</span>
+              )}
+            </Info>
+            {item !== null && (
+              <>
+                <Info label="Loại câu">
+                  <Chip tone={item.origin === "SIMILAR" ? "accent" : "neutral"}>{originText(item.origin)}</Chip>
+                </Info>
+                <Info label="Đáp án">
+                  <span className="pre-wrap">{item.answer}</span>
+                </Info>
+                {item.hint.trim() !== "" && <Info label="Gợi ý">{item.hint}</Info>}
+              </>
+            )}
+          </dl>
+          <h4>Các lần trả lời trong buổi ôn</h4>
+          <ReviewAnswerList answers={review?.attempts ?? []} />
+          {review?.reviewSessionId && (
+            <p>
+              <Link to={`/review-sessions/${encodeURIComponent(review.reviewSessionId)}`}>Xem cả buổi ôn</Link>
+            </p>
+          )}
+        </div>
+      </Section>
+      {request.status === "RESOLVED" ? (
+        <ExplainResolved detail={detail} />
+      ) : (
+        <ExplainDecision detail={detail} onNotice={onNotice} onAlreadyDecided={onAlreadyDecided} />
+      )}
+    </>
+  );
+}
+
+function verdictTone(verdict: ReviewAnswer["verdict"]): "good" | "bad" | "neutral" {
+  if (verdict === "CORRECT") return "good";
+  if (verdict === "INCORRECT") return "bad";
+  return "neutral";
+}
+
+/** The child's answers to this item in that review session, oldest first. */
+function ReviewAnswerList({ answers }: { answers: readonly ReviewAnswer[] }) {
+  if (answers.length === 0) return <p className="muted">Chưa có lần trả lời nào.</p>;
+  return (
+    <ol className="attempts">
+      {answers.map((answer, index) => (
+        <li key={index} className="review-answer">
+          <div className="review-answer-line">
+            <Chip tone={verdictTone(answer.verdict)}>{verdictText(answer.verdict)}</Chip>
+            <span className="attempt-answer pre-wrap">
+              {answer.source === "DONT_KNOW" ? "(em chưa biết)" : answer.answer.trim() === "" ? "(trống)" : answer.answer}
+            </span>
+          </div>
+          {answer.note.trim() !== "" && <span className="attempt-note">{answer.note}</span>}
+          <span className="attempt-meta">
+            {answerSourceText(answer.source)} · {formatTimeDate(answer.at)}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function ExplainDecision({
+  detail,
+  onNotice,
+  onAlreadyDecided,
+}: {
+  detail: Detail;
+  onNotice: (notice: Notice | null) => void;
+  onAlreadyDecided: () => void;
+}) {
+  const { id: requestId, nickname } = detail.request;
+  const { run, busy } = useDecision();
+  const handle = useOutcome(onNotice, onAlreadyDecided);
+  const [note, setNote] = useState("");
+  const [confirmInPerson, setConfirmInPerson] = useState(false);
+  const [lastMode, setLastMode] = useState<"WRITTEN" | "IN_PERSON" | null>(null);
+  const fieldId = useId();
+  const text = note.trim();
+
+  async function send(mode: "WRITTEN" | "IN_PERSON") {
+    // IN_PERSON: the server ignores the note and stores "".
+    const sentNote = mode === "WRITTEN" ? text : "";
+    setLastMode(mode);
+    onNotice(null);
+    const outcome = await run(`explain:${mode}:${sentNote}`, (decisionId) =>
+      api.explainHelp(requestId, { decisionId, mode, note: sentNote }),
+    );
+    setConfirmInPerson(false);
+    const flash = mode === "WRITTEN" ? `Đã gửi giải thích cho ${nickname}.` : `Đã ghi: anh/chị đã giải thích trực tiếp cho ${nickname}.`;
+    const stay = handle(outcome, flash);
+    // The server always applies help.explain. If it ever does not, say so and stay.
+    if (stay !== null) onNotice({ tone: "warn", text: stay.message ?? "Chưa gửi được, anh/chị thử lại nhé." });
+  }
+
+  return (
+    <Section title="Anh/chị giải thích">
+      <div className="card decision-card">
+        <div className="field">
+          <label className="field-label" htmlFor={`${fieldId}-note`}>
+            Viết giải thích cho em
+          </label>
+          <textarea
+            id={`${fieldId}-note`}
+            aria-describedby={`${fieldId}-help`}
+            rows={4}
+            maxLength={EXPLAIN_MAX}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            disabled={busy}
+          />
+          <span className="field-help" id={`${fieldId}-help`}>
+            Em sẽ đọc và nghe giải thích này trên tablet.
+          </span>
+          <span className="field-help field-count">
+            {note.length}/{EXPLAIN_MAX}
+          </span>
+        </div>
+        <button type="button" className="btn btn-primary btn-wide" onClick={() => void send("WRITTEN")} disabled={busy || text === ""}>
+          {busy && lastMode === "WRITTEN" ? "Đang gửi…" : "Gửi giải thích"}
+        </button>
+        <hr />
+        <button type="button" className="btn btn-wide" onClick={() => setConfirmInPerson(true)} disabled={busy}>
+          Đã giải thích trực tiếp
+        </button>
+        <p className="field-help">Khi anh/chị đã giảng cho em ở bên cạnh.</p>
+      </div>
+      {confirmInPerson && (
+        <ConfirmDialog
+          title="Đã giải thích trực tiếp?"
+          confirmLabel="Đã giải thích"
+          busy={busy}
+          onConfirm={() => void send("IN_PERSON")}
+          onCancel={() => setConfirmInPerson(false)}
+        >
+          <p>Em sẽ không thấy gì trên tablet.</p>
+          {text !== "" && <p className="muted">Chữ anh/chị đã viết sẽ không được gửi.</p>}
+        </ConfirmDialog>
+      )}
+    </Section>
+  );
+}
+
+function ExplainResolved({ detail }: { detail: Detail }) {
+  const { request } = detail;
+  const note = request.note ?? "";
+  const written = note.trim() !== "";
+  const who = decidedByText(request.decidedBy);
+  return (
+    <Section title="Anh/chị đã xử lý">
+      <div className="card">
+        <dl className="facts">
+          <Info label="Kết quả">
+            <strong>{written ? "Đã gửi giải thích" : "Đã giải thích trực tiếp"}</strong>
+            {who && <span className="muted"> · {who}</span>}
+            {request.resolvedAt && <span className="muted"> · {formatTimeDate(request.resolvedAt)}</span>}
+          </Info>
+          {written && (
+            <Info label="Giải thích cho em">
+              <span className="pre-wrap">{note}</span>
+            </Info>
+          )}
+        </dl>
       </div>
     </Section>
   );

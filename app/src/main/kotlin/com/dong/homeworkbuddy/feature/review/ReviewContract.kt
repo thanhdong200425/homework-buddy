@@ -96,9 +96,14 @@ data class ReviewItem(
     val dueDate: LocalDate?,
     val lastResultCorrect: Boolean?,
     val createdOrder: Long,
+    /**
+     * SIMILAR items: the id of the item it was made from (the root of its group). Null for other items.
+     * Only the server sets it. ReviewScheduler uses it for the group rule (server/CONTRACT.md §16.1).
+     */
+    val similarOf: String?,
 )
 
-fun ReviewItem.toCard(): ReviewCard = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder)
+fun ReviewItem.toCard(): ReviewCard = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder, similarOf)
 
 /** A review item with the lesson data that the grader and the screen need. */
 data class ReviewEntry(val item: ReviewItem, val lessonTitle: String, val subject: Subject, val lessonText: String)
@@ -184,8 +189,28 @@ interface ReviewRepository {
     /** All items of the child's READY lessons. ReviewScheduler.pick chooses from them. */
     suspend fun entries(profileId: String): List<ReviewEntry>
 
-    /** Items that are new (dueDate null) or due (dueDate <= [today]). For the "Ôn bài" button. */
+    /**
+     * How many cards ReviewScheduler.available gives on [today] (no max). For the "Ôn bài" button.
+     * - New and due items, but at most one per group, and no card whose group had another card answered
+     *   on [today]. So the button never shows a number when the session would show "nothing due".
+     */
     suspend fun dueCount(profileId: String, today: LocalDate): Int
+
+    /**
+     * The ids of this child's items with at least one review answer on [day].
+     * The day starts and ends at midnight in Vietnam time (AppClock.ZONE), never in the device zone.
+     */
+    suspend fun itemsAnsweredOn(profileId: String, day: LocalDate): Set<String>
+
+    /**
+     * "Nhờ anh/chị giải thích": saves an OPEN help request with reason REVIEW_EXPLAIN for [itemId]
+     * (reviewSessionId = [sessionId], no check session, no question).
+     * - An OPEN REVIEW_EXPLAIN request for the same item already there: no new row, and Ok too.
+     *   The check and the insert are one transaction.
+     * - No Telegram from the tablet: the sync pushes the row, and the server sends the message.
+     * - It never throws: a database error is an Error value (the class name only).
+     */
+    suspend fun requestExplain(profileId: String, sessionId: String, itemId: String, at: Instant): AppResult<Unit>
 
     /** A new session row. Returns its id. */
     suspend fun startSession(profileId: String, at: Instant): String
@@ -314,8 +339,15 @@ sealed interface ReviewStep {
     /**
      * The card is done. [message] is the grader's message, or a fixed text.
      * SHOWN_ANSWER and NOT_GRADED: the screen also shows the item's answer and sourceQuote.
+     * [explainRequested]: false shows the "🙋 Nhờ anh/chị giải thích" button. True (after
+     * [ReviewActions.onAskExplain] saved the request) shows "✅ Mình đã nhắn anh/chị rồi…" instead.
      */
-    data class Feedback(val itemId: String, val outcome: CardOutcome, val message: String) : ReviewStep
+    data class Feedback(
+        val itemId: String,
+        val outcome: CardOutcome,
+        val message: String,
+        val explainRequested: Boolean = false,
+    ) : ReviewStep
 
     /** The session is saved as completed when this step shows. "Xong" only leaves the screen. */
     data class Summary(val summary: ReviewSummary) : ReviewStep
@@ -370,4 +402,11 @@ interface ReviewActions {
 
     /** From Feedback: next card, or Summary after the last one. */
     fun onNext()
+
+    /**
+     * "🙋 Nhờ anh/chị giải thích" on Feedback: saves a REVIEW_EXPLAIN request for this card
+     * (ReviewRepository.requestExplain). The Leitner schedule does not change, and "Câu tiếp theo" still works.
+     * A second tap does nothing. After an error the button stays, so the child can tap again.
+     */
+    fun onAskExplain()
 }

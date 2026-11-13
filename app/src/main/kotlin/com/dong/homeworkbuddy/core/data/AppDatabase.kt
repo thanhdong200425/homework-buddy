@@ -59,6 +59,8 @@ import java.util.UUID
  * - Version 4 (v2 sync) adds sync_outbox, sync_state, photo_uploads, app_events, sync_notices and the
  *   sync triggers ([MIGRATION_3_4]). A fresh install gets the triggers from [SyncSetup.onCreate].
  * - Version 5 (rewards) adds reward_grants, with no sync triggers ([MIGRATION_4_5]).
+ * - Version 6 (similar questions, explain requests) adds review_items.similarOf and
+ *   help_requests.reviewItemId / reviewSessionId ([MIGRATION_5_6]). The triggers do not change.
  * - Each new version needs a real migration in Migrations.kt and a test in MigrationTest.
  */
 @Database(
@@ -82,7 +84,7 @@ import java.util.UUID
         SyncNoticeEntity::class,
         RewardGrantEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @ColumnTypeConverters(Converters::class)

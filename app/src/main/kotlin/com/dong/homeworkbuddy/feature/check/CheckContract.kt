@@ -39,7 +39,18 @@ enum class Outcome { FIRST_TRY, AFTER_HINT, AFTER_GUIDANCE, BY_PARENT }
 enum class AttemptSource { PHOTO, KEYPAD }
 
 /** Why a question needs an adult. M2 sends it in the Telegram message and shows it in parent mode. */
-enum class HelpReason { CANNOT_GRADE, TOO_MANY_TRIES, KID_ASKED, UNREADABLE }
+enum class HelpReason {
+    CANNOT_GRADE,
+    TOO_MANY_TRIES,
+    KID_ASKED,
+    UNREADABLE,
+
+    /**
+     * "Nhờ anh/chị giải thích" on a review card (server/CONTRACT.md §16). The request has reviewItemId and
+     * reviewSessionId, and no sessionId or questionId. The parent answers it on the web only.
+     */
+    REVIEW_EXPLAIN,
+}
 
 data class CheckSession(val id: String, val profileId: String, val startedAt: Instant, val completedAt: Instant?)
 

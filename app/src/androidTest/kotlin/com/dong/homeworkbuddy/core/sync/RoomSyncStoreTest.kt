@@ -92,10 +92,11 @@ class RoomSyncStoreTest {
         assertEquals(
             setOf(
                 "_rowid", "id", "lessonId", "profileId", "position", "question", "answer", "hint", "criteria",
-                "sourceQuote", "origin", "box", "dueDate", "lastResultCorrect", "createdOrder",
+                "sourceQuote", "origin", "box", "dueDate", "lastResultCorrect", "createdOrder", "similarOf",
             ),
             i.keys,
         )
+        assertEquals(JsonNull, i["similarOf"])
         assertEquals(JsonPrimitive("l1"), i["lessonId"])
         assertEquals(JsonPrimitive("Hỏi"), i["question"])
         assertEquals(JsonPrimitive("Đáp"), i["answer"])
@@ -120,6 +121,26 @@ class RoomSyncStoreTest {
         val missing = store.readBatch(100).rows.single { it.table == "attempts" }
         assertEquals("D", missing.op)
         assertEquals(JsonNull, missing.row)
+    }
+
+    @Test
+    fun explainRequestIsPushedWithItsReviewColumns() = runBlocking {
+        baseRows()
+        db.helpRequestDao().insert(helpRequest())
+        db.helpRequestDao().insert(explainRequest(itemId = "i1"))
+
+        val rows = store.readBatch(100).rows.filter { it.table == "help_requests" }.associateBy { it.id }
+
+        // SELECT *: the v6 columns go too. A request of another reason has them as null.
+        val explain = rows.getValue("h9").row.jsonObject
+        assertEquals(JsonPrimitive("REVIEW_EXPLAIN"), explain["reason"])
+        assertEquals(JsonPrimitive("i1"), explain["reviewItemId"])
+        assertEquals(JsonPrimitive("rs1"), explain["reviewSessionId"])
+        assertEquals(JsonNull, explain["sessionId"])
+        assertEquals(JsonNull, explain["questionId"])
+        val other = rows.getValue("h1").row.jsonObject
+        assertEquals(JsonNull, other["reviewItemId"])
+        assertEquals(JsonNull, other["reviewSessionId"])
     }
 
     @Test
@@ -190,6 +211,51 @@ class RoomSyncStoreTest {
 
         assertEquals(HelpStatus.RESOLVED, db.helpRequestDao().byId("h1")!!.status)
         assertEquals(QuestionStatus.NEEDS_HELP, db.questionDao().byId("q1")!!.status)
+    }
+
+    @Test
+    fun reviewExplainIsResolvedWithTheNote_noQuestionNoPatch() = runBlocking {
+        baseRows()
+        db.helpRequestDao().insert(explainRequest(id = "h9"))
+        db.exec("DELETE FROM sync_outbox")
+        val change = Change.HelpResolved("h9", null, "Voi con thích sừng của hươu.", 7_000, null)
+
+        val skipped = store.apply(listOf(ChangeEntry(6, "d6", change)), cursor = 6)
+
+        assertTrue(skipped.isEmpty())
+        val h = db.helpRequestDao().byId("h9")!!
+        assertEquals(HelpStatus.RESOLVED, h.status)
+        assertEquals("Voi con thích sừng của hươu.", h.parentNote)
+        assertEquals(Instant.ofEpochMilli(7_000), h.resolvedAt)
+        assertEquals("i1", h.reviewItemId)
+        assertEquals(QuestionStatus.NEEDS_HELP, db.questionDao().byId("q1")!!.status)
+        assertTrue(db.outboxKeys().isEmpty())
+    }
+
+    @Test
+    fun lessonReadyKeepsSimilarOf() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.PENDING_REVIEW))
+        db.exec("DELETE FROM sync_outbox")
+        val change = Change.LessonDecided(
+            lessonId = "l1",
+            status = DecidedStatus.READY,
+            title = "Bài 1",
+            subject = Subject.TOAN,
+            reviewedAt = 8_000,
+            items = listOf(
+                serverItem("srv-1", position = 0, createdOrder = 8_000_000),
+                serverItem("srv-2", position = 1, createdOrder = 8_000_001)
+                    .copy(origin = ReviewOrigin.SIMILAR, similarOf = "srv-1"),
+            ),
+        )
+
+        store.apply(listOf(ChangeEntry(9, "d9", change)), cursor = null)
+
+        val items = db.reviewItemDao().forLesson("l1")
+        assertEquals(listOf(null, "srv-1"), items.map { it.similarOf })
+        assertEquals(listOf(ReviewOrigin.BOOK, ReviewOrigin.SIMILAR), items.map { it.origin })
+        assertTrue(db.outboxKeys().isEmpty())
     }
 
     @Test
@@ -364,6 +430,9 @@ class RoomSyncStoreTest {
         items = listOf(
             ReviewItemDto("i1", "l1", "p1", 0, "Q", "A", "", "", "", ReviewOrigin.BOOK, 2, 20_405, true, 3_000_000),
             ReviewItemDto("ix", "lx", "p1", 0, "Q", "A", "", "", "", ReviewOrigin.BOOK, 1, null, null, 1),
+            ReviewItemDto(
+                "i2", "l1", "p1", 1, "Q2", "A2", "", "", "", ReviewOrigin.SIMILAR, 1, null, null, 3_000_001, "i1",
+            ),
         ),
         cursor = 77,
         grants = listOf(
@@ -380,10 +449,13 @@ class RoomSyncStoreTest {
         assertEquals(listOf("p1", "p2"), db.profileDao().all().map { it.id })
         assertEquals(LessonStatus.READY, db.lessonDao().byId("l1")!!.status)
         assertNull(db.lessonDao().byId("lx")) // its profile is not there
-        val restored = db.reviewItemDao().forLesson("l1").single()
+        val (restored, similar) = db.reviewItemDao().forLesson("l1")
         assertEquals(2, restored.box)
         assertEquals(LocalDate.ofEpochDay(20_405), restored.dueDate)
         assertEquals(true, restored.lastResultCorrect)
+        assertNull(restored.similarOf)
+        assertEquals(ReviewOrigin.SIMILAR, similar.origin)
+        assertEquals("i1", similar.similarOf)
         assertEquals(77L, store.pullCursor())
         assertTrue(db.outboxKeys().isEmpty())
         assertFalse(store.restore(serverData)) // profiles are there now

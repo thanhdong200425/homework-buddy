@@ -34,6 +34,8 @@ import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
 import com.dong.homeworkbuddy.feature.reward.RoomRewardRepository
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -379,6 +381,104 @@ class MigrationTest {
             assertEquals(1, rewards.menuInfo("p1").newOnes.size)
             rewards.markSeen(listOf("g1"))
             assertEquals(RewardMenuInfo(unused = 1, total = 1, newOnes = emptyList()), rewards.menuInfo("p1"))
+            assertEquals(ALL_TRIGGER_NAMES.toSet(), db.syncTriggerNames())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun migrate5To6_addsNullableColumns_keepsTriggersAndOutbox_andMatchesSchema6() = runBlocking {
+        val outboxSql = "SELECT tableName, rowId, op, seq FROM sync_outbox ORDER BY tableName, rowId"
+        val stateSql = "SELECT installId, applying, nextSeq, pullCursor FROM sync_state"
+        val triggerSql = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name"
+        val before = helper.createDatabase(5).use { connection ->
+            // 5.json has no triggers and no sync_state row: add them like a real version 5 install.
+            connection.execSQL(
+                "INSERT INTO sync_state (id, installId, applying, nextSeq, pullCursor) VALUES (1, 'i-1', 0, 0, 40)",
+            )
+            allTriggerSql().forEach { connection.execSQL(it) }
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+            insertVersion3Rows(connection)
+            Triple(connection.rows(outboxSql), connection.rows(stateSql), connection.rows(triggerSql))
+        }
+
+        // Runs MIGRATION_5_6 and compares the tables with 6.json.
+        helper.runMigrationsAndValidate(6, listOf(MIGRATION_5_6)).use { connection ->
+            assertVersion1Rows(connection)
+            // Old rows keep their values, and the new columns are null.
+            assertEquals(
+                listOf(listOf("i1", "Hỏi", "BOOK", 1L, 20_403L, null)),
+                connection.rows("SELECT id, question, origin, box, dueDate, similarOf FROM review_items"),
+            )
+            assertEquals(
+                listOf(listOf("h1", "s1", "q1", "CANNOT_GRADE", "OPEN", "SENT", null, null)),
+                connection.rows(
+                    "SELECT id, sessionId, questionId, reason, status, notifyResult, reviewItemId, reviewSessionId " +
+                        "FROM help_requests",
+                ),
+            )
+
+            // The migration queues nothing, and the triggers are exactly the same.
+            assertEquals(before.first, connection.rows(outboxSql))
+            assertEquals(before.second, connection.rows(stateSql))
+            assertEquals(before.third, connection.rows(triggerSql))
+            assertEquals(
+                ALL_TRIGGER_NAMES.toSet(),
+                connection.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync_%'")
+                    .map { it[0] }.toSet(),
+            )
+
+            // A REVIEW_EXPLAIN request: no check session, no question, no foreign key on the new columns.
+            connection.execSQL(
+                "INSERT INTO help_requests (id, profileId, sessionId, questionId, reason, status, createdAt, " +
+                    "notifyResult, notifiedAt, resolvedAt, parentNote, seenByKid, reviewItemId, reviewSessionId) " +
+                    "VALUES ('h2', 'p1', NULL, NULL, 'REVIEW_EXPLAIN', 'OPEN', 9000, NULL, NULL, NULL, '', 0, " +
+                    "'i1', 'rs1')",
+            )
+            assertEquals(emptyList<List<Any?>>(), connection.rows("PRAGMA foreign_key_check"))
+            // The old help_requests trigger queues it (the push reads the row with SELECT *).
+            assertEquals(
+                listOf(listOf("U")),
+                connection.rows("SELECT op FROM sync_outbox WHERE tableName = 'help_requests' AND rowId = 'h2'"),
+            )
+            // similarOf is not a schedule column: changing it queues nothing.
+            val outboxBefore = connection.rows(outboxSql)
+            connection.execSQL("UPDATE review_items SET similarOf = 'root' WHERE id = 'i1'")
+            assertEquals(outboxBefore, connection.rows(outboxSql))
+        }
+    }
+
+    @Test
+    fun appDatabase_opensAVersion5File_andExplainAndSimilarWork() = runBlocking {
+        helper.createDatabase(5).use { connection ->
+            connection.execSQL(
+                "INSERT INTO sync_state (id, installId, applying, nextSeq, pullCursor) VALUES (1, 'i-1', 0, 0, 0)",
+            )
+            allTriggerSql().forEach { connection.execSQL(it) }
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+            insertVersion3Rows(connection)
+        }
+
+        // The app opens the version 5 file. AppDatabase.build() must run MIGRATION_5_6 by itself.
+        val db = AppDatabase.build(context, TEST_DB)
+        try {
+            val lessons = RoomLessonRepository(db, tmp.newFolder("files"), FixedAppClock(Instant.ofEpochMilli(10_000)))
+            val item = lessons.entries("p1").single().item
+            assertNull(item.similarOf)
+
+            assertEquals(AppResult.Ok(Unit), lessons.requestExplain("p1", "rs1", item.id, Instant.ofEpochMilli(10_000)))
+            val help = RoomHelpRepository(db, tmp.newFolder("files2"), json)
+            val explain = help.open().single { it.reason == HelpReason.REVIEW_EXPLAIN }
+            assertEquals(item.id, explain.reviewItemId)
+            assertEquals("rs1", explain.reviewSessionId)
+
+            // The push has the new row with its review columns.
+            val pushed = RoomSyncStore(db, json).readBatch(100).rows.single { it.id == explain.id }
+            assertEquals("help_requests", pushed.table)
+            assertEquals(item.id, pushed.row.jsonObject.getValue("reviewItemId").jsonPrimitive.content)
             assertEquals(ALL_TRIGGER_NAMES.toSet(), db.syncTriggerNames())
         } finally {
             db.close()

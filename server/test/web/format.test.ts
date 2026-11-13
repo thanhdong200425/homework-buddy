@@ -8,7 +8,9 @@ import {
   formatWhen,
   groupThousands,
   mathLine,
+  originText,
   photoLabels,
+  reasonText,
   vnDay,
 } from "../../src/web/format";
 
@@ -42,6 +44,13 @@ describe("format helpers", () => {
       "Ảnh bài làm 2",
       "Ảnh em chụp lại",
     ]);
+  });
+
+  it("has texts for the similar origin and the explain reason (CONTRACT.md §16)", () => {
+    expect(originText("SIMILAR")).toBe("Câu tương tự");
+    expect(originText("PARENT")).toBe("Anh/chị thêm");
+    expect(reasonText("REVIEW_EXPLAIN")).toBe("Em nhờ giải thích câu ôn bài");
+    expect(reasonText("KID_ASKED")).toBe('Em bấm "Gọi anh/chị"');
   });
 
   it("writes the math line like the tablet", () => {

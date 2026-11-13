@@ -37,7 +37,14 @@ data class HelpRequest(
     val parentNote: String,
     /** True after the child has seen the parent's answer on the "Anh/chị đã xem" screen. */
     val seenByKid: Boolean,
+    /** REVIEW_EXPLAIN only: the review item the child asked about. Null for other reasons. */
+    val reviewItemId: String?,
+    /** REVIEW_EXPLAIN only: the review session of the tap. Null for other reasons. */
+    val reviewSessionId: String?,
 )
+
+/** The review card of a REVIEW_EXPLAIN request, for "Anh/chị đã xem" (server/CONTRACT.md §16). */
+data class ReviewHelpInfo(val question: String, val answer: String)
 
 data class AttemptRecord(val answer: String, val source: AttemptSource, val correct: Boolean?, val at: Instant)
 
@@ -52,6 +59,8 @@ data class HelpRequestDetail(
     /** The newest retake photo of the question, if any. */
     val fixPhoto: File?,
     val attempts: List<AttemptRecord>,
+    /** REVIEW_EXPLAIN only: the question and answer of the review item. Null for other reasons, or when the item is gone. */
+    val review: ReviewHelpInfo?,
 )
 
 /** Help requests in Room. Used by the requester and parent mode. */
@@ -68,7 +77,7 @@ interface HelpRepository {
 
     suspend fun markNotified(id: String, result: NotifyResult, at: Instant)
 
-    /** OPEN requests, newest first. */
+    /** OPEN requests, newest first. All reasons: parent mode leaves out REVIEW_EXPLAIN itself. */
     suspend fun open(): List<HelpRequest>
 
     suspend fun detail(id: String): HelpRequestDetail?
@@ -76,7 +85,10 @@ interface HelpRepository {
     /** Marks the request RESOLVED with the parent's note. The question itself is updated by the caller. */
     suspend fun resolve(id: String, note: String, at: Instant)
 
-    /** RESOLVED requests of this child that the child has not seen yet, oldest first. */
+    /**
+     * RESOLVED requests of this child that the child has not seen yet, oldest first.
+     * A REVIEW_EXPLAIN request with an empty note (explained in person) is not in the list.
+     */
     suspend fun unseenResolved(profileId: String): List<HelpRequestDetail>
 
     suspend fun markSeen(ids: List<String>)

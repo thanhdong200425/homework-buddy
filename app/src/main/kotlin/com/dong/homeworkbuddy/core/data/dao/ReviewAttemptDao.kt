@@ -5,6 +5,7 @@ import androidx.room3.Insert
 import androidx.room3.Query
 import androidx.room3.Transaction
 import com.dong.homeworkbuddy.core.data.entities.ReviewAttemptEntity
+import java.time.Instant
 
 /** Review attempts are only added, never changed. */
 @Dao
@@ -30,6 +31,19 @@ interface ReviewAttemptDao {
         insert(attempt)
         return true
     }
+
+    /**
+     * The ids of this child's items that have an answer with [from] <= at < [until].
+     * The caller gives the start and end of one Vietnam day (AppClock.ZONE), never of the device zone.
+     * Used by the v6 group rule of ReviewScheduler (server/CONTRACT.md §16.1).
+     */
+    @Query(
+        """
+        SELECT DISTINCT a.itemId FROM review_attempts a JOIN review_items i ON i.id = a.itemId
+        WHERE i.profileId = :profileId AND a.at >= :from AND a.at < :until
+        """,
+    )
+    suspend fun itemIdsAnsweredBetween(profileId: String, from: Instant, until: Instant): List<String>
 
     /** Oldest first. rowid breaks ties when two attempts have the same time. */
     @Query("SELECT * FROM review_attempts WHERE sessionId = :sessionId ORDER BY at ASC, rowid ASC")

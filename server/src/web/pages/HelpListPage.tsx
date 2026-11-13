@@ -1,4 +1,5 @@
 // /help "Cần anh/chị": requests from the children. Open requests first.
+// A REVIEW_EXPLAIN request (CONTRACT.md §16) shows the review question and its lesson, not a question label.
 
 import type { z } from "zod";
 import { Link, useSearchParams } from "react-router";
@@ -24,7 +25,7 @@ export function HelpListPage() {
 
   return (
     <>
-      <PageTitle title="Cần anh/chị" subtitle='Câu app không chấm được, hoặc em bấm "Gọi anh/chị".' />
+      <PageTitle title="Cần anh/chị" subtitle='Câu app không chấm được, em bấm "Gọi anh/chị", hoặc em nhờ giải thích câu ôn bài.' />
       {flash && (
         <Banner tone="success" onClose={clearFlash}>
           {flash}
@@ -58,16 +59,24 @@ export function helpTarget(request: { questionLabel: string | null; questionType
   return request.questionType === null ? request.questionLabel : `${request.questionLabel} (${typeText(request.questionType)})`;
 }
 
+/** The question of a REVIEW_EXPLAIN request, for a list row or a page title. */
+export function reviewQuestionText(review: HelpValue["review"]): string {
+  return review?.question ?? "(không còn câu này trên máy chủ)";
+}
+
 function HelpRow({ request }: { request: HelpValue }) {
+  const isReview = request.review !== null;
+  const lessonTitle = request.review?.lessonTitle?.trim() ?? "";
   return (
     <li>
       <Link to={`/help/${encodeURIComponent(request.id)}`} className="list-row list-link">
         <div className="row-main">
           <div className="row-title">
-            {request.nickname} · {helpTarget(request)}
+            {request.nickname} · {isReview ? reviewQuestionText(request.review) : helpTarget(request)}
           </div>
           <div className="row-sub">
-            {reasonText(request.reason)} · {formatWhen(request.createdAt)}
+            {reasonText(request.reason)}
+            {lessonTitle !== "" && ` · ${lessonTitle}`} · {formatWhen(request.createdAt)}
           </div>
         </div>
         <span className="chevron" aria-hidden="true">

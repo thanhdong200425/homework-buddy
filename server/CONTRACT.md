@@ -16,6 +16,8 @@ Android shared files (`AppContainer.kt`, `HomeworkBuddyApp.kt`, `MainActivity.kt
 
 ## 1. Ownership
 
+> §16 (similar questions, explain requests) has its own owners: see the agent prompts of 2026-11-13.
+
 | Agent | Owns (create/edit only these) |
 |---|---|
 | server-core | `src/worker/auth/**`, `src/worker/photos.ts`, `src/worker/ai/budget.ts`, `src/worker/notify/**`, `src/worker/sync/bootstrap.ts`, `scripts/**`, tests `test/core/**` |
@@ -430,3 +432,125 @@ Plan: `docs/plans/plan-rewards.md` (agreed with the user on 2026-11-12).
   local change after the answer, like §13).
 - **Rollout:** an old tablet app cannot decode the new Change kinds, so its pull fails. Install
   the new app before the first reward is created.
+
+## 16. Similar questions and "explain" requests
+
+Agreed with the user on 2026-11-13. This section wins over the older sections where they differ.
+
+### 16.1 Product rules
+
+- **"Tạo câu tương tự"** — web only, on the "Duyệt bài" page of a PENDING_REVIEW lesson (`LessonDetailPage`).
+  - One button per item. The AI makes one new item from it: math changes the numbers, other subjects ask
+    the same idea in another way. The new item is **added** below; the old item stays.
+  - The new item has origin `SIMILAR` and `similarOf` = the id of the item it was made from (the "root").
+    A similar item made from a SIMILAR item points to the same root.
+  - The parent can edit or delete it like any other item. Nothing is saved before "Duyệt".
+  - Not on the tablet's parent mode. Not for READY lessons.
+- **In a review session (tablet):**
+  - A SIMILAR card shows the line "📕 Em gấp sách lại rồi làm nhé!" above the question, with a 🔊 button.
+  - A group = a root item + all SIMILAR items with `similarOf` = that root.
+  - At most one card of a group in one session.
+  - A card is not picked when **another** card of its group was answered today (Vietnam date, any
+    review_attempts row). A single item (no group) keeps today's behavior.
+- **"Nhờ anh/chị giải thích"** — both children, in the review session:
+  - The button is on the Feedback step of each card (after the card is done, every outcome).
+  - Tapping it does not change the Leitner schedule. The child goes on with the next card.
+  - It saves a help request with reason `REVIEW_EXPLAIN` (no Telegram from the tablet; the server sends one
+    after the push, §6). An OPEN REVIEW_EXPLAIN request for the same item already exists → no new row,
+    the screen shows "sent" too.
+  - The parent answers **on the web only**. Two choices: "Viết giải thích" (WRITTEN, text ≤ 1000) or
+    "Đã giải thích trực tiếp" (IN_PERSON).
+  - WRITTEN: the child sees the explanation on "Anh/chị đã xem" (KidResults) at the next profile tap, with 🔊.
+  - IN_PERSON: the child sees nothing.
+  - The tablet's parent mode does not list REVIEW_EXPLAIN requests.
+
+### 16.2 Data (shapes: `api.ts`, `web-api.ts`, `schema.ts`, migration `drizzle/0002_similar_explain.sql`)
+
+| Where | Change |
+|---|---|
+| `ReviewOrigin` | + `SIMILAR` |
+| `HelpReason` | + `REVIEW_EXPLAIN` |
+| `AiKind` | + `SIMILAR_ITEM` |
+| Postgres `review_items` | + `similar_of text` (null) |
+| Postgres `help_requests` | + `review_item_id text`, `review_session_id text` (null), index on `review_item_id` |
+| Room `review_items` (v6) | + `similarOf TEXT` (null) |
+| Room `help_requests` (v6) | + `reviewItemId TEXT`, `reviewSessionId TEXT` (null). `sessionId` and `questionId` stay null for REVIEW_EXPLAIN (sessionId has a foreign key to check_sessions) |
+| `DecisionItem` | + `similarOf?` |
+| `ReviewItemDto` | + `similarOf` (null or missing = no group) |
+| `GradeReviewRequest` | + `similar?: boolean` |
+| `Decision` | + `help.explain { helpId, mode: WRITTEN \| IN_PERSON, note }` |
+| `HELP_RESOLVED` | no new field. REVIEW_EXPLAIN: `questionId` null, `questionPatch` null, `note` = the explanation or "" (IN_PERSON) |
+
+- `MIGRATION_5_6` (Room): only `ALTER TABLE … ADD COLUMN`. No foreign keys on the new columns.
+  The sync triggers do not change: help_requests and review_items rows are read with `SELECT *`.
+  The review_items trigger still fires only on the schedule columns (`similarOf` never changes on the tablet).
+
+### 16.3 Server
+
+- **AI task `SIMILAR_ITEM`** (`ai/`): prompt `similar_item_v1`, schema `similar_item.json` (= `SimilarItem`,
+  `additionalProperties: false`, all fields required), no images, `max_tokens` 4000, same Claude rules as §5.
+  - `runSimilarItem(deps, { taskId, grade, subject, lessonTitle, lessonText, item, avoid })` like `runGrade`:
+    deviceId null, same budget, same `ai_calls` row and idempotency (taskId = the browser's UUID).
+  - The prompt asks for: the same skill and difficulty, a different question from the item and from `avoid`,
+    a short answer (one sentence, the child answers by voice), a hint without the answer, criteria.
+    Math: change the numbers and compute the answer again carefully.
+- **`POST /api/web/lessons/:id/similar`** (`WebSimilarRequest` → `WebSimilarAnswer`): unknown lesson → 404.
+  Not PENDING_REVIEW → `409 ALREADY_DECIDED` (no `winner`). Grade = the profile's grade. Lesson text = `source_text`.
+  AI error → `fail(c, code, message)` with the normal status. The answer is plain JSON (no keep-alive stream).
+  An answer with an empty question or answer after trim → `502 AI_BAD_RESPONSE`.
+- **`grade-review` with `similar: true`** → prompt `grade_review_similar_v1` (same placeholders and schema as
+  `grade_review_v1`). It says: the question is a parent-approved similar question; numbers and words can
+  differ from the lesson; grade with the expected answer and the criteria; do not answer CANNOT_GRADE only
+  because the question is not in the lesson text. Same `GRADE_REVIEW` kind.
+- **`lesson.approve`**: for each SIMILAR item, find the item in the same list whose `id` equals `similarOf`.
+  - Found and it is not SIMILAR → `similar_of` = that item's final id (after `itemIds`).
+  - Found and it is SIMILAR → use its own resolved root.
+  - Not found, or it points to itself → `similar_of` = null (the item stays SIMILAR).
+  - Other origins → `similar_of` = null.
+  - The change items and bootstrap items carry `similarOf`.
+- **`help.explain`** (`POST /api/web/help/:id/explain`, `WebHelpExplain`): condition `status = OPEN` and
+  `review_item_id IS NOT NULL`, else 404 (409 when already decided, like §7). Writes status RESOLVED,
+  verdict null, patch null, note (WRITTEN: trimmed note, must not be empty → 400; IN_PERSON: ""), decision_*,
+  resolved_at. Change `HELP_RESOLVED`. No Telegram.
+  - `help.correct`, `help.wrong`, `help.regrade`, `help.resolve_page` on a REVIEW_EXPLAIN request → 404.
+- **Push** (§6): help_requests kid columns + `reviewItemId`, `reviewSessionId` (optional in the row, for an
+  older app). review_items: `similarOf` is optional in the row; v1 adopt writes it when present.
+- **Telegram** (§10): a new OPEN REVIEW_EXPLAIN request →
+  `🙋 Bé <shortName> nhờ anh/chị giải thích 1 câu ôn bài (<subject>, "<title>").` (no title → `(<subject>)`;
+  subject = the Vietnamese lesson subject name, title trimmed to 80 characters), then the usual
+  `Mở: <PUBLIC_ORIGIN>/help/<id>` line. No question text, no child text.
+- **Web reads**: `HelpSummary.review` and `HelpDetail.review` (§16.2) for REVIEW_EXPLAIN, else null.
+  `LessonDetail.items` carry `similarOf`.
+
+### 16.4 Tablet
+
+- `ReviewOrigin.SIMILAR`, `HelpReason.REVIEW_EXPLAIN`, Room v6 (`MIGRATION_5_6` + `MigrationTest`).
+- `LESSON_DECIDED` and bootstrap write `similarOf`. `HELP_RESOLVED` for a REVIEW_EXPLAIN request: resolve with the note.
+- `GradeReviewRequest.similar` = (item origin == SIMILAR). Always sent.
+- `ReviewScheduler.pick` gets the group rule of §16.1 (`similarOf ?: id`, and the item ids answered today).
+- KidResults: REVIEW_EXPLAIN requests with a non-empty note show the question, the answer and
+  "💬 Anh/chị giải thích: …". RESOLVED REVIEW_EXPLAIN requests with an empty note are not shown.
+
+### 16.5 Rollout
+
+- An old tablet app cannot decode origin `SIMILAR` in a pull, so its pull fails. Order:
+  1. Run the Postgres migration (`npm run db:migrate`), 2. deploy the Worker, 3. install the new tablet app,
+  4. only then approve a lesson with a similar item.
+
+### 16.6 Choices made during the build (2026-11-13)
+
+- A request counts as REVIEW_EXPLAIN when `reason = REVIEW_EXPLAIN` **or** `review_item_id IS NOT NULL`
+  (`worker/help-kind.ts`). Why: a REVIEW_EXPLAIN row without an item id (a tablet bug) can still be closed.
+- A wrong help kind gives 404 before the 409 check.
+- `POST /api/device/decisions` answers 400 for `help.explain` (web only, like `pin.set`).
+- `/similar` with a blank question or answer after trim → 400, no AI call. If the AI returns an empty
+  question or answer → 502 `AI_BAD_RESPONSE`.
+- Push: `review_item_id` / `review_session_id` are updated with `COALESCE`, so a row from an older app never
+  clears them.
+- Telegram text when the item or the lesson is unknown on the server: `🙋 Bé <shortName> nhờ anh/chị giải
+  thích 1 câu ôn bài.` Subject names come from `SubjectLabel.kt` (KHAC = "Khác").
+- Web: several items can ask the AI at the same time. Items that are still waiting count toward the 30-item
+  limit. "Duyệt" and "Từ chối" are off while any item waits.
+- Tablet: the "Ôn bài" count is `ReviewScheduler.available(...).size`, so it always agrees with the session.
+  The explain button is in the left column (under the question), so "Câu tiếp theo" always stays on screen.
+- A RESOLVED REVIEW_EXPLAIN request with an empty note keeps `seenByKid = false` (it is never shown).

@@ -1,14 +1,23 @@
 // OWNER: server-core. Telegram messages to the parent (CONTRACT §10).
 // The texts are copies of feature/help/TelegramNotifier.kt, plus one last line with the dashboard link.
-// REWARD_USED (§15) is the only Worker-only text.
+// REWARD_USED (§15) and the REVIEW_EXPLAIN help text (§16) are the Worker-only texts.
 // No photos and no real names: only the nickname, the subject, the label, the printed lesson title
-// and the reward emoji + title (the parent's text).
+// and the reward emoji + title (the parent's text). Never a question text or a child's answer.
 import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { createDb, type Db } from "../db/client";
-import { helpRequests, lessons, notifications, profiles, questions, rewardGrants } from "../db/schema";
+import { helpRequests, lessons, notifications, profiles, questions, reviewItems, rewardGrants } from "../db/schema";
 import type { AppEnv, Deps, Env } from "../env";
-import { helpMessage, lessonReviewMessage, pageHelpMessage, rewardUsedMessage, subjectName, unreadLessonMessage } from "./texts";
+import { isReviewExplain } from "../help-kind";
+import {
+  helpMessage,
+  lessonReviewMessage,
+  pageHelpMessage,
+  reviewExplainMessage,
+  rewardUsedMessage,
+  subjectName,
+  unreadLessonMessage,
+} from "./texts";
 
 /** REWARD_USED: targetId = the grant id (one message per grant). */
 export type NotificationKind = "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD" | "REWARD_USED";
@@ -178,23 +187,35 @@ function withLink(text: string, url: string): string {
   return `${text}\nMở: ${url}`;
 }
 
-/** NotifyWorker.messageFor: a question request names subject + label, a page request the reason. */
+/**
+ * NotifyWorker.messageFor: a question request names subject + label, a page request the reason.
+ * A REVIEW_EXPLAIN request (§16) names the lesson subject and title (not the question).
+ */
 async function helpText(db: Db, helpId: string): Promise<string | null> {
   const [row] = await db
     .select({
       status: helpRequests.status,
       reason: helpRequests.reason,
+      reviewItemId: helpRequests.reviewItemId,
       nickname: profiles.nickname,
       questionType: questions.type,
       questionLabel: questions.label,
+      lessonSubject: lessons.subject,
+      lessonTitle: lessons.title,
     })
     .from(helpRequests)
     .innerJoin(profiles, eq(profiles.id, helpRequests.profileId))
     .leftJoin(questions, eq(questions.id, helpRequests.questionId))
+    .leftJoin(reviewItems, eq(reviewItems.id, helpRequests.reviewItemId))
+    .leftJoin(lessons, eq(lessons.id, reviewItems.lessonId))
     .where(eq(helpRequests.id, helpId))
     .limit(1);
   // Like NotifyWorker: a request that is already resolved gets no message.
   if (!row || row.status !== "OPEN") return null;
+  if (isReviewExplain(row)) {
+    const lesson = row.lessonSubject !== null && row.lessonTitle !== null ? { subject: row.lessonSubject, title: row.lessonTitle } : null;
+    return reviewExplainMessage(row.nickname, lesson);
+  }
   if (row.questionType !== null && row.questionLabel !== null) {
     return helpMessage(row.nickname, subjectName(row.questionType), row.questionLabel);
   }

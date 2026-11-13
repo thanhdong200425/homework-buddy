@@ -13,14 +13,22 @@ The JSON shape follows the schema in the request (output_config.format.schema.pr
     - Exactly 4 images -> imageQuality UNREADABLE, no text, no items (to test the "Ảnh chưa rõ" path).
     - Any other number of images -> the small lesson LESSON_RESULT below: CLEAR, 3 items. Every
       sourceQuote is copied from sourceText, so the server's grounding check keeps all 3 items.
-- "verdict" but no "hints" in the schema (GRADE_REVIEW, review session): a fixed rule on the child's
-  answer (the text inside <cau_tra_loi_cua_em> in the prompt). Checked in this order:
+- "question" and "criteria" in the schema, no "sourceText" (SIMILAR_ITEM, "Tạo câu tương tự" on the web):
+  one new item, different from the item (<cau_hoi>) and from every line of <cau_hoi_da_co>.
+    - Subject Toán ("- Môn: Toán") and the question has "a op b" (+, -, x, ×, *, :): the same question with
+      new numbers, and the answer computed (for example "27 + 18 = ?" -> "29 + 19 = ?", answer "48").
+    - Anything else: the first item of SIMILAR_ITEMS that is not taken (answers come from LESSON_TEXT).
+    - All taken: a reworded question with the same answer.
+- "verdict" but no "hints" in the schema (GRADE_REVIEW, review session; also the similar prompt
+  grade_review_similar_v1): a fixed rule on the child's answer (the text inside <cau_tra_loi_cua_em>
+  in the prompt). Checked in this order:
     1. The answer contains "nguy hiểm" -> CANNOT_GRADE, reason "AN TOÀN: ..." (the app asks the parent for help).
     2. The answer contains "không chấm" -> CANNOT_GRADE, normal reason (no help request).
     3. The answer contains a keyword of the expected answer -> CORRECT.
        Words are compared without Vietnamese marks, so ASCII typing works: "giua san truong" = "giữa sân trường".
-       Keyword = a word of the expected answer (<dap_an>) with 2 or more letters that is not in the
-       question (<cau_hoi>) and not a stop word (STOP_WORDS). Case and punctuation do not matter.
+       Keyword = a word of the expected answer (<dap_an>) with 2 or more letters (or any number, for
+       math answers like "8") that is not in the question (<cau_hoi>) and not a stop word (STOP_WORDS).
+       Case and punctuation do not matter.
     4. Anything else -> INCORRECT.
   Answers for the mock lesson:
     - "Cây bàng ở đâu?"                   CORRECT: "giữa sân trường"    INCORRECT: "ở ngoài cổng"
@@ -123,6 +131,31 @@ UNREADABLE_LESSON = {
     "items": [],
 }
 
+# Canned "Tạo câu tương tự" items for the mock lesson. Every answer is in LESSON_TEXT.
+SIMILAR_ITEMS = [
+    {
+        "question": "Mùa xuân, cây bàng có gì mới?",
+        "answer": "Cây bàng nảy ra những chồi lá non xanh biếc.",
+        "hint": "Em nhớ lại đoạn nói về mùa xuân nhé.",
+        "criteria": "Nói được cây bàng có chồi lá non (lá non xanh). Chấp nhận cách nói khác cùng ý.",
+    },
+    {
+        "question": "Mùa đông, cây bàng trông thế nào?",
+        "answer": "Cây bàng rụng hết lá, chỉ còn những cành khẳng khiu.",
+        "hint": "Em nhớ lại đoạn nói về mùa đông nhé.",
+        "criteria": "Nói được cây bàng rụng hết lá. Chấp nhận câu trả lời ngắn nếu đủ ý chính.",
+    },
+    {
+        "question": "Cây bàng trong sân trường to hay nhỏ?",
+        "answer": "Cây bàng rất to.",
+        "hint": "Em nhớ lại câu đầu tiên của bài nhé.",
+        "criteria": "Nói được cây bàng rất to. Chấp nhận cách nói khác cùng ý.",
+    },
+]
+
+# "a op b" in a math question, for example "27 + 18" or "6 x 4".
+MATH_EXPR = re.compile(r"(\d+)\s*([+\-x×*:])\s*(\d+)")
+
 STOP_WORDS = {
     "là", "và", "có", "của", "các", "những", "một", "cho", "được", "trong", "không", "ở", "thì", "mà",
     "với", "này", "đó", "em", "bạn",
@@ -170,7 +203,7 @@ def review_grade(prompt):
     question_words = set(words(tag(prompt, "cau_hoi")))
     keywords = {
         w for w in words(tag(prompt, "dap_an"))
-        if len(w) >= 2 and w not in question_words and w not in FOLDED_STOP_WORDS
+        if (len(w) >= 2 or w.isdigit()) and w not in question_words and w not in FOLDED_STOP_WORDS
     }
     if keywords & set(words(answer)):
         return {"verdict": "CORRECT", "messageForKid": "Đúng rồi! Em nhớ bài tốt lắm.", "cannotGradeReason": ""}
@@ -178,6 +211,58 @@ def review_grade(prompt):
         "verdict": "INCORRECT",
         "messageForKid": "Chưa đúng rồi. Em nghĩ thêm về nội dung bài nhé.",
         "cannotGradeReason": "",
+    }
+
+
+def compute(a, op, b):
+    """The result of "a op b" as text, or None when it is not a whole number that is 0 or more."""
+    if op == "+":
+        return str(a + b)
+    if op == "-":
+        return str(a - b) if a >= b else None
+    if op in ("x", "×", "*"):
+        return str(a * b)
+    return str(a // b) if b != 0 and a % b == 0 else None  # ":"
+
+
+def math_similar(question, match, taken):
+    """The same question with new numbers. Tries a few numbers until the question is not taken."""
+    a, op, b = int(match.group(1)), match.group(2), int(match.group(3))
+    for step in range(1, 10):
+        if op == ":":
+            b2 = b if b > 0 else 1
+            a2 = b2 * (a // b2 + step)  # always divides
+        else:
+            a2, b2 = a + step + 1, b + step
+        result = compute(a2, op, b2)
+        new_question = question[: match.start()] + f"{a2} {op} {b2}" + question[match.end():]
+        if result is not None and fold(new_question) not in taken:
+            return {
+                "question": new_question,
+                "answer": result,
+                "hint": "Em tính từng bước, rồi tính lại một lần để kiểm tra nhé.",
+                "criteria": f"Nói được {result}. Chấp nhận câu trả lời ngắn chỉ có số.",
+            }
+    return None
+
+
+def similar_item(prompt):
+    question = tag(prompt, "cau_hoi")
+    avoid = [line[2:] for line in tag(prompt, "cau_hoi_da_co").splitlines() if line.startswith("- ")]
+    taken = {fold(q) for q in [question, *avoid]}
+    match = MATH_EXPR.search(question)
+    if "- Môn: Toán" in prompt and match:
+        item = math_similar(question, match, taken)
+        if item:
+            return item
+    for item in SIMILAR_ITEMS:
+        if fold(item["question"]) not in taken:
+            return item
+    return {
+        "question": f"Em hãy nói lại bằng lời của em: {question}",
+        "answer": tag(prompt, "dap_an"),
+        "hint": "Em đọc lại bài nhé.",
+        "criteria": "Đúng ý với đáp án. Chấp nhận cách nói khác cùng ý.",
     }
 
 
@@ -218,6 +303,8 @@ def answer_for(body):
     props = schema.get("properties") or {}
     if "sourceText" in props:
         return UNREADABLE_LESSON if images == 4 else LESSON_RESULT
+    if "question" in props and "criteria" in props:
+        return similar_item(prompt)
     if "verdict" in props and "hints" not in props:
         return review_grade(prompt)
     if "verdict" in props:

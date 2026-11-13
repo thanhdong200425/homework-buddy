@@ -1,14 +1,22 @@
 // OWNER: server-sync. Builds the web-api.ts shapes from Postgres rows. No database access here.
 import type { z } from "zod";
 import type { DraftItem, MathItem, QuestionPatch } from "../../shared/api";
-import type { AttemptView, HelpResult, HelpSummary, PhotoRef, QuestionView } from "../../shared/web-api";
-import type { attempts, helpRequests, questions } from "../db/schema";
+import type { AttemptView, HelpDetail, HelpResult, HelpSummary, PhotoRef, QuestionView } from "../../shared/web-api";
+import type { attempts, helpRequests, questions, reviewAttempts, reviewItems } from "../db/schema";
 import { MATH_TYPES } from "../decisions";
 import { checkArithmetic, mathLine } from "../grading/arithmetic";
+import { isReviewExplain } from "../help-kind";
 
 type QuestionRow = typeof questions.$inferSelect;
 type AttemptRow = typeof attempts.$inferSelect;
 type HelpRow = typeof helpRequests.$inferSelect;
+type ReviewItemRow = typeof reviewItems.$inferSelect;
+type ReviewAttemptRow = typeof reviewAttempts.$inferSelect;
+type HelpReview = z.infer<typeof HelpDetail>["review"];
+
+/** The review item of a REVIEW_EXPLAIN request, from a left join: nulls when the item is unknown. */
+export type ReviewRef = { question: string | null; lessonTitle: string | null };
+const NO_REVIEW: ReviewRef = { question: null, lessonTitle: null };
 
 /** A help row plus the name for decided_by ("web", a device name, or the raw id of an unknown device). */
 export type HelpWithName = HelpRow & { decidedByName: string | null };
@@ -48,10 +56,12 @@ export function helpResult(h: HelpWithName): z.infer<typeof HelpResult> {
   };
 }
 
+/** [review] is used only for a REVIEW_EXPLAIN request; other requests get review = null. */
 export function helpSummary(
   h: HelpRow,
   nickname: string,
   question: { label: string; type: string } | null,
+  review: ReviewRef = NO_REVIEW,
 ): z.infer<typeof HelpSummary> {
   return {
     id: h.id,
@@ -62,6 +72,47 @@ export function helpSummary(
     createdAt: h.createdAt.toISOString(),
     questionLabel: question?.label ?? null,
     questionType: (question?.type ?? null) as z.infer<typeof HelpSummary>["questionType"],
+    review: isReviewExplain(h) ? { lessonTitle: review.lessonTitle, question: review.question } : null,
+  };
+}
+
+/**
+ * HelpDetail.review (CONTRACT.md §16): the review item, its lesson and the child's answers to it in
+ * that review session (oldest first). null for every other request.
+ * [item] null = the item is unknown on the server. [lesson] = the item's lesson.
+ */
+export function helpReviewOf(
+  h: HelpRow,
+  item: ReviewItemRow | null,
+  lesson: { title: string; subject: string } | null,
+  attemptRows: ReviewAttemptRow[],
+): HelpReview {
+  if (!isReviewExplain(h)) return null;
+  type Review = NonNullable<HelpReview>;
+  type Attempt = Review["attempts"][number];
+  return {
+    reviewSessionId: h.reviewSessionId,
+    lessonId: item?.lessonId ?? null,
+    lessonTitle: lesson?.title ?? null,
+    subject: (lesson?.subject ?? null) as Review["subject"],
+    item: item
+      ? {
+          id: item.id,
+          question: item.question,
+          answer: item.answer,
+          hint: item.hint,
+          criteria: item.criteria,
+          sourceQuote: item.sourceQuote,
+          origin: item.origin as NonNullable<Review["item"]>["origin"],
+        }
+      : null,
+    attempts: attemptRows.map((a) => ({
+      answer: a.answer,
+      source: a.source as Attempt["source"],
+      verdict: a.verdict as Attempt["verdict"],
+      note: a.note,
+      at: a.at.toISOString(),
+    })),
   };
 }
 

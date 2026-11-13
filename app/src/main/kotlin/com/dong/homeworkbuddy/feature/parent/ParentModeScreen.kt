@@ -1280,6 +1280,8 @@ private fun previewRequest(id: String, questionId: String?, reason: HelpReason) 
     resolvedAt = null,
     parentNote = "",
     seenByKid = false,
+    reviewItemId = null,
+    reviewSessionId = null,
 )
 
 private val PREVIEW_DETAIL = HelpRequestDetail(
@@ -1293,6 +1295,7 @@ private val PREVIEW_DETAIL = HelpRequestDetail(
         AttemptRecord("44", AttemptSource.KEYPAD, correct = false, at = PREVIEW_AT.plusSeconds(60)),
         AttemptRecord("46", AttemptSource.KEYPAD, correct = false, at = PREVIEW_AT.plusSeconds(120)),
     ),
+    review = null,
 )
 
 private val PREVIEW_STATE = ParentUiState(

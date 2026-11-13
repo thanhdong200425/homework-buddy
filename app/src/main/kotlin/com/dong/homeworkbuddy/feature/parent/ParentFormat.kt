@@ -69,9 +69,15 @@ internal fun formatLogTime(instant: Instant): String = LOG_TIME.format(instant)
 
 internal fun reasonText(reason: HelpReason): String = when (reason) {
     HelpReason.CANNOT_GRADE -> "App không chấm được"
+
     HelpReason.TOO_MANY_TRIES -> "Em đã sửa nhiều lần mà chưa đúng"
+
     HelpReason.KID_ASKED -> "Em bấm \"Gọi anh/chị\""
+
     HelpReason.UNREADABLE -> "App không đọc được ảnh"
+
+    // Parent mode never lists these (the parent answers them on the web). Here so every reason has a text.
+    HelpReason.REVIEW_EXPLAIN -> "Em nhờ giải thích 1 câu ôn bài"
 }
 
 internal fun kindText(kind: AiCallKind): String = when (kind) {

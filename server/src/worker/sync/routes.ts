@@ -49,6 +49,8 @@ syncRoutes.post("/decisions", async (c) => {
   if (!parsed.success) return fail(c, "INVALID_BODY", "Bad decision");
   // api.ts: pin.set is web only (the tablet sets its first PIN locally).
   if (parsed.data.kind === "pin.set") return fail(c, "INVALID_BODY", "pin.set is web only");
+  // api.ts and CONTRACT.md §16.1: the parent answers "Nhờ anh/chị giải thích" on the web only.
+  if (parsed.data.kind === "help.explain") return fail(c, "INVALID_BODY", "help.explain is web only");
   return answerDecision(c, parsed.data, c.var.device.id);
 });
 

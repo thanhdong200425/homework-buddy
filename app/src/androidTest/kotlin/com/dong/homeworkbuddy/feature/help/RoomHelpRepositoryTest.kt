@@ -12,6 +12,8 @@ import com.dong.homeworkbuddy.core.ai.ReadQuestion
 import com.dong.homeworkbuddy.core.ai.ReadResult
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.data.AppDatabase
+import com.dong.homeworkbuddy.core.sync.item
+import com.dong.homeworkbuddy.core.sync.lesson
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.check.AttemptSource
 import com.dong.homeworkbuddy.feature.check.HelpReason
@@ -19,6 +21,8 @@ import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.check.PhotoKind
 import com.dong.homeworkbuddy.feature.check.QuestionStatus
 import com.dong.homeworkbuddy.feature.check.RoomCheckRepository
+import com.dong.homeworkbuddy.feature.review.LessonStatus
+import com.dong.homeworkbuddy.feature.review.RoomLessonRepository
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -85,6 +89,8 @@ class RoomHelpRepositoryTest {
                 resolvedAt = null,
                 parentNote = "",
                 seenByKid = false,
+                reviewItemId = null,
+                reviewSessionId = null,
             ),
             created,
         )
@@ -310,6 +316,62 @@ class RoomHelpRepositoryTest {
         assertEquals("Đúng rồi!", unseen[0].request.parentNote)
         assertNull(unseen[1].question)
         assertFalse(stillOpen.id in unseen.map { it.request.id })
+    }
+
+    @Test
+    fun unseenResolved_reviewExplain_showsOnlyWrittenExplanations_withTheReviewCard() = runTest {
+        val kid = kid()
+        val lessons = RoomLessonRepository(db, filesDir, clock)
+        db.lessonDao().insert(lesson(status = LessonStatus.READY).copy(profileId = kid.id))
+        db.reviewItemDao().insertAll(
+            listOf("i1", "i2", "i3").mapIndexed { index, id ->
+                item(id, position = index).copy(profileId = kid.id, question = "Hỏi $id", answer = "Đáp $id")
+            },
+        )
+        val asked = mutableListOf<String>()
+        for ((index, itemId) in listOf("i1", "i2", "i3", "gone").withIndex()) {
+            assertEquals(AppResult.Ok(Unit), lessons.requestExplain(kid.id, "rs1", itemId, at("08:0$index:00Z")))
+            asked += db.helpRequestDao().openReviewExplain(itemId)!!.id
+        }
+        val pageRequest = repo.create(kid.id, null, null, HelpReason.KID_ASKED, at("08:30:00Z"))
+        // WRITTEN, IN_PERSON (""), only spaces, and WRITTEN for an item that is gone now.
+        repo.resolve(asked[0], "Voi con thích đôi sừng của hươu.", at("09:00:00Z"))
+        repo.resolve(asked[1], "", at("09:01:00Z"))
+        repo.resolve(asked[2], "   ", at("09:02:00Z"))
+        repo.resolve(asked[3], "Em đọc lại đoạn 2 nhé.", at("09:03:00Z"))
+        // A request of another reason with an empty note still shows, as before.
+        repo.resolve(pageRequest.id, "", at("09:04:00Z"))
+
+        val unseen = repo.unseenResolved(kid.id)
+
+        assertEquals(listOf(asked[0], asked[3], pageRequest.id), unseen.map { it.request.id })
+        val written = unseen[0]
+        assertEquals(HelpReason.REVIEW_EXPLAIN, written.request.reason)
+        assertEquals("i1", written.request.reviewItemId)
+        assertEquals("rs1", written.request.reviewSessionId)
+        assertNull(written.request.sessionId)
+        assertNull(written.question)
+        assertEquals(ReviewHelpInfo("Hỏi i1", "Đáp i1"), written.review)
+        assertEquals("Voi con thích đôi sừng của hươu.", written.request.parentNote)
+        assertTrue(written.answerPhotos.isEmpty())
+        assertNull(unseen[1].review)
+        assertNull(unseen[2].review)
+
+        // The child sees them once. The IN_PERSON ones never show and stay unseen.
+        repo.markSeen(unseen.map { it.request.id })
+        assertTrue(repo.unseenResolved(kid.id).isEmpty())
+        assertFalse(repo.get(asked[1])!!.seenByKid)
+    }
+
+    @Test
+    fun open_includesReviewExplainRequests_parentModeFiltersThem() = runTest {
+        val kid = kid()
+        RoomLessonRepository(db, filesDir, clock).requestExplain(kid.id, "rs1", "i1", at("08:00:00Z"))
+
+        val open = repo.open().single()
+
+        assertEquals(HelpReason.REVIEW_EXPLAIN, open.reason)
+        assertEquals("i1", open.reviewItemId)
     }
 
     @Test

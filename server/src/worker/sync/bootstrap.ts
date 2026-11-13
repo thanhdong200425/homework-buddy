@@ -86,6 +86,8 @@ function toItemDto(r: ReviewItemRow): ReviewItemDto {
     dueDate: r.dueDate === null ? null : epochDay(r.dueDate),
     lastResultCorrect: r.lastResultCorrect,
     createdOrder: r.createdOrder,
+    // SIMILAR items: the root item of the group (CONTRACT.md §16). The tablet's review picks one card per group.
+    similarOf: r.similarOf,
   };
 }
 

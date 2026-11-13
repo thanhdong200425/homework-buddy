@@ -16,7 +16,8 @@ class ReviewSchedulerTest {
         dueDate: LocalDate? = null,
         lastResultCorrect: Boolean? = null,
         createdOrder: Long = 0,
-    ) = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder)
+        similarOf: String? = null,
+    ) = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder, similarOf)
 
     private fun ids(cards: List<ReviewCard>) = cards.map { it.id }
 
@@ -92,6 +93,148 @@ class ReviewSchedulerTest {
         val cards = listOf(card("due-nov-12", dueDate = LocalDate.of(2026, 11, 12), lastResultCorrect = true))
 
         assertEquals(listOf("due-nov-12"), ids(ReviewScheduler.pick(cards, clock.today())))
+    }
+
+    // ---------- Group rule (similar questions, server/CONTRACT.md §16.1) ----------
+
+    @Test
+    fun groupHasTheRootAndItsSimilarCards() {
+        assertEquals("root", card("root").group)
+        assertEquals("root", card("sim", similarOf = "root").group)
+    }
+
+    @Test
+    fun pickTakesAtMostOneCardOfAGroup_theFirstInSessionOrder() {
+        val cards = listOf(
+            card("root", createdOrder = 1),
+            card("sim-1", createdOrder = 2, similarOf = "root"),
+            card("other", createdOrder = 3),
+            card("sim-2", createdOrder = 4, similarOf = "root"),
+        )
+
+        assertEquals(listOf("root", "other"), ids(ReviewScheduler.pick(cards, today)))
+    }
+
+    @Test
+    fun pickGroupKeepsTheOrder_aWrongSimilarCardComesBeforeTheNewRoot() {
+        val cards = listOf(
+            card("new-a", createdOrder = 1),
+            card("root", createdOrder = 2),
+            card("sim", dueDate = today, lastResultCorrect = false, createdOrder = 3, similarOf = "root"),
+            card("new-b", createdOrder = 4),
+        )
+
+        // "sim" is first (wrong last time). Its root is left out, and the other cards keep their order.
+        assertEquals(listOf("sim", "new-a", "new-b"), ids(ReviewScheduler.pick(cards, today)))
+    }
+
+    @Test
+    fun pickGroupRuleDoesNotUseUpTheMax() {
+        val cards = listOf(
+            card("root", createdOrder = 1),
+            card("sim-1", createdOrder = 2, similarOf = "root"),
+            card("sim-2", createdOrder = 3, similarOf = "root"),
+        ) + (1..5).map { card("single-$it", createdOrder = 10L + it) }
+
+        assertEquals(
+            listOf("root", "single-1", "single-2", "single-3", "single-4"),
+            ids(ReviewScheduler.pick(cards, today, max = 5)),
+        )
+    }
+
+    @Test
+    fun pickLeavesOutACardWhenAnotherCardOfItsGroupWasAnsweredToday() {
+        // This morning the child answered "root" right (now due in 3 days, so not due).
+        val cards = listOf(
+            card("root", box = 2, dueDate = today.plusDays(3), lastResultCorrect = true, createdOrder = 1),
+            card("sim", createdOrder = 2, similarOf = "root"),
+            card("single", createdOrder = 3),
+        )
+
+        assertEquals(listOf("single"), ids(ReviewScheduler.pick(cards, today, answeredToday = setOf("root"))))
+        // Tomorrow the similar card comes.
+        assertEquals(listOf("sim", "single"), ids(ReviewScheduler.pick(cards, today.plusDays(1))))
+    }
+
+    @Test
+    fun pickLeavesOutTheRootWhenASimilarCardWasAnsweredToday() {
+        val cards = listOf(
+            card("root", createdOrder = 1),
+            card(
+                "sim-1",
+                box = 2,
+                dueDate = today.plusDays(3),
+                lastResultCorrect = true,
+                createdOrder = 2,
+                similarOf = "root",
+            ),
+            card("sim-2", createdOrder = 3, similarOf = "root"),
+        )
+
+        assertTrue(ReviewScheduler.pick(cards, today, answeredToday = setOf("sim-1")).isEmpty())
+    }
+
+    @Test
+    fun pickKeepsACardWhoseOwnAnswerIsTheOnlyOneToday() {
+        // NOT_GRADED keeps the schedule, so "root" is still new. Only its own answer is from today.
+        val cards = listOf(
+            card("root", createdOrder = 1),
+            card("sim", createdOrder = 2, similarOf = "root"),
+        )
+
+        assertEquals(listOf("root"), ids(ReviewScheduler.pick(cards, today, answeredToday = setOf("root"))))
+    }
+
+    @Test
+    fun pickSingleCardsDoNotChangeWithAnswersToday() {
+        val cards = listOf(
+            card("wrong", dueDate = today, lastResultCorrect = false, createdOrder = 3),
+            card("new", createdOrder = 1),
+            card("due", box = 2, dueDate = today.minusDays(1), lastResultCorrect = true, createdOrder = 2),
+        )
+
+        val withAnswers = ReviewScheduler.pick(cards, today, answeredToday = setOf("wrong", "new", "due", "gone"))
+
+        assertEquals(ids(ReviewScheduler.pick(cards, today)), ids(withAnswers))
+        assertEquals(listOf("wrong", "new", "due"), ids(withAnswers))
+    }
+
+    @Test
+    fun pickIgnoresAnAnsweredIdThatIsNotInTheList() {
+        // A similar card whose root is not in the list (for example the root was deleted).
+        val cards = listOf(card("sim", similarOf = "gone-root"))
+
+        assertEquals(listOf("sim"), ids(ReviewScheduler.pick(cards, today, answeredToday = setOf("gone-root"))))
+    }
+
+    @Test
+    fun availableIsWhatPickCanGive_soTheButtonCountAgrees() {
+        val cards = listOf(
+            card("root", createdOrder = 1),
+            card("sim-1", createdOrder = 2, similarOf = "root"),
+            card("sim-2", createdOrder = 3, similarOf = "root"),
+            card("done-root", box = 2, dueDate = today.plusDays(3), lastResultCorrect = true, createdOrder = 4),
+            card("done-sim", createdOrder = 5, similarOf = "done-root"),
+            card("single", createdOrder = 6),
+            card("future", box = 3, dueDate = today.plusDays(7), lastResultCorrect = true, createdOrder = 7),
+        )
+        val answered = setOf("done-root")
+
+        val available = ReviewScheduler.available(cards, today, answered)
+
+        // 7 cards, but only "root" and "single": the button says 2, and the session shows these 2.
+        assertEquals(listOf("root", "single"), ids(available))
+        assertEquals(ids(available), ids(ReviewScheduler.pick(cards, today, max = 5, answeredToday = answered)))
+        assertEquals(listOf("root"), ids(ReviewScheduler.pick(cards, today, max = 1, answeredToday = answered)))
+        // Only the similar card of an answered group is left: the count is 0, never "1" then "nothing due".
+        assertTrue(ReviewScheduler.available(listOf(cards[3], cards[4]), today, answered).isEmpty())
+    }
+
+    @Test
+    fun nextKeepsSimilarOf() {
+        val next = ReviewScheduler.next(card("sim", similarOf = "root"), correct = true, today = today)
+
+        assertEquals("root", next.similarOf)
     }
 
     @Test

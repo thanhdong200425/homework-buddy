@@ -56,13 +56,15 @@ export async function addQuestion(db: Db, id: string, o: { type: string; label: 
 export async function addHelp(
   db: Db,
   id: string,
-  o: { profileId: string; questionId: string | null; reason?: string; status?: string },
+  o: { profileId: string; questionId: string | null; reason?: string; status?: string; reviewItemId?: string | null },
 ) {
   await db.insert(helpRequests).values({
     id,
     profileId: o.profileId,
-    sessionId: "s1",
+    // A REVIEW_EXPLAIN request has no check session (CONTRACT.md §16.2).
+    sessionId: o.reviewItemId ? null : "s1",
     questionId: o.questionId,
+    reviewItemId: o.reviewItemId ?? null,
     reason: o.reason ?? "KID_ASKED",
     status: o.status ?? "OPEN",
     createdAt: new Date("2026-11-12T03:00:00Z"),
@@ -74,12 +76,12 @@ export async function addHelp(
 export async function addLesson(
   db: Db,
   id: string,
-  o: { profileId: string; status: string; title?: string; extracted?: boolean; reviewedAt?: Date | null },
+  o: { profileId: string; status: string; title?: string; extracted?: boolean; reviewedAt?: Date | null; subject?: string },
 ) {
   await db.insert(lessons).values({
     id,
     profileId: o.profileId,
-    subject: "TIENG_VIET",
+    subject: o.subject ?? "TIENG_VIET",
     title: o.title ?? "Bài 5: Mùa thu",
     sourceText: "Text of the book page",
     status: o.status,

@@ -1,5 +1,6 @@
 package com.dong.homeworkbuddy.feature.review
 
+import android.util.Log
 import androidx.room3.withReadTransaction
 import androidx.room3.withWriteTransaction
 import com.dong.homeworkbuddy.core.ai.LessonExtract
@@ -8,14 +9,17 @@ import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.data.AppDatabase
+import com.dong.homeworkbuddy.core.data.entities.HelpRequestEntity
 import com.dong.homeworkbuddy.core.data.entities.LessonEntity
 import com.dong.homeworkbuddy.core.data.entities.LessonPageEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewAttemptEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewSessionEntity
 import com.dong.homeworkbuddy.core.time.AppClock
+import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.check.toKidProfile
+import com.dong.homeworkbuddy.feature.help.HelpStatus
 import com.dong.homeworkbuddy.feature.help.NotifyResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +37,7 @@ import java.util.UUID
  * - A missing id is not an error: reads return null (or an empty list), updates change nothing.
  * - State changes that read and then write are one write transaction.
  *   Why: two taps (or a tap and the Telegram worker) cannot mix their changes.
+ * - v6: [requestExplain] writes a help_requests row (REVIEW_EXPLAIN), because it belongs to a review session.
  * - Files are deleted after the transaction, never inside it.
  *   Why: if the app stops between the two steps, we keep a file without a row (only wasted space),
  *   never a row that points to a missing file (a broken page on the screen).
@@ -266,7 +271,59 @@ class RoomLessonRepository(
         )
     }
 
-    override suspend fun dueCount(profileId: String, today: LocalDate): Int = itemDao.dueCount(profileId, today)
+    /**
+     * The same rule as a session start (ReviewViewModel), so the "Ôn bài" count never promises more.
+     * One read transaction: the items and today's answers come from the same moment.
+     */
+    override suspend fun dueCount(profileId: String, today: LocalDate): Int = db.withReadTransaction {
+        val cards = itemDao.entries(profileId).map { it.item.toItem().toCard() }
+        ReviewScheduler.available(cards, today, itemsAnsweredOn(profileId, today)).size
+    }
+
+    /** From 00:00 of [day] to 00:00 of the next day, both in Vietnam time (AppClock.ZONE). */
+    override suspend fun itemsAnsweredOn(profileId: String, day: LocalDate): Set<String> {
+        val from = day.atStartOfDay(AppClock.ZONE).toInstant()
+        val until = day.plusDays(1).atStartOfDay(AppClock.ZONE).toInstant()
+        return attemptDao.itemIdsAnsweredBetween(profileId, from, until).toSet()
+    }
+
+    /**
+     * A REVIEW_EXPLAIN help request (see HelpRequestDao.insertReviewExplainIfNone for the dedup).
+     * - sessionId and questionId stay null: sessionId has a foreign key to check_sessions.
+     * - Errors are values. The log has only the exception class name, never child text.
+     */
+    override suspend fun requestExplain(
+        profileId: String,
+        sessionId: String,
+        itemId: String,
+        at: Instant,
+    ): AppResult<Unit> = try {
+        db.helpRequestDao().insertReviewExplainIfNone(
+            HelpRequestEntity(
+                id = newId(),
+                profileId = profileId,
+                sessionId = null,
+                questionId = null,
+                reason = HelpReason.REVIEW_EXPLAIN,
+                status = HelpStatus.OPEN,
+                createdAt = at.millis(),
+                notifyResult = null,
+                notifiedAt = null,
+                resolvedAt = null,
+                parentNote = "",
+                seenByKid = false,
+                reviewItemId = itemId,
+                reviewSessionId = sessionId,
+            ),
+        )
+        AppResult.Ok(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val name = e.javaClass.simpleName
+        Log.w(TAG, "Explain request failed: $name")
+        AppResult.Error(AppError.Unexpected(name))
+    }
 
     /** A missing [profileId] fails (foreign key), like CheckRepository.startSession: a session needs a child. */
     override suspend fun startSession(profileId: String, at: Instant): String {
@@ -332,6 +389,8 @@ class RoomLessonRepository(
             dueDate = null,
             lastResultCorrect = null,
             createdOrder = createdOrder,
+            // Only the server makes similar items, and it sends them with LESSON_DECIDED (RoomSyncStore).
+            similarOf = null,
         )
 
     /** Deletes the files, then the lesson folder if it is empty now. Errors are ignored: only space is lost. */
@@ -394,6 +453,7 @@ class RoomLessonRepository(
         dueDate = dueDate,
         lastResultCorrect = lastResultCorrect,
         createdOrder = createdOrder,
+        similarOf = similarOf,
     )
 
     /** Millis only, because the database keeps millis. So a returned value equals the saved one. */
@@ -402,6 +462,7 @@ class RoomLessonRepository(
     private fun newId(): String = UUID.randomUUID().toString()
 
     private companion object {
+        const val TAG = "LessonRepository"
         const val LESSONS_DIR = "lessons"
         const val SAVE_PAGE_ERROR = "cannot save page"
         const val CREATED_ORDER_STEP = 1000L

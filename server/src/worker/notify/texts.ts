@@ -14,8 +14,7 @@ export function helpMessage(nickname: string, subject: string, label: string): s
  */
 export function lessonReviewMessage(nickname: string, title: string): string {
   const name = shortName(nickname);
-  // Kotlin `\s` (Java regex) is ASCII whitespace only, so this is not the JS `\s`.
-  const shown = title.trim().replace(/[ \t\n\x0B\f\r]+/g, " ").slice(0, MAX_TITLE_LENGTH);
+  const shown = shortTitle(title);
   return shown === ""
     ? `📚 Bé ${name} vừa thêm một bài mới. Mở tablet → Chế độ anh/chị để duyệt.`
     : `📚 Bé ${name} vừa thêm bài "${shown}". Mở tablet → Chế độ anh/chị để duyệt.`;
@@ -37,6 +36,47 @@ export function pageHelpMessage(nickname: string, reason: string): string {
  */
 export function rewardUsedMessage(nickname: string, emoji: string, title: string): string {
   return `🎁 Bé ${shortName(nickname)} vừa dùng phần thưởng: ${emoji} ${title.trim().slice(0, MAX_TITLE_LENGTH)}`;
+}
+
+/**
+ * Text for a "Nhờ anh/chị giải thích" request from a review session (CONTRACT.md §16.3). Worker-only.
+ * - Only the nickname, the lesson subject and the printed lesson title. No question text, no child text.
+ * - No title → only the subject. The lesson is unknown (the item is not on the server) → no brackets.
+ */
+export function reviewExplainMessage(nickname: string, lesson: { subject: string; title: string } | null): string {
+  const start = `🙋 Bé ${shortName(nickname)} nhờ anh/chị giải thích 1 câu ôn bài`;
+  if (lesson === null) return `${start}.`;
+  const subject = lessonSubjectName(lesson.subject);
+  const title = shortTitle(lesson.title);
+  return title === "" ? `${start} (${subject}).` : `${start} (${subject}, "${title}").`;
+}
+
+/** The Vietnamese name of a lesson subject (copy of ui/SubjectLabel.kt, the same names as the web). */
+export function lessonSubjectName(subject: string): string {
+  switch (subject) {
+    case "TIENG_VIET":
+      return "Tiếng Việt";
+    case "TOAN":
+      return "Toán";
+    case "TU_NHIEN_XA_HOI":
+      return "Tự nhiên và Xã hội";
+    case "KHOA_HOC":
+      return "Khoa học";
+    case "LICH_SU_DIA_LI":
+      return "Lịch sử và Địa lí";
+    case "DAO_DUC":
+      return "Đạo đức";
+    case "TIENG_ANH":
+      return "Tiếng Anh";
+    default:
+      return "Khác"; // KHAC
+  }
+}
+
+/** A lesson title on one line, at most 80 characters. */
+function shortTitle(title: string): string {
+  // Kotlin `\s` (Java regex) is ASCII whitespace only, so this is not the JS `\s`.
+  return title.trim().replace(/[ \t\n\x0B\f\r]+/g, " ").slice(0, MAX_TITLE_LENGTH);
 }
 
 /** The sample nicknames start with "Bé" ("Bé lớp 2"); do not write "Bé Bé lớp 2". */

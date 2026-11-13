@@ -269,6 +269,30 @@ describe("session list and overview", () => {
       { id: "p2", nickname: "Na", grade: 4, last_session_at: vn("2026-11-10T09:00:00").toISOString(), pending_lessons: 0, open_help: 0 },
     ]);
   });
+
+  it("REVIEW_EXPLAIN requests (CONTRACT §16): an open one counts as open help, never as 'cannot grade' or 'unreadable'", async () => {
+    const before = await kidStats(db, "p1", 8, NOW);
+    const explain = (id: string, status: string) => ({
+      id,
+      profileId: "p1",
+      sessionId: null,
+      questionId: null,
+      reviewItemId: "I1",
+      reviewSessionId: "r1",
+      reason: "REVIEW_EXPLAIN",
+      status,
+      createdAt: vn("2026-11-11T20:10:00"),
+      seenByKid: false,
+      note: status === "RESOLVED" ? "Giải thích" : null,
+      ...SRC,
+    });
+    await db.insert(s.helpRequests).values([explain("hx1", "OPEN"), explain("hx2", "RESOLVED")]);
+
+    const after = await kidStats(db, "p1", 8, NOW);
+    expect(after.reliability).toEqual(before.reliability);
+    expect(after.weekly).toEqual(before.weekly);
+    expect((await overviewRows(db)).find((r) => r.id === "p1")?.open_help).toBe(3);
+  });
 });
 
 describe("AI usage", () => {

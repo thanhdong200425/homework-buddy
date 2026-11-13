@@ -52,7 +52,7 @@ data class ReviewItemEntity(
     val hint: String,
     val criteria: String,
     val sourceQuote: String,
-    // Saved by name: "BOOK", "GENERATED" or "PARENT".
+    // Saved by name: "BOOK", "GENERATED", "PARENT" or "SIMILAR".
     val origin: ReviewOrigin,
     // Leitner box 1..3. Drafts have 1.
     val box: Int,
@@ -62,4 +62,8 @@ data class ReviewItemEntity(
     val lastResultCorrect: Boolean?,
     // A smaller number means an older card. Drafts have 0: approve() sets the real value.
     val createdOrder: Long,
+    // v6. SIMILAR items: the id of the item it was made from (the root of its group). Else null.
+    // Only the server sets it (pull, bootstrap). No foreign key: the server already checked it.
+    // Last column, because MIGRATION_5_6 adds it at the end of the table.
+    val similarOf: String?,
 )

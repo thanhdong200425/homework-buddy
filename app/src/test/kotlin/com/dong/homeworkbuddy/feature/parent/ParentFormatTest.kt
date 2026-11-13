@@ -1,10 +1,19 @@
 package com.dong.homeworkbuddy.feature.parent
 
+import com.dong.homeworkbuddy.feature.check.HelpReason
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 
 class ParentFormatTest {
+    @Test
+    fun reasonText_hasATextForEveryReason() {
+        assertEquals("Em nhờ giải thích 1 câu ôn bài", reasonText(HelpReason.REVIEW_EXPLAIN))
+        assertEquals("App không chấm được", reasonText(HelpReason.CANNOT_GRADE))
+        assertTrue(HelpReason.entries.all { reasonText(it).isNotBlank() })
+    }
+
     @Test
     fun formatUsd_roundsToCents() {
         assertEquals("$0.00", formatUsd(0))

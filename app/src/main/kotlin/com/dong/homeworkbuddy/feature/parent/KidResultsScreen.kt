@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Card
@@ -38,6 +39,7 @@ import com.dong.homeworkbuddy.feature.check.QuestionStatus
 import com.dong.homeworkbuddy.feature.help.HelpRequest
 import com.dong.homeworkbuddy.feature.help.HelpRequestDetail
 import com.dong.homeworkbuddy.feature.help.HelpStatus
+import com.dong.homeworkbuddy.feature.help.ReviewHelpInfo
 import com.dong.homeworkbuddy.ui.SpeakButton
 import com.dong.homeworkbuddy.ui.Speaker
 import com.dong.homeworkbuddy.ui.rememberSpeaker
@@ -49,6 +51,7 @@ import java.io.File
 import java.time.Instant
 
 private const val TITLE = "Anh/chị đã xem bài của em"
+private const val EXPLAIN_LABEL = "Câu ôn bài"
 
 /**
  * "Anh/chị đã xem": the answers the older sibling gave since the child's last visit.
@@ -81,7 +84,12 @@ fun KidResultsScreen(results: List<HelpRequestDetail>?, onContinue: () -> Unit, 
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
-                    items(results, key = { it.request.id }) { ResultCard(it, speaker) }
+                    // An explanation is longer text: its card uses the whole row, so nothing is cut.
+                    items(
+                        results,
+                        key = { it.request.id },
+                        span = { if (it.isExplain()) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
+                    ) { ResultCard(it, speaker) }
                 }
             }
         }
@@ -109,8 +117,15 @@ private fun resultLook(question: CheckQuestion?): ResultLook {
     }
 }
 
+/** A "Nhờ anh/chị giải thích" answer (review session), not a homework check result. */
+private fun HelpRequestDetail.isExplain(): Boolean = request.reason == HelpReason.REVIEW_EXPLAIN
+
 @Composable
 private fun ResultCard(result: HelpRequestDetail, speaker: Speaker) {
+    if (result.isExplain()) {
+        ExplainCard(result, speaker)
+        return
+    }
     val question = result.question
     val look = resultLook(question)
     val label = question?.label ?: "Trang bài của em"
@@ -169,31 +184,102 @@ private fun ResultCard(result: HelpRequestDetail, speaker: Speaker) {
     }
 }
 
+/**
+ * The parent's written explanation of a review card ("Nhờ anh/chị giải thích", server/CONTRACT.md §16).
+ * The list has only requests with a note (HelpRequestDao.unseenResolved), so the note is never empty here.
+ * [HelpRequestDetail.review] is null when the item is gone: then only the note shows.
+ */
+@Composable
+private fun ExplainCard(result: HelpRequestDetail, speaker: Speaker) {
+    val review = result.review
+    val question = review?.question?.trim().orEmpty()
+    val answer = review?.answer?.trim().orEmpty()
+    val note = result.request.parentNote.trim()
+    val title = if (question.isEmpty()) EXPLAIN_LABEL else "$EXPLAIN_LABEL: $question"
+    val spoken = buildString {
+        append(title).append(". ")
+        if (answer.isNotEmpty()) append("Đáp án: ").append(answer).append(". ")
+        append("Anh/chị giải thích: ").append(note)
+    }
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // The emoji and 🔊 are in the top row, so the question below gets the whole width and is never cut.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("🙋", fontSize = 48.sp)
+                Text(EXPLAIN_LABEL, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                SpeakButton(spoken, speaker)
+            }
+            if (question.isNotEmpty()) Text(question, style = MaterialTheme.typography.headlineSmall)
+            if (answer.isNotEmpty()) Text("Đáp án: $answer", style = MaterialTheme.typography.titleLarge)
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "💬 Anh/chị giải thích:",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(note, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Start)
+                }
+            }
+        }
+    }
+}
+
 // ---------- Previews ----------
 
 private val PREVIEW_AT: Instant = Instant.parse("2026-11-11T09:20:00Z")
 private val PREVIEW_KID = KidProfile("p1", "Bé lớp 2", 2)
 
+private fun previewRequest(id: String, questionId: String?, reason: HelpReason, note: String) = HelpRequest(
+    id = id,
+    profileId = PREVIEW_KID.id,
+    sessionId = if (reason == HelpReason.REVIEW_EXPLAIN) null else "s1",
+    questionId = questionId,
+    reason = reason,
+    status = HelpStatus.RESOLVED,
+    createdAt = PREVIEW_AT,
+    notifyResult = null,
+    notifiedAt = null,
+    resolvedAt = PREVIEW_AT.plusSeconds(3_600),
+    parentNote = note,
+    seenByKid = false,
+    reviewItemId = if (reason == HelpReason.REVIEW_EXPLAIN) "i1" else null,
+    reviewSessionId = if (reason == HelpReason.REVIEW_EXPLAIN) "rs1" else null,
+)
+
 private fun previewResult(id: String, question: CheckQuestion?, note: String) = HelpRequestDetail(
-    request = HelpRequest(
-        id = id,
-        profileId = PREVIEW_KID.id,
-        sessionId = "s1",
-        questionId = question?.id,
-        reason = HelpReason.TOO_MANY_TRIES,
-        status = HelpStatus.RESOLVED,
-        createdAt = PREVIEW_AT,
-        notifyResult = null,
-        notifiedAt = null,
-        resolvedAt = PREVIEW_AT.plusSeconds(3_600),
-        parentNote = note,
-        seenByKid = false,
-    ),
+    request = previewRequest(id, question?.id, HelpReason.TOO_MANY_TRIES, note),
     profile = PREVIEW_KID,
     question = question,
     answerPhotos = listOf(File("/preview/a1.jpg")),
     fixPhoto = null,
     attempts = emptyList(),
+    review = null,
+)
+
+private fun previewExplain(id: String, review: ReviewHelpInfo?, note: String) = HelpRequestDetail(
+    request = previewRequest(id, null, HelpReason.REVIEW_EXPLAIN, note),
+    profile = PREVIEW_KID,
+    question = null,
+    answerPhotos = emptyList(),
+    fixPhoto = null,
+    attempts = emptyList(),
+    review = review,
+)
+
+private val PREVIEW_EXPLAIN = previewExplain(
+    "h4",
+    ReviewHelpInfo("Vì sao voi con muốn mình giống bạn hươu?", "Vì voi con thấy hươu có đôi sừng đẹp."),
+    "Voi con thích đôi sừng của hươu nên muốn có sừng giống bạn. Cuối bài voi con hiểu mình đẹp nhất " +
+        "khi là chính mình.",
 )
 
 private fun previewQuestion(id: String, label: String, answer: String, status: QuestionStatus) = CheckQuestion(
@@ -231,7 +317,20 @@ private fun KidResultsPreview() {
                     "Em đọc lại đoạn 2 nhé, thỏ đã làm gì?",
                 ),
                 previewResult("h3", null, "Ảnh hơi mờ, lần sau em chụp gần hơn nhé."),
+                PREVIEW_EXPLAIN,
             ),
+            onContinue = {},
+        )
+    }
+}
+
+/** Only explanations of review cards. The second one has no item any more (its lesson was deleted). */
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun KidResultsExplainPreview() {
+    HomeworkBuddyTheme {
+        KidResultsScreen(
+            results = listOf(PREVIEW_EXPLAIN, previewExplain("h5", null, "Em đọc lại đoạn 2 của bài nhé.")),
             onContinue = {},
         )
     }

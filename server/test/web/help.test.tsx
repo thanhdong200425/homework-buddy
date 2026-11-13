@@ -56,11 +56,13 @@ function helpDetail(options: { type?: "ARITHMETIC" | "READING"; mathKind?: Kind 
       questionPatch: null,
       decidedBy: null,
       resolvedAt: null,
+      review: null,
     },
     grade: 2,
     question: options.pageLevel ? null : question(type),
     photos: [{ id: "ph1", kind: "ANSWER", url: "/api/web/photos/ph1" }],
     mathCheck: mathKind === null || options.pageLevel ? null : { kind: mathKind, expected: mathKind === "INCORRECT" ? "63" : null, line: "36 + 27 = 53" },
+    review: null,
   };
 }
 

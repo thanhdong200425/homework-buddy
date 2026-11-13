@@ -65,6 +65,62 @@ class SyncApiTest {
         assertFalse(items[0].jsonObject.containsKey("id"))
         assertEquals("srv-1", items[1].jsonObject["id"]!!.jsonPrimitive.content)
         assertEquals("PARENT", items[0].jsonObject["origin"]!!.jsonPrimitive.content)
+        // zod: similarOf is optional, not nullable. The tablet never sets it, so the key is never there.
+        assertTrue(items.none { it.jsonObject.containsKey("similarOf") })
+        assertEquals(
+            setOf("question", "answer", "hint", "criteria", "sourceQuote", "origin"),
+            items[0].jsonObject.keys,
+        )
+    }
+
+    @Test
+    fun decisionItemWritesSimilarOfOnlyWhenSet() {
+        val item = DecisionItem("n1", "Hỏi", "Đáp", "", "", "", ReviewOrigin.SIMILAR, similarOf = "root-1")
+
+        val withValue = Json.parseToJsonElement(SyncJson.encodeToString(DecisionItem.serializer(), item)).jsonObject
+        val without = Json.parseToJsonElement(
+            SyncJson.encodeToString(DecisionItem.serializer(), item.copy(similarOf = null)),
+        ).jsonObject
+
+        assertEquals(JsonPrimitive("root-1"), withValue["similarOf"])
+        assertEquals(JsonPrimitive("SIMILAR"), withValue["origin"])
+        // SyncJson has explicitNulls = true, but @EncodeDefault(NEVER) still leaves a null out.
+        assertFalse(without.containsKey("similarOf"))
+    }
+
+    @Test
+    fun reviewItemReadsSimilarOf_missingOrNullIsNoGroup() {
+        val base = """"lessonId":"l1","profileId":"p1","position":0,"question":"Q","answer":"A","hint":"",
+            "criteria":"","sourceQuote":"","box":1,"dueDate":null,"lastResultCorrect":null,"createdOrder":5"""
+
+        val old = SyncJson.decodeFromString(ReviewItemDto.serializer(), """{"id":"i1",$base,"origin":"BOOK"}""")
+        val nullValue = SyncJson.decodeFromString(
+            ReviewItemDto.serializer(),
+            """{"id":"i2",$base,"origin":"PARENT","similarOf":null}""",
+        )
+        val similar = SyncJson.decodeFromString(
+            ReviewItemDto.serializer(),
+            """{"id":"i3",$base,"origin":"SIMILAR","similarOf":"i1"}""",
+        )
+
+        // A change_feed row from before §16 has no similarOf key.
+        assertNull(old.similarOf)
+        assertNull(nullValue.similarOf)
+        assertEquals(ReviewOrigin.SIMILAR, similar.origin)
+        assertEquals("i1", similar.similarOf)
+    }
+
+    @Test
+    fun reviewItemEntityKeepsSimilarOf_forLessonDecidedAndBootstrap() {
+        val dto =
+            ReviewItemDto("i3", "l1", "p-dto", 1, "Q", "A", "H", "C", "S", ReviewOrigin.SIMILAR, 1, null, null, 7, "i1")
+
+        val entity = dto.toEntity(profileId = "p-lesson")
+
+        assertEquals("i1", entity.similarOf)
+        assertEquals(ReviewOrigin.SIMILAR, entity.origin)
+        assertEquals("p-lesson", entity.profileId)
+        assertNull(dto.copy(similarOf = null).toEntity("p-lesson").similarOf)
     }
 
     @Test
@@ -145,7 +201,10 @@ class SyncApiTest {
                 "lessonId":"l1","status":"READY","title":"Bài 1","subject":"TOAN","reviewedAt":1000,
                 "items":[{"id":"i1","lessonId":"l1","profileId":"p1","position":0,"question":"Q","answer":"A",
                   "hint":"","criteria":"","sourceQuote":"","origin":"GENERATED","box":1,"dueDate":null,
-                  "lastResultCorrect":null,"createdOrder":1000000}]}},
+                  "lastResultCorrect":null,"createdOrder":1000000},
+                  {"id":"i2","lessonId":"l1","profileId":"p1","position":1,"question":"Q2","answer":"A2",
+                  "hint":"","criteria":"","sourceQuote":"","origin":"SIMILAR","box":1,"dueDate":null,
+                  "lastResultCorrect":null,"createdOrder":1000001,"similarOf":"i1"}]}},
               {"seq":12,"decisionId":"00000000-0000-4000-8000-000000000002","change":{"kind":"HELP_RESOLVED",
                 "helpId":"h1","questionId":"q1","note":"","resolvedAt":2000,
                 "questionPatch":{"status":"CORRECT","outcome":"BY_PARENT","messageForKid":"Đúng","hints":[]}}},
@@ -166,7 +225,10 @@ class SyncApiTest {
         val lesson = answer.changes[0].change as Change.LessonDecided
         assertEquals(DecidedStatus.READY, lesson.status)
         assertEquals(Subject.TOAN, lesson.subject)
-        assertNull(lesson.items.single().dueDate)
+        assertNull(lesson.items[0].dueDate)
+        assertNull(lesson.items[0].similarOf)
+        assertEquals(ReviewOrigin.SIMILAR, lesson.items[1].origin)
+        assertEquals("i1", lesson.items[1].similarOf)
         val help = answer.changes[1].change as Change.HelpResolved
         assertEquals(
             QuestionPatch(PatchStatus.CORRECT, Outcome.BY_PARENT, null, null, "Đúng", emptyList()),
@@ -236,6 +298,24 @@ class SyncApiTest {
         assertEquals(42L, answer.cursor)
         // An older server sends no grants field: still a valid answer.
         assertEquals(emptyList<RewardGrantDto>(), answer.grants)
+    }
+
+    @Test
+    fun bootstrapReadsSimilarItems() = runTest {
+        backend.enqueue(
+            """{"profiles":[],"lessons":[],"cursor":6,"items":[
+              {"id":"i1","lessonId":"l1","profileId":"p1","position":0,"question":"Q","answer":"A","hint":"",
+                "criteria":"","sourceQuote":"","origin":"BOOK","box":2,"dueDate":20405,"lastResultCorrect":true,
+                "createdOrder":1,"similarOf":null},
+              {"id":"i2","lessonId":"l1","profileId":"p1","position":1,"question":"Q2","answer":"A2","hint":"",
+                "criteria":"","sourceQuote":"","origin":"SIMILAR","box":1,"dueDate":null,"lastResultCorrect":null,
+                "createdOrder":2,"similarOf":"i1"}]}""",
+        )
+
+        val answer = (api.bootstrap() as AppResult.Ok).value
+
+        assertEquals(listOf(null, "i1"), answer.items.map { it.similarOf })
+        assertEquals(listOf(ReviewOrigin.BOOK, ReviewOrigin.SIMILAR), answer.items.map { it.origin })
     }
 
     @Test

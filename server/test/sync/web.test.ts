@@ -15,7 +15,9 @@ import {
   ReviewSessionDetail,
   SessionList,
   Stats,
+  WebSimilarAnswer,
 } from "../../src/shared/web-api";
+import { runSimilarItem } from "../../src/worker/ai/tasks";
 import { listDevices, revokeDevice } from "../../src/worker/auth/devices";
 import type { Db } from "../../src/worker/db/client";
 import * as s from "../../src/worker/db/schema";
@@ -27,7 +29,7 @@ import { DEVICE, DEVICE_ID, jsonInit, NOW, pushBody, resetDb, room, testDeps, U 
 
 vi.mock("../../src/worker/grading/arithmetic", () => import("./fakes/arithmetic"));
 vi.mock("../../src/worker/stats/streak", () => import("./fakes/streak"));
-vi.mock("../../src/worker/ai/tasks", () => ({ runGrade: vi.fn() }));
+vi.mock("../../src/worker/ai/tasks", () => ({ runGrade: vi.fn(), runSimilarItem: vi.fn() }));
 vi.mock("../../src/worker/notify/telegram", () => ({ messageFor: vi.fn(async () => null), queueNotification: vi.fn() }));
 vi.mock("../../src/worker/auth/devices", () => ({
   listDevices: vi.fn(),
@@ -316,6 +318,182 @@ describe("help requests", () => {
     await db.insert(s.helpRequests).values({ id: "h3", profileId: "p1", sessionId: "s1", questionId: "q1", reason: "KID_ASKED", status: "OPEN", createdAt: NOW, seenByKid: false, srcInstall: "i", srcSeq: 1 });
     await applyDecision(testDeps(db, env), { kind: "help.correct", decisionId: uuid(16), helpId: "h3" }, DEVICE_ID);
     expect((await getAs("/help/h3", HelpDetail)).request.decidedBy).toBe(DEVICE.name);
+  });
+});
+
+describe("similar questions (CONTRACT §16.3)", () => {
+  const SIMILAR = { question: "Cây cần gì để lớn?", answer: "Nước và ánh sáng.", hint: "Em đọc lại câu đầu.", criteria: "Nói được nước." };
+  const usage = { inputTokens: 10, outputTokens: 5, costMicroUsd: 4, durationMs: 100, model: "claude-haiku-5-5" };
+  const body = (over: Record<string, unknown> = {}) => ({
+    taskId: uuid(30),
+    item: { question: " Cây cần gì? ", answer: "Nước ", hint: "", criteria: "", sourceQuote: "Cây cần nước", origin: "BOOK" },
+    avoid: ["Lá màu gì?"],
+    ...over,
+  });
+
+  it("POST /lessons/:id/similar → 200 { item }; runSimilarItem gets the grade, the lesson and the trimmed item", async () => {
+    vi.mocked(runSimilarItem).mockResolvedValueOnce({ ok: true, result: SIMILAR, usage });
+    const res = await call("/lessons/l1/similar", jsonInit("POST", body()));
+    expect(res.status).toBe(200);
+    expect(WebSimilarAnswer.parse(await res.json())).toEqual({ item: SIMILAR });
+    expect(runSimilarItem).toHaveBeenCalledWith(expect.anything(), {
+      taskId: uuid(30),
+      grade: 2,
+      subject: "TU_NHIEN_XA_HOI",
+      lessonTitle: "Cây xanh",
+      lessonText: "Cây cần nước và ánh sáng.",
+      item: { question: "Cây cần gì?", answer: "Nước", hint: "", criteria: "", sourceQuote: "Cây cần nước" },
+      avoid: ["Lá màu gì?"],
+    });
+    // Nothing is saved: the lesson and its draft stay as they are.
+    const detail = await getAs("/lessons/l1", LessonDetail);
+    expect(detail.lesson.status).toBe("PENDING_REVIEW");
+    expect(detail.draft?.items).toEqual(draftItems);
+  });
+
+  it("404 unknown lesson; 409 ALREADY_DECIDED without winner when not PENDING_REVIEW; 400 bad body", async () => {
+    const unknown = await call("/lessons/nope/similar", jsonInit("POST", body()));
+    expect(unknown.status).toBe(404);
+    expect(ErrorBody.parse(await unknown.json()).code).toBe("NOT_FOUND");
+
+    const ready = await call("/lessons/l2/similar", jsonInit("POST", body()));
+    expect(ready.status).toBe(409);
+    const json = (await ready.json()) as Record<string, unknown>;
+    expect(json.code).toBe("ALREADY_DECIDED");
+    expect("winner" in json).toBe(false);
+
+    for (const bad of [body({ taskId: "not-a-uuid" }), body({ avoid: Array(31).fill("x") }), { taskId: uuid(31) }]) {
+      expect((await call("/lessons/l1/similar", jsonInit("POST", bad))).status).toBe(400);
+    }
+    expect((await call("/lessons/l1/similar", jsonInit("POST", body({ item: { ...body().item, answer: "  " } })))).status).toBe(400);
+    expect(runSimilarItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["BUDGET_EXCEEDED", 429],
+    ["AI_BUSY", 503],
+    ["AI_BAD_RESPONSE", 502],
+    ["TASK_RUNNING", 409],
+    ["INVALID_BODY", 400],
+  ] as const)("an AI error %s → status %i with the error envelope", async (code, status) => {
+    vi.mocked(runSimilarItem).mockResolvedValueOnce({ ok: false, code, message: "m" });
+    const res = await call("/lessons/l1/similar", jsonInit("POST", body()));
+    expect(res.status).toBe(status);
+    expect(ErrorBody.parse(await res.json())).toEqual({ code, message: "m" });
+  });
+
+  it("GET /lessons/:id items carry similarOf after an approval with a SIMILAR item", async () => {
+    const items = [
+      draftItems[0],
+      { id: uuid(32), question: "Cây cần gì để sống?", answer: "Nước", hint: "", criteria: "", sourceQuote: "Cây cần nước", origin: "SIMILAR", similarOf: "d1" },
+    ];
+    const res = await call("/lessons/l1/approve", jsonInit("POST", { decisionId: uuid(33), title: "Cây xanh", subject: "TU_NHIEN_XA_HOI", items }));
+    expect(res.status).toBe(200);
+    const detail = await getAs("/lessons/l1", LessonDetail);
+    expect(detail.items.map((i) => [i.id, i.origin, i.similarOf])).toEqual([
+      ["d1", "BOOK", null],
+      [uuid(32), "SIMILAR", "d1"],
+    ]);
+    expect((await getAs("/lessons/l2", LessonDetail)).items[0]?.similarOf).toBeNull();
+  });
+});
+
+describe("explain requests (CONTRACT §16)", () => {
+  /** A REVIEW_EXPLAIN request from the tablet, about ri-1 (lesson l2) in review session rs1. */
+  async function pushExplain(id: string, over: Record<string, unknown> = {}) {
+    const tablet = mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
+    const row = room.help(id, "p1", null, null, {
+      reason: "REVIEW_EXPLAIN",
+      reviewItemId: "ri-1",
+      reviewSessionId: "rs1",
+      createdAt: Date.parse("2026-11-12T02:20:00Z"),
+      ...over,
+    });
+    const res = await tablet.request("/api/device/sync/push", jsonInit("POST", pushBody([U("help_requests", row, 40)])), env, fakeCtx().ctx);
+    expect(res.status).toBe(200);
+  }
+
+  it("GET /help and /help/:id: the review fields for REVIEW_EXPLAIN, null for the other requests", async () => {
+    await pushExplain("hx");
+    const list = await getAs("/help", HelpList);
+    expect(list.requests[0]).toMatchObject({
+      id: "hx",
+      reason: "REVIEW_EXPLAIN",
+      questionLabel: null,
+      questionType: null,
+      review: { lessonTitle: "Bài 2", question: "Q?" },
+    });
+    expect(list.requests.filter((r) => r.id !== "hx").map((r) => r.review)).toEqual([null, null, null]);
+
+    const detail = await getAs("/help/hx", HelpDetail);
+    expect(detail.request).toMatchObject({ id: "hx", sessionId: null, review: { lessonTitle: "Bài 2", question: "Q?" } });
+    expect(detail.question).toBeNull();
+    expect(detail.photos).toEqual([]);
+    expect(detail.mathCheck).toBeNull();
+    expect(detail.review).toEqual({
+      reviewSessionId: "rs1",
+      lessonId: "l2",
+      lessonTitle: "Bài 2",
+      subject: "TIENG_VIET",
+      item: { id: "ri-1", question: "Q?", answer: "A", hint: "", criteria: "", sourceQuote: "", origin: "PARENT" },
+      attempts: [{ answer: "nước", source: "TYPED", verdict: "CORRECT", note: "", at: "2026-11-12T02:01:00.000Z" }],
+    });
+    expect((await getAs("/help/h1", HelpDetail)).review).toBeNull();
+  });
+
+  it("an unknown item: review with nulls and no attempts", async () => {
+    await pushExplain("hx", { reviewItemId: "ri-gone" });
+    const list = await getAs("/help", HelpList);
+    expect(list.requests.find((r) => r.id === "hx")?.review).toEqual({ lessonTitle: null, question: null });
+    const detail = await getAs("/help/hx", HelpDetail);
+    expect(detail.review).toEqual({ reviewSessionId: "rs1", lessonId: null, lessonTitle: null, subject: null, item: null, attempts: [] });
+  });
+
+  it("POST /help/:id/explain: WRITTEN, then 409 with the winner; IN_PERSON; empty WRITTEN → 400; wrong request → 404", async () => {
+    await pushExplain("hx");
+    await pushExplain("hy");
+
+    const blank = await call("/help/hx/explain", jsonInit("POST", { decisionId: uuid(40), mode: "WRITTEN", note: "  " }));
+    expect(blank.status).toBe(400);
+    expect(ErrorBody.parse(await blank.json()).code).toBe("INVALID_BODY");
+
+    const ok = await call("/help/hx/explain", jsonInit("POST", { decisionId: uuid(41), mode: "WRITTEN", note: " Vì cây cần nước. " }));
+    expect(ok.status).toBe(200);
+    const answer = DecisionAnswer.parse(await ok.json());
+    expect(answer.change?.change).toEqual({
+      kind: "HELP_RESOLVED",
+      helpId: "hx",
+      questionId: null,
+      note: "Vì cây cần nước.",
+      resolvedAt: NOW.getTime(),
+      questionPatch: null,
+    });
+    const again = await call("/help/hx/explain", jsonInit("POST", { decisionId: uuid(42), mode: "IN_PERSON", note: "" }));
+    expect(again.status).toBe(409);
+    expect(AlreadyDecidedBody.parse(await again.json()).winner).toEqual(answer.change);
+    const detail = await getAs("/help/hx", HelpDetail);
+    expect(detail.request).toMatchObject({ status: "RESOLVED", verdict: null, questionPatch: null, note: "Vì cây cần nước.", decidedBy: "web" });
+
+    const inPerson = await call("/help/hy/explain", jsonInit("POST", { decisionId: uuid(43), mode: "IN_PERSON", note: "x" }));
+    expect(DecisionAnswer.parse(await inPerson.json()).change?.change).toMatchObject({ helpId: "hy", note: "" });
+
+    expect((await call("/help/h1/explain", jsonInit("POST", { decisionId: uuid(44), mode: "IN_PERSON", note: "" }))).status).toBe(404);
+    expect((await call("/help/hp/explain", jsonInit("POST", { decisionId: uuid(45), mode: "IN_PERSON", note: "" }))).status).toBe(404);
+    expect((await call("/help/hx/explain", jsonInit("POST", { decisionId: uuid(46), mode: "LATER", note: "" }))).status).toBe(400);
+    expect((await call("/help/hx/explain", jsonInit("POST", { decisionId: uuid(47), mode: "WRITTEN", note: "x".repeat(1001) }))).status).toBe(400);
+  });
+
+  it("the old help routes answer 404 for a REVIEW_EXPLAIN request", async () => {
+    await pushExplain("hx");
+    for (const [path, b] of [
+      ["correct", { decisionId: uuid(50) }],
+      ["wrong", { decisionId: uuid(51), note: "" }],
+      ["regrade", { decisionId: uuid(52), answer: "1" }],
+      ["resolve-page", { decisionId: uuid(53), note: "" }],
+    ] as const) {
+      expect((await call(`/help/hx/${path}`, jsonInit("POST", b))).status, path).toBe(404);
+    }
+    expect((await getAs("/help/hx", HelpDetail)).request.status).toBe("OPEN");
   });
 });
 

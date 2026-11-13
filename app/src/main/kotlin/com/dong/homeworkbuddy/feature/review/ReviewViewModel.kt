@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.dong.homeworkbuddy.core.ai.LessonAi
 import com.dong.homeworkbuddy.core.ai.ReviewGrade
 import com.dong.homeworkbuddy.core.ai.ReviewGradeInput
+import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
@@ -34,6 +35,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *   Why: if the child stops in the middle, the cards that are done keep their new due dates.
  * - Actions run one at a time ([mutex]) and check the step first, so a double tap never grades twice.
  * - Nothing throws out of this class. A grading error becomes [ReviewStep.GradeFailed].
+ * - v6: the cards follow the group rule of [ReviewScheduler.available] (similar questions), and a SIMILAR
+ *   card is graded with `similar = true`. Feedback has "Nhờ anh/chị giải thích" ([onAskExplain]).
  */
 class ReviewViewModel(
     private val profileId: String,
@@ -72,9 +75,13 @@ class ReviewViewModel(
 
     private suspend fun start() {
         val profile = repo.profile(profileId) ?: return setStep(ReviewStep.NothingDue)
+        val today = clock.today()
         val entries = repo.entries(profileId)
+        // The v6 group rule needs the items answered today (Vietnam date), also in earlier sessions.
+        val answered = repo.itemsAnsweredOn(profileId, today)
         val byId = entries.associateBy { it.item.id }
-        val picked = ReviewScheduler.pick(entries.map { it.item.toCard() }, clock.today(), ReviewLimits.MAX_CARDS)
+        val cards = entries.map { it.item.toCard() }
+        val picked = ReviewScheduler.pick(cards, today, ReviewLimits.MAX_CARDS, answered)
             .mapNotNull { byId[it.id] }
         if (picked.isEmpty()) {
             // No session row: a day without review must not count for the streak (M4).
@@ -143,6 +150,24 @@ class ReviewViewModel(
         if (state.step is ReviewStep.Feedback) nextCard()
     }
 
+    // ---------- "Nhờ anh/chị giải thích" ----------
+
+    /**
+     * Saves the request, then shows "sent" on the same Feedback step.
+     * - A double tap makes one row: the second action waits for [mutex] and then sees explainRequested.
+     * - No schedule change, no new attempt, and no step change except the flag.
+     * - An error keeps the button (explainRequested stays false). The repository logged the class name.
+     */
+    override fun onAskExplain() = act {
+        val step = state.step as? ReviewStep.Feedback ?: return@act
+        if (step.explainRequested) return@act
+        val sessionId = state.sessionId ?: return@act
+        when (repo.requestExplain(profileId, sessionId, step.itemId, clock.now())) {
+            is AppResult.Ok -> setStep(step.copy(explainRequested = true))
+            is AppResult.Error -> Unit
+        }
+    }
+
     // ---------- Grading ----------
 
     private suspend fun grade(answer: String, source: AnswerSource) {
@@ -160,6 +185,7 @@ class ReviewViewModel(
             criteria = entry.item.criteria,
             sourceQuote = entry.item.sourceQuote,
             answer = answer,
+            similar = entry.item.origin == ReviewOrigin.SIMILAR,
         )
         when (val result = ai.gradeReview(input)) {
             is AppResult.Error -> {

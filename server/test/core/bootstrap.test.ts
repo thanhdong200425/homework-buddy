@@ -7,7 +7,12 @@ import { addLesson, addProfile, freshDb } from "./rows";
 
 const device = { id: "00000000-0000-4000-8000-000000000001", name: "Tab" };
 
-async function addItem(db: Db, id: string, lessonId: string, o: { position: number; dueDate?: string | null }) {
+async function addItem(
+  db: Db,
+  id: string,
+  lessonId: string,
+  o: { position: number; dueDate?: string | null; origin?: string; similarOf?: string | null },
+) {
   await db.insert(reviewItems).values({
     id,
     lessonId,
@@ -18,7 +23,8 @@ async function addItem(db: Db, id: string, lessonId: string, o: { position: numb
     hint: "",
     criteria: "",
     sourceQuote: "quote",
-    origin: "BOOK",
+    origin: o.origin ?? "BOOK",
+    similarOf: o.similarOf ?? null,
     box: 2,
     dueDate: o.dueDate ?? null,
     lastResultCorrect: o.dueDate ? true : null,
@@ -93,11 +99,27 @@ describe("GET /api/device/bootstrap", () => {
       dueDate: Date.UTC(2026, 10, 12) / 86_400_000,
       lastResultCorrect: true,
       createdOrder: 1_700_000_000_000_001,
+      similarOf: null,
     });
     expect(answer.items[0]!.dueDate).toBeNull();
     expect(answer.cursor).toBe(2);
     // No PIN in the answer.
     expect(JSON.stringify(answer)).not.toContain("PIN_SET");
+  });
+
+  it("items carry similarOf: the root id for a SIMILAR item, null for the others (CONTRACT §16)", async () => {
+    await addProfile(db, "kid2", "Bé lớp 2", 2);
+    await addLesson(db, "ready", { profileId: "kid2", status: "READY", reviewedAt: new Date("2026-11-11T12:00:00Z") });
+    await addItem(db, "root", "ready", { position: 0 });
+    await addItem(db, "sim", "ready", { position: 1, origin: "SIMILAR", similarOf: "root" });
+    await addItem(db, "lone", "ready", { position: 2, origin: "SIMILAR" });
+
+    const answer = await get(db);
+    expect(answer.items.map((i) => [i.id, i.origin, i.similarOf])).toEqual([
+      ["root", "BOOK", null],
+      ["sim", "SIMILAR", "root"],
+      ["lone", "SIMILAR", null],
+    ]);
   });
 
   it("answers every reward grant (used and not used), oldest first, with epoch day and epoch millis", async () => {

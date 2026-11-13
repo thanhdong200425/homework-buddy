@@ -293,8 +293,9 @@ async function upsertLessons(tx: Tx, rows: Upsert<"lessons">[], install: string,
 }
 
 /**
- * help_requests: kid columns only. status is written on insert. On update it never changes: the
- * contract allows it only while the server row is OPEN and the tablet says OPEN, which changes nothing.
+ * help_requests: kid columns only (also review_item_id and review_session_id, CONTRACT.md §16).
+ * status is written on insert. On update it never changes: the contract allows it only while the
+ * server row is OPEN and the tablet says OPEN, which changes nothing.
  * The decision columns are never written on update.
  * - Insert of a row that is not OPEN = v1 data (a v2 tablet always pushes a new request as OPEN).
  *   Then v1Decision() fills the decision columns once, from the tablet's row (CONTRACT §6).
@@ -308,6 +309,8 @@ async function upsertHelp(tx: Tx, rows: Upsert<"help_requests">[], install: stri
         profileId: v.profileId,
         sessionId: v.sessionId,
         questionId: v.questionId,
+        reviewItemId: v.reviewItemId ?? null,
+        reviewSessionId: v.reviewSessionId ?? null,
         reason: v.reason,
         status: v.status,
         createdAt: v.createdAt,
@@ -322,6 +325,10 @@ async function upsertHelp(tx: Tx, rows: Upsert<"help_requests">[], install: stri
         profileId: excluded(helpRequests.profileId),
         sessionId: excluded(helpRequests.sessionId),
         questionId: excluded(helpRequests.questionId),
+        // COALESCE: a row from an app before Room v6 has no such keys (null here). It must not clear
+        // a value that a newer app sent. The tablet never changes these columns after the insert.
+        reviewItemId: sql`COALESCE(excluded.review_item_id, ${helpRequests.reviewItemId})`,
+        reviewSessionId: sql`COALESCE(excluded.review_session_id, ${helpRequests.reviewSessionId})`,
         reason: excluded(helpRequests.reason),
         createdAt: excluded(helpRequests.createdAt),
         seenByKid: excluded(helpRequests.seenByKid),
@@ -463,6 +470,8 @@ async function adoptV1Items(tx: Tx, rows: Adoptable[], install: string, now: Dat
         dueDate: item.dueDate,
         lastResultCorrect: item.lastResultCorrect,
         createdOrder: item.createdOrder,
+        // A v1 tablet has no SIMILAR items. A newer app sends the column; keep it when it is there.
+        similarOf: item.similarOf ?? null,
         srcInstall: install,
         srcSeq: seq,
         updatedAt: now,
@@ -503,8 +512,9 @@ async function adoptV1Items(tx: Tx, rows: Adoptable[], install: string, now: Dat
  *   each stored item keeps `position`. The web route sends only the DraftItem fields.
  * - Same fields as the AI task writes (DraftItem in api.ts). The tablet item id stays, so an approval
  *   from this draft keeps the ids that the tablet already has.
- * - origin PARENT cannot be in a v1 draft (v1 drafts come only from the AI). DraftItem allows only
- *   BOOK/GENERATED, so PARENT becomes GENERATED and the web page still works.
+ * - origin PARENT or SIMILAR cannot be in a v1 draft (v1 drafts come only from the AI, and SIMILAR is
+ *   newer than v1). DraftItem allows only BOOK/GENERATED, so anything else becomes GENERATED and the
+ *   web page still works.
  */
 function mergeDraftItems(stored: unknown, items: FullReviewItem[]) {
   type Stored = DraftItem & { position: number };
@@ -520,7 +530,7 @@ function mergeDraftItems(stored: unknown, items: FullReviewItem[]) {
       hint: it.hint,
       criteria: it.criteria,
       sourceQuote: it.sourceQuote,
-      origin: it.origin === "PARENT" ? "GENERATED" : it.origin,
+      origin: it.origin === "BOOK" ? "BOOK" : "GENERATED",
       position: it.position,
     });
   }

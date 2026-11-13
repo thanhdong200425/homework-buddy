@@ -4,11 +4,17 @@
 // - At least 1 item must stay. The contract allows at most 30.
 // - AI items keep their id and origin (BOOK/GENERATED). Added items: origin PARENT, no id.
 // - 409 ALREADY_DECIDED: the tablet decided first → message + reload (the page then shows the result).
+// "Tạo câu tương tự" (CONTRACT.md §16, web only):
+// - The AI makes one new item from an item. It goes below that item (after its earlier similar items).
+// - The new item has origin SIMILAR and similarOf = the id of the root item. Nothing is saved before "Duyệt".
+// - A PARENT root has no id yet, so the browser gives it one (the server keeps a browser id).
+// - While the AI works, "Duyệt" and "Từ chối" are off, so the parent does not approve in the middle.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { z } from "zod";
 import { useNavigate, useParams } from "react-router";
-import { api } from "../api";
+import { api, toApiError } from "../api";
+import type { ApiError } from "../api";
 import type { DecisionItem, ReviewOrigin } from "../../shared/api";
 import type { LessonDetail } from "../../shared/web-api";
 import { decidedByText, formatTimeDate, originText, SUBJECTS, subjectLabel } from "../format";
@@ -22,14 +28,20 @@ type Detail = z.infer<typeof LessonDetail>;
 type Origin = z.infer<typeof ReviewOrigin>;
 
 export const MAX_ITEMS = 30;
+/** WebSimilarRequest allows at most 30 "avoid" questions of at most 1000 characters. */
+const MAX_AVOID = 30;
+const MAX_AVOID_LENGTH = 1000;
 export const MSG_ALREADY_DECIDED = "Bài này đã được xử lý trên tablet";
 const MSG_NEEDS_ITEM = "Bài cần ít nhất 1 câu hỏi có đáp án.";
 const MSG_TOO_MANY = `Một bài chỉ có tối đa ${MAX_ITEMS} câu hỏi.`;
 
-interface EditItem {
-  /** Local key for React (stable while the list changes). */
+export interface EditItem {
+  /** Local key for React (stable while the list changes, never used twice). */
   key: number;
-  /** The DraftItem id from the server. Undefined for an item the parent added. */
+  /**
+   * The DraftItem id from the server. Undefined for an item the parent added, and for a SIMILAR item.
+   * A PARENT item gets a browser id (UUID) when a similar item is made from it.
+   */
   id: string | undefined;
   question: string;
   answer: string;
@@ -37,6 +49,56 @@ interface EditItem {
   criteria: string;
   sourceQuote: string;
   origin: Origin;
+  /** SIMILAR items only: the id of the root item (the item it was made from). */
+  similarOf: string | undefined;
+}
+
+/** The id that a similar item made from [source] points to. Undefined = the source needs an id first. */
+export function rootIdOf(source: EditItem): string | undefined {
+  return source.origin === "SIMILAR" ? (source.similarOf ?? source.id) : source.id;
+}
+
+/**
+ * Puts [item] right after the source item, and after the SIMILAR items of the same root that
+ * directly follow it. When the source is not in the list any more, the item goes to the end.
+ */
+export function insertSimilar(list: readonly EditItem[], sourceKey: number, item: EditItem): EditItem[] {
+  const at = list.findIndex((row) => row.key === sourceKey);
+  if (at < 0) return [...list, item];
+  let end = at + 1;
+  while (end < list.length && list[end]?.origin === "SIMILAR" && list[end]?.similarOf === item.similarOf) end += 1;
+  return [...list.slice(0, end), item, ...list.slice(end)];
+}
+
+/** The other questions on the screen (trimmed, not empty), so the AI does not repeat one. */
+export function avoidList(list: readonly EditItem[], sourceKey: number): string[] {
+  return list
+    .filter((row) => row.key !== sourceKey)
+    .map((row) => row.question.trim())
+    .filter((question) => question !== "")
+    .slice(0, MAX_AVOID)
+    .map((question) => question.slice(0, MAX_AVOID_LENGTH));
+}
+
+/** The text for a failed "Tạo câu tương tự". */
+export function similarErrorText(error: ApiError): string {
+  switch (error.code) {
+    case "AI_BUSY":
+    case "AI_RATE_LIMITED":
+      return "AI đang bận, anh/chị thử lại sau ít phút nhé.";
+    case "AI_REFUSED":
+    case "AI_TRUNCATED":
+    case "AI_BAD_RESPONSE":
+      return "AI chưa tạo được câu hỏi. Anh/chị thử lại hoặc tự viết câu nhé.";
+    default:
+      // BUDGET_EXCEEDED ("Đã hết giới hạn gọi AI…"), network and the rest: the shared texts.
+      return decisionErrorText(error);
+  }
+}
+
+/** The AI needs a question and an answer to make a similar item. */
+function canMakeSimilar(item: EditItem): boolean {
+  return item.question.trim() !== "" && item.answer.trim() !== "";
 }
 
 interface Notice {
@@ -104,6 +166,8 @@ export function toDecisionItems(items: readonly EditItem[]): DecisionItem[] {
         origin: item.origin,
       };
       if (item.id !== undefined) out.id = item.id;
+      // When the root was deleted, the id is not in the list: the server then stores no link.
+      if (item.origin === "SIMILAR" && item.similarOf !== undefined) out.similarOf = item.similarOf;
       return out;
     });
 }
@@ -131,19 +195,40 @@ function LessonEditor({
       criteria: item.criteria,
       sourceQuote: item.sourceQuote,
       origin: item.origin,
+      similarOf: undefined,
     })),
   );
   const [confirmReject, setConfirmReject] = useState(false);
   const { run, busy } = useDecision();
+  // Keys are never used twice, so the per-item state below never moves to another item.
+  const nextKey = useRef(detail.draft?.items.length ?? 0);
+  // Keys of the items whose similar item the AI is making now. The ref also stops a double click.
+  const [generating, setGenerating] = useState<ReadonlySet<number>>(() => new Set());
+  const generatingRef = useRef(new Set<number>());
+  const [similarErrors, setSimilarErrors] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const anyGenerating = generating.size > 0;
+  // Items that are still coming count too, so the list never goes over MAX_ITEMS.
+  const full = items.length + generating.size >= MAX_ITEMS;
 
   const change = (key: number, patch: Partial<EditItem>) =>
     setItems((list) => list.map((item) => (item.key === key ? { ...item, ...patch } : item)));
-  const remove = (key: number) => setItems((list) => list.filter((item) => item.key !== key));
-  const add = () =>
+  const setSimilarError = (key: number, text: string | null) =>
+    setSimilarErrors((old) => {
+      const next = new Map(old);
+      if (text === null) next.delete(key);
+      else next.set(key, text);
+      return next;
+    });
+  const remove = (key: number) => {
+    setItems((list) => list.filter((item) => item.key !== key));
+    setSimilarError(key, null);
+  };
+  const add = () => {
+    const key = nextKey.current++;
     setItems((list) => [
       ...list,
       {
-        key: Math.max(-1, ...list.map((item) => item.key)) + 1,
+        key,
         id: undefined,
         question: "",
         answer: "",
@@ -151,10 +236,65 @@ function LessonEditor({
         criteria: "",
         sourceQuote: "",
         origin: "PARENT",
+        similarOf: undefined,
       },
     ]);
+  };
+
+  async function makeSimilar(sourceKey: number) {
+    const source = items.find((item) => item.key === sourceKey);
+    if (source === undefined || busy || full || generatingRef.current.has(sourceKey) || !canMakeSimilar(source)) return;
+    let root = rootIdOf(source);
+    if (root === undefined) {
+      // A PARENT item has no id yet. Give it one, so the new item can point to it.
+      const id = crypto.randomUUID();
+      root = id;
+      setItems((list) => list.map((item) => (item.key === sourceKey ? { ...item, id } : item)));
+    }
+    const similarOf = root;
+    const clean = trimmed(source);
+    const body = {
+      // A new taskId for each click. The server answers the saved result for the same taskId.
+      taskId: crypto.randomUUID(),
+      item: {
+        question: clean.question,
+        answer: clean.answer,
+        hint: clean.hint,
+        criteria: clean.criteria,
+        sourceQuote: clean.sourceQuote,
+        origin: clean.origin,
+      },
+      avoid: avoidList(items, sourceKey),
+    };
+    generatingRef.current.add(sourceKey);
+    setGenerating(new Set(generatingRef.current));
+    setSimilarError(sourceKey, null);
+    try {
+      const answer = await api.similarItem(lesson.id, body);
+      const item: EditItem = {
+        key: nextKey.current++,
+        id: undefined,
+        question: answer.item.question.trim(),
+        answer: answer.item.answer.trim(),
+        hint: answer.item.hint.trim(),
+        criteria: answer.item.criteria.trim(),
+        sourceQuote: clean.sourceQuote,
+        origin: "SIMILAR",
+        similarOf,
+      };
+      setItems((list) => insertSimilar(list, sourceKey, item));
+    } catch (thrown) {
+      const error = toApiError(thrown);
+      if (error.kind === "already_decided") onAlreadyDecided();
+      else setSimilarError(sourceKey, similarErrorText(error));
+    } finally {
+      generatingRef.current.delete(sourceKey);
+      setGenerating(new Set(generatingRef.current));
+    }
+  }
 
   async function approve() {
+    if (generatingRef.current.size > 0) return;
     const finalItems = toDecisionItems(items);
     if (finalItems.length === 0) {
       onNotice({ tone: "error", text: MSG_NEEDS_ITEM });
@@ -185,6 +325,7 @@ function LessonEditor({
   }
 
   async function reject() {
+    if (generatingRef.current.size > 0) return;
     const outcome = await run("reject", (decisionId) => api.rejectLesson(lesson.id, decisionId));
     setConfirmReject(false);
     if (outcome === null) return;
@@ -204,6 +345,11 @@ function LessonEditor({
 
   const pages = detail.pages.map((page, index) => ({ key: page.id, url: page.url, label: `Trang ${index + 1}` }));
   const dropped = items.filter((item) => item.question.trim() === "" || item.answer.trim() === "").length;
+  // "Tương tự câu N": the current number of each item that has an id.
+  const numberById = new Map<string, number>();
+  items.forEach((item, index) => {
+    if (item.id !== undefined) numberById.set(item.id, index + 1);
+  });
 
   return (
     <>
@@ -264,23 +410,35 @@ function LessonEditor({
               number={index + 1}
               item={item}
               disabled={busy}
+              similarOfNumber={item.similarOf === undefined ? null : (numberById.get(item.similarOf) ?? null)}
+              generating={generating.has(item.key)}
+              canSimilar={!busy && !full && !generating.has(item.key) && canMakeSimilar(item)}
+              similarError={similarErrors.get(item.key) ?? null}
               onChange={(patch) => change(item.key, patch)}
               onDelete={() => remove(item.key)}
+              onSimilar={() => void makeSimilar(item.key)}
+              onCloseSimilarError={() => setSimilarError(item.key, null)}
             />
           ))}
         </div>
-        <button type="button" className="btn btn-wide" onClick={add} disabled={busy || items.length >= MAX_ITEMS}>
+        <button type="button" className="btn btn-wide" onClick={add} disabled={busy || full}>
           + Thêm câu
         </button>
       </Section>
 
       <div className="action-bar">
         {dropped > 0 && <p className="action-note">{dropped} câu thiếu chữ sẽ bị bỏ.</p>}
+        {anyGenerating && <p className="field-help">AI đang tạo câu tương tự. Anh/chị chờ xong rồi duyệt nhé.</p>}
         <div className="action-buttons">
-          <button type="button" className="btn btn-danger-ghost" onClick={() => setConfirmReject(true)} disabled={busy}>
+          <button
+            type="button"
+            className="btn btn-danger-ghost"
+            onClick={() => setConfirmReject(true)}
+            disabled={busy || anyGenerating}
+          >
             Từ chối
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => void approve()} disabled={busy}>
+          <button type="button" className="btn btn-primary" onClick={() => void approve()} disabled={busy || anyGenerating}>
             {busy ? "Đang gửi…" : "Duyệt"}
           </button>
         </div>
@@ -302,30 +460,67 @@ function LessonEditor({
   );
 }
 
+/** The lines on a SIMILAR item card. The two notes are only for the editor. */
+function SimilarNotes({ rootNumber, editing }: { rootNumber: number | null; editing: boolean }) {
+  return (
+    <div className="similar-notes">
+      {rootNumber !== null && <p className="muted">Tương tự câu {rootNumber}</p>}
+      {editing && (
+        <>
+          <p>📕 Khi ôn, em sẽ được nhắc gấp sách lại.</p>
+          {/* The AI can compute a wrong answer, mostly in math. */}
+          <p className="note">Anh/chị kiểm tra lại đáp án trước khi duyệt nhé.</p>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ItemEditor({
   number,
   item,
   disabled,
+  similarOfNumber,
+  generating,
+  canSimilar,
+  similarError,
   onChange,
   onDelete,
+  onSimilar,
+  onCloseSimilarError,
 }: {
   number: number;
   item: EditItem;
   disabled: boolean;
+  /** The current number of the root item, or null when it is not in the list. */
+  similarOfNumber: number | null;
+  /** The AI is making a similar item from this item now. */
+  generating: boolean;
+  canSimilar: boolean;
+  similarError: string | null;
   onChange: (patch: Partial<EditItem>) => void;
   onDelete: () => void;
+  onSimilar: () => void;
+  onCloseSimilarError: () => void;
 }) {
   const missing = item.question.trim() === "" || item.answer.trim() === "";
   const fromAi = item.origin !== "PARENT";
+  const similar = item.origin === "SIMILAR";
   return (
     <article className={missing ? "card item-card item-missing" : "card item-card"} aria-label={`Câu ${number}`}>
       <div className="item-head">
         <h3>Câu {number}</h3>
-        <Chip>{originText(item.origin)}</Chip>
-        <button type="button" className="btn btn-small btn-danger-ghost item-delete" onClick={onDelete} disabled={disabled}>
+        <Chip tone={similar ? "accent" : "neutral"}>{originText(item.origin)}</Chip>
+        <button
+          type="button"
+          className="btn btn-small btn-danger-ghost item-delete"
+          onClick={onDelete}
+          disabled={disabled || generating}
+        >
           Xóa câu {number}
         </button>
       </div>
+      {similar && <SimilarNotes rootNumber={similarOfNumber} editing />}
       <label className="field">
         <span className="field-label">Câu hỏi</span>
         <textarea
@@ -365,6 +560,14 @@ function ItemEditor({
         </p>
       )}
       {missing && <p className="field-error">Câu này thiếu câu hỏi hoặc đáp án, sẽ bị bỏ khi duyệt.</p>}
+      {similarError !== null && (
+        <Banner tone="error" onClose={onCloseSimilarError}>
+          {similarError}
+        </Banner>
+      )}
+      <button type="button" className="btn btn-small item-similar" onClick={onSimilar} disabled={!canSimilar}>
+        {generating ? "Đang tạo câu tương tự…" : <><span aria-hidden="true">✨</span> Tạo câu tương tự</>}
+      </button>
     </article>
   );
 }
@@ -375,6 +578,9 @@ function LessonResult({ detail }: { detail: Detail }) {
   const pages = detail.pages.map((page, index) => ({ key: page.id, url: page.url, label: `Trang ${index + 1}` }));
   const approved = lesson.status === "READY";
   const who = decidedByText(lesson.decidedBy);
+  const sorted = [...detail.items].sort((a, b) => a.position - b.position);
+  // "Tương tự câu N": the number of each item in this list.
+  const numberById = new Map(sorted.map((item, index) => [item.id, index + 1]));
   return (
     <>
       <PageTitle title={lessonTitle(lesson)} subtitle={`${lesson.nickname} · ${subjectLabel(lesson.subject)}`} back={{ to: "/lessons", label: "Duyệt bài" }} />
@@ -396,14 +602,17 @@ function LessonResult({ detail }: { detail: Detail }) {
             <Empty>Không có câu hỏi nào.</Empty>
           ) : (
             <ol className="stack plain-list">
-              {[...detail.items]
-                .sort((a, b) => a.position - b.position)
-                .map((item, index) => (
+              {sorted.map((item, index) => {
+                const rootNumber = item.similarOf == null ? undefined : numberById.get(item.similarOf);
+                return (
                   <li key={item.id} className="card item-card">
                     <div className="item-head">
                       <h3>Câu {index + 1}</h3>
-                      <Chip>{originText(item.origin)}</Chip>
+                      <Chip tone={item.origin === "SIMILAR" ? "accent" : "neutral"}>{originText(item.origin)}</Chip>
                     </div>
+                    {item.origin === "SIMILAR" && rootNumber !== undefined && (
+                      <SimilarNotes rootNumber={rootNumber} editing={false} />
+                    )}
                     <dl className="facts">
                       <div className="info">
                         <dt>Câu hỏi</dt>
@@ -428,7 +637,8 @@ function LessonResult({ detail }: { detail: Detail }) {
                     </dl>
                     {item.sourceQuote !== "" && <p className="quote">Trích trong bài: «{item.sourceQuote}»</p>}
                   </li>
-                ))}
+                );
+              })}
             </ol>
           )}
         </Section>

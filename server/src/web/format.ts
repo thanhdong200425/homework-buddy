@@ -219,6 +219,8 @@ export function reasonText(reason: HelpReasonValue): string {
       return 'Em bấm "Gọi anh/chị"';
     case "UNREADABLE":
       return "App không đọc được ảnh";
+    case "REVIEW_EXPLAIN":
+      return "Em nhờ giải thích câu ôn bài";
   }
 }
 
@@ -345,6 +347,8 @@ export function originText(origin: z.infer<typeof ReviewOrigin>): string {
       return "AI soạn";
     case "PARENT":
       return "Anh/chị thêm";
+    case "SIMILAR":
+      return "Câu tương tự";
   }
 }
 

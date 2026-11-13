@@ -115,6 +115,23 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+/**
+ * v6 (server/CONTRACT.md §16): similar questions and "explain" requests. Only new nullable columns.
+ * - review_items.similarOf, help_requests.reviewItemId and help_requests.reviewSessionId.
+ * - No foreign keys and no indexes on them, so ADD COLUMN is enough (no table rebuild).
+ * - The sync triggers do not change. Why: they name no column of help_requests, and the review_items
+ *   trigger fires only on the schedule columns. RoomSyncStore reads the rows with `SELECT *`, so the new
+ *   columns are pushed too.
+ * - No backfill: old rows keep null, and null means "no group" and "not an explain request".
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `review_items` ADD COLUMN `similarOf` TEXT")
+        connection.execSQL("ALTER TABLE `help_requests` ADD COLUMN `reviewItemId` TEXT")
+        connection.execSQL("ALTER TABLE `help_requests` ADD COLUMN `reviewSessionId` TEXT")
+    }
+}
+
 /** The 5 v2 sync tables. The SQL is the same as in 4.json. */
 private fun createSyncTables(connection: SQLiteConnection) {
     connection.execSQL(
@@ -161,4 +178,4 @@ private fun SQLiteConnection.createIndexes(table: String, vararg columns: String
 }
 
 /** Every migration, oldest first. AppDatabase adds them all. */
-internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)

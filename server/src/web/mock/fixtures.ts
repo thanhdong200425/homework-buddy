@@ -2,7 +2,7 @@
 // real schemas (test/web/mock.test.ts), so the fake data cannot drift from the contract.
 
 import type { z } from "zod";
-import type { ReviewItemDto } from "../../shared/api";
+import type { ReviewItemDto, SimilarItem } from "../../shared/api";
 import type {
   AiUsageReport,
   AppEventList,
@@ -72,6 +72,10 @@ export interface MockDb {
   tabletWins: Set<string>;
   /** Help requests whose first regrade answers applied: false. */
   regradeFailsOnce: Set<string>;
+  /** Lessons whose first "Tạo câu tương tự" answers 503 AI_BUSY. */
+  similarFailsOnce: Set<string>;
+  /** Canned "Tạo câu tương tự" answers per lesson, used in turn. Other lessons get a made-up item. */
+  similarItems: Record<string, z.infer<typeof SimilarItem>[]>;
   seq: number;
 }
 
@@ -266,7 +270,7 @@ export function createMockDb(now: number = Date.now()): MockDb {
         title: "Phép nhân trong phạm vi 100",
         subject: "TOAN",
         status: "READY",
-        itemCount: 2,
+        itemCount: 3,
         pageCount: 1,
         submittedAt: ago(3 * 24 * 60, now),
         reviewedAt: ago(3 * 24 * 60 - 30, now),
@@ -274,7 +278,12 @@ export function createMockDb(now: number = Date.now()): MockDb {
       }),
       pages: [{ id: "l4-p1", url: fakePhoto("Toán", 120) }],
       draft: null,
-      items: [reviewItem("l4", "p1", 0, "5 × 6 bằng bao nhiêu?", "30"), reviewItem("l4", "p1", 1, "7 × 8 bằng bao nhiêu?", "56")],
+      items: [
+        reviewItem("l4", "p1", 0, "5 × 6 bằng bao nhiêu?", "30"),
+        reviewItem("l4", "p1", 1, "7 × 8 bằng bao nhiêu?", "56"),
+        // Made with "Tạo câu tương tự" from item 2.
+        { ...reviewItem("l4", "p1", 2, "6 × 7 bằng bao nhiêu?", "42"), origin: "SIMILAR", similarOf: "l4-i1" },
+      ],
     },
     l5: {
       lesson: lessonSummary("l5", 1, {
@@ -422,6 +431,7 @@ export function createMockDb(now: number = Date.now()): MockDb {
     questionPatch: null,
     decidedBy: null,
     resolvedAt: null,
+    review: null,
   };
   const [, , q3, q4] = checkSession.questions;
   const help: Record<string, HelpDetailValue> = {
@@ -431,6 +441,7 @@ export function createMockDb(now: number = Date.now()): MockDb {
       question: q4 ?? null,
       photos: checkSession.photos.slice(0, 2),
       mathCheck: { kind: "INCORRECT", expected: "63", line: "36 + 27 = 53" },
+      review: null,
     },
     h2: {
       request: { ...helpBase, id: "h2", reason: "CANNOT_GRADE", createdAt: ago(3 * 60 - 14, now), questionLabel: "Câu 3", questionType: "READING" },
@@ -438,6 +449,7 @@ export function createMockDb(now: number = Date.now()): MockDb {
       question: q3 ?? null,
       photos: checkSession.photos.slice(0, 2),
       mathCheck: null,
+      review: null,
     },
     h3: {
       request: {
@@ -455,6 +467,7 @@ export function createMockDb(now: number = Date.now()): MockDb {
       question: null,
       photos: [{ id: "ph-9", kind: "ANSWER", url: fakePhoto("Ảnh mờ quá", 0) }],
       mathCheck: null,
+      review: null,
     },
     h4: {
       request: {
@@ -480,6 +493,82 @@ export function createMockDb(now: number = Date.now()): MockDb {
       question: null,
       photos: [{ id: "ph-old", kind: "TASK", url: EXPIRED_PHOTO_URL }],
       mathCheck: null,
+      review: null,
+    },
+    // "Nhờ anh/chị giải thích" from a review session (CONTRACT.md §16): no check session, no photo.
+    h5: {
+      request: {
+        ...helpBase,
+        id: "h5",
+        sessionId: null,
+        reason: "REVIEW_EXPLAIN",
+        createdAt: ago(25, now),
+        questionLabel: null,
+        questionType: null,
+        review: { lessonTitle: "Phép nhân trong phạm vi 100", question: "6 × 7 bằng bao nhiêu?" },
+      },
+      grade: 2,
+      question: null,
+      photos: [],
+      mathCheck: null,
+      review: {
+        reviewSessionId: "p1-rs-1",
+        lessonId: "l4",
+        lessonTitle: "Phép nhân trong phạm vi 100",
+        subject: "TOAN",
+        item: {
+          id: "l4-i2",
+          question: "6 × 7 bằng bao nhiêu?",
+          answer: "42",
+          hint: "",
+          criteria: "",
+          sourceQuote: "",
+          origin: "SIMILAR",
+        },
+        attempts: [
+          { answer: "36", source: "VOICE", verdict: "INCORRECT", note: "Chưa đúng rồi, em thử lại nhé.", at: ago(28, now) },
+          { answer: "", source: "DONT_KNOW", verdict: null, note: "", at: ago(26, now) },
+        ],
+      },
+    },
+    h6: {
+      request: {
+        ...helpBase,
+        id: "h6",
+        sessionId: null,
+        status: "RESOLVED",
+        reason: "REVIEW_EXPLAIN",
+        createdAt: ago(29 * 60 - 3, now),
+        questionLabel: null,
+        questionType: null,
+        note: "7 × 8 là 7 được lấy 8 lần. Em nhớ: 7 × 8 = 56 (5, 6, 7, 8).",
+        decidedBy: "web",
+        resolvedAt: ago(28 * 60, now),
+        review: { lessonTitle: "Phép nhân trong phạm vi 100", question: "7 × 8 bằng bao nhiêu?" },
+      },
+      grade: 2,
+      question: null,
+      photos: [],
+      mathCheck: null,
+      review: {
+        reviewSessionId: "p1-rs-1",
+        lessonId: "l4",
+        lessonTitle: "Phép nhân trong phạm vi 100",
+        subject: "TOAN",
+        item: {
+          id: "l4-i1",
+          question: "7 × 8 bằng bao nhiêu?",
+          answer: "56",
+          hint: "",
+          criteria: "",
+          sourceQuote: "",
+          origin: "BOOK",
+        },
+        attempts: [
+          { answer: "54", source: "TYPED", verdict: "INCORRECT", note: "Em xem lại bảng nhân 7 nhé.", at: ago(29 * 60 - 4, now) },
+          { answer: "56", source: "TYPED", verdict: "CORRECT", note: "", at: ago(29 * 60 - 5, now) },
+        ],
+      },
     },
   };
 
@@ -560,6 +649,23 @@ export function createMockDb(now: number = Date.now()): MockDb {
     grants,
     tabletWins: new Set(["l3"]),
     regradeFailsOnce: new Set(["h2"]),
+    similarFailsOnce: new Set(["l3"]),
+    similarItems: {
+      l1: [
+        {
+          question: "Vì sao voi con muốn có đôi sừng như hươu?",
+          answer: "Vì voi con thấy đôi sừng của hươu rất đẹp.",
+          hint: "Em nhớ lại voi con thấy gì ở bạn hươu.",
+          criteria: "Nói được ý: sừng của hươu đẹp.",
+        },
+        {
+          question: "Voi con lấy gì để làm sừng cho mình?",
+          answer: "Hai cành cây khô.",
+          hint: "Em nhớ lại voi con nhặt gì.",
+          criteria: "Nói được: cành cây khô.",
+        },
+      ],
+    },
     seq: 100,
   };
 }

@@ -19,6 +19,9 @@ import java.time.Instant
  * - question deleted → questionId becomes null (SET NULL). The request stays as a page-level request.
  *   Why: a new read of the page replaces all questions of the session (QuestionDao.replaceForSession),
  *   but the child still asked for help and the parent must still see it.
+ * - v6: REVIEW_EXPLAIN requests ("Nhờ anh/chị giải thích" in a review session) have [reviewItemId] and
+ *   [reviewSessionId], and sessionId = questionId = null. Why not sessionId: it points to check_sessions.
+ *   The two new columns have no foreign key (server/CONTRACT.md §16.2), so MIGRATION_5_6 only adds columns.
  */
 @Entity(
     tableName = "help_requests",
@@ -68,7 +71,12 @@ data class HelpRequestEntity(
     val notifyResult: NotifyResult?,
     val notifiedAt: Instant?,
     val resolvedAt: Instant?,
-    // "" when the parent wrote no note.
+    // "" when the parent wrote no note. REVIEW_EXPLAIN: the explanation, or "" (explained in person).
     val parentNote: String,
     val seenByKid: Boolean,
+    // v6, REVIEW_EXPLAIN only: the review item the child asked about. Null for other reasons.
+    // The last two columns, because MIGRATION_5_6 adds them at the end of the table.
+    val reviewItemId: String?,
+    // v6, REVIEW_EXPLAIN only: the review session of that tap. Null for other reasons.
+    val reviewSessionId: String?,
 )

@@ -144,6 +144,8 @@ export const ROW_SCHEMAS = {
     sourceQuote: text.optional(),
     origin: ReviewOrigin.optional(),
     createdOrder: z.number().int().optional(),
+    // Room v6 (CONTRACT.md §16). An app before v6 has no such column. fullReviewItem() does not need it.
+    similarOf: id.nullable().optional(),
   }),
 
   attempts: z.object({
@@ -179,6 +181,9 @@ export const ROW_SCHEMAS = {
     // sends them; optional so a row without them is still valid.
     resolvedAt: millisOrNull.optional(),
     parentNote: text.optional(),
+    // REVIEW_EXPLAIN only (Room v6, CONTRACT.md §16). Optional: an app before v6 has no such columns.
+    reviewItemId: id.nullable().optional(),
+    reviewSessionId: id.nullable().optional(),
   }),
 } satisfies Record<SyncTableName, z.ZodType>;
 
@@ -246,8 +251,15 @@ export function questionValues(r: RowOf<"questions">) {
   };
 }
 
-/** A review_items row with every column (the whole Room row). */
-export type FullReviewItem = { [K in keyof RowOf<"review_items">]-?: Exclude<RowOf<"review_items">[K], undefined> };
+type ReviewItemRow = RowOf<"review_items">;
+
+/**
+ * A review_items row with every column (the whole Room row).
+ * similarOf stays optional: a whole row from an app before Room v6 has no such column.
+ */
+export type FullReviewItem = {
+  [K in Exclude<keyof ReviewItemRow, "similarOf">]-?: Exclude<ReviewItemRow[K], undefined>;
+} & Pick<ReviewItemRow, "similarOf">;
 
 /**
  * review_items: the whole row, or null for the old schedule-only shape (an older app, or a row

@@ -938,6 +938,27 @@ hr {
   color: var(--ink-3);
 }
 
+/* The child's answers on a REVIEW_EXPLAIN request: a verdict chip, then the answer. */
+.review-answer {
+  display: grid;
+  gap: 2px;
+}
+
+.review-answer-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.review-answer > .attempt-meta {
+  grid-column: 1;
+}
+
+.field-count {
+  justify-self: end;
+}
+
 .help-result {
   display: flex;
   flex-wrap: wrap;
@@ -1133,6 +1154,23 @@ select:disabled {
 
 .item-delete {
   margin-left: auto;
+}
+
+/* "Tạo câu tương tự" (CONTRACT.md §16) */
+.similar-notes {
+  display: grid;
+  gap: 2px;
+  margin: -4px 0 8px;
+  font-size: 0.9rem;
+}
+
+.item-similar {
+  justify-self: start;
+  margin-top: 4px;
+}
+
+.item-card .banner {
+  margin: 4px 0 0;
 }
 
 .quote {

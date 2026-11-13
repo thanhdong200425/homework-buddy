@@ -86,6 +86,11 @@ data class ReviewItemDto(
     val dueDate: Long?,
     val lastResultCorrect: Boolean?,
     val createdOrder: Long,
+    /**
+     * SIMILAR items: the id of the item it was made from (an item of the same lesson). Null = no group.
+     * Missing in change_feed rows written before server/CONTRACT.md §16, so the default is null.
+     */
+    val similarOf: String? = null,
 )
 
 /**
@@ -132,7 +137,7 @@ sealed interface Change {
         val note: String,
         /** Epoch millis. */
         val resolvedAt: Long,
-        /** Null for a page-level request (no question). */
+        /** Null for a page-level request (no question) and for a REVIEW_EXPLAIN request. */
         val questionPatch: QuestionPatch?,
     ) : Change
 
@@ -178,7 +183,11 @@ data class PullAnswer(val changes: List<ChangeEntry>, val cursor: Long)
 
 // ---------- Decisions ----------
 
-/** The final item list of an approval. [id] = the server's draft item id, or null for a new item. */
+/**
+ * The final item list of an approval. [id] = the server's draft item id, or null for a new item.
+ * [similarOf]: the server schema has it as optional, NOT nullable, so a null must never be written.
+ * The tablet's own approval never sets it (similar items are made and approved on the web only).
+ */
 @Serializable
 data class DecisionItem(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
@@ -188,6 +197,7 @@ data class DecisionItem(
     val criteria: String,
     val sourceQuote: String,
     val origin: ReviewOrigin,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val similarOf: String? = null,
 )
 
 /**

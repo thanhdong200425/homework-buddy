@@ -121,6 +121,210 @@ class ReviewViewModelTest {
         assertEquals(0, state.index)
     }
 
+    // ---------- Similar questions (server/CONTRACT.md §16) ----------
+
+    @Test
+    fun sessionHasAtMostOneCardOfAGroup() = runTest {
+        val vm = newViewModel(
+            entry("root", order = 1),
+            entry("sim-1", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
+            entry("single", order = 3),
+            entry("sim-2", order = 4, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
+        )
+
+        assertEquals(listOf("root", "single"), vm.uiState.value.entries.map { it.item.id })
+    }
+
+    @Test
+    fun cardOfAGroupAnsweredEarlierTodayIsLeftOut() = runTest {
+        // This morning "root" was answered right, so it is due in 3 days. Its similar card waits until tomorrow.
+        repo.answeredBefore[today] = setOf("root")
+
+        val vm = newViewModel(
+            entry("root", box = 2, due = today.plusDays(3), last = true, order = 1),
+            entry("sim", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
+        )
+
+        assertEquals(ReviewStep.NothingDue, vm.step)
+        assertTrue(repo.sessions.isEmpty())
+        assertEquals(listOf(today), repo.answeredDays)
+        // The "Ôn bài" count agrees: 0, not 1.
+        assertEquals(0, repo.dueCount("kid-2", today))
+    }
+
+    @Test
+    fun answeredTodayUsesTheVietnamDate() = runTest {
+        // 17:30 UTC on Nov 11 is already Nov 12 in Vietnam.
+        clock.instant = Instant.parse("2026-11-11T17:30:00Z")
+        repo.answeredBefore[today] = setOf("root")
+
+        val vm = newViewModel(
+            entry("root", box = 2, due = today.plusDays(3), last = true, order = 1),
+            entry("sim", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
+        )
+
+        // The answer was on Nov 11, so on Nov 12 the similar card comes.
+        assertEquals(listOf(LocalDate.parse("2026-11-12")), repo.answeredDays)
+        assertEquals(listOf("sim"), vm.uiState.value.entries.map { it.item.id })
+    }
+
+    @Test
+    fun similarCardIsGradedWithSimilarTrue_otherCardsWithFalse() = runTest {
+        val vm = newViewModel(
+            entry("a", order = 1),
+            entry("s", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "x"),
+        )
+        ai.enqueueGrade(Verdict.CORRECT)
+        ai.enqueueGrade(Verdict.CORRECT)
+
+        vm.onTyped("màu đỏ")
+        vm.onNext()
+        vm.onTyped("15 cái kẹo")
+
+        assertEquals(listOf(false, true), ai.gradeCalls.map { it.similar })
+        assertEquals(listOf("Câu a?", "Câu s?"), ai.gradeCalls.map { it.question })
+    }
+
+    // ---------- "Nhờ anh/chị giải thích" ----------
+
+    @Test
+    fun askExplainSavesOneRequestAndShowsSent_scheduleAndAttemptsDoNotChange() = runTest {
+        val vm = newViewModel(entry("a", order = 1), entry("b", order = 2))
+        ai.enqueueGrade(Verdict.INCORRECT)
+        ai.enqueueGrade(Verdict.INCORRECT)
+        vm.onTyped("x")
+        vm.onTyped("y")
+        val feedback = vm.step as ReviewStep.Feedback
+        assertFalse(feedback.explainRequested)
+        val schedules = repo.schedules.toList()
+        val attempts = repo.attempts.toList()
+
+        vm.onAskExplain()
+
+        assertEquals(feedback.copy(explainRequested = true), vm.step)
+        assertEquals(
+            listOf(FakeReviewRepository.ExplainRow("kid-2", "rs1", "a", clock.now())),
+            repo.explainRows,
+        )
+        assertEquals(schedules, repo.schedules)
+        assertEquals(attempts, repo.attempts)
+        assertTrue(ai.gradeCalls.size == 2 && helpCalls.isEmpty())
+        assertFalse(vm.uiState.value.busy)
+    }
+
+    @Test
+    fun askExplainWorksForEveryOutcome() = runTest {
+        val vm = newViewModel(entry("a", order = 1), entry("b", order = 2), entry("c", order = 3))
+        ai.enqueueGrade(Verdict.CORRECT)
+        ai.enqueueGrade(Verdict.CANNOT_GRADE, reason = "không chắc")
+
+        vm.onTyped("1")
+        vm.onAskExplain()
+        vm.onNext()
+        vm.onTyped("2")
+        vm.onAskExplain()
+        vm.onNext()
+        vm.onDontKnow()
+        vm.onDontKnow()
+        vm.onAskExplain()
+
+        assertEquals(listOf("a", "b", "c"), repo.explainRows.map { it.itemId })
+        assertEquals(CardOutcome.SHOWN_ANSWER, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue((vm.step as ReviewStep.Feedback).explainRequested)
+    }
+
+    @Test
+    fun askExplainDoubleTapMakesOneRow() = runTest {
+        val vm = newViewModel(entry("a"))
+        ai.enqueueGrade(Verdict.CORRECT)
+        vm.onTyped("màu đỏ")
+
+        vm.onAskExplain()
+        vm.onAskExplain()
+
+        assertEquals(1, repo.explainRows.size)
+        assertEquals(1, repo.explainCalls)
+        assertTrue((vm.step as ReviewStep.Feedback).explainRequested)
+    }
+
+    @Test
+    fun askExplainWithAnOpenRequestMakesNoRowButShowsSent() = runTest {
+        repo.openExplainItems += "a"
+        val vm = newViewModel(entry("a"))
+        ai.enqueueGrade(Verdict.CORRECT)
+        vm.onTyped("màu đỏ")
+
+        vm.onAskExplain()
+
+        assertTrue(repo.explainRows.isEmpty())
+        assertTrue((vm.step as ReviewStep.Feedback).explainRequested)
+    }
+
+    @Test
+    fun askExplainErrorKeepsTheButton_theChildCanTapAgainAndGoOn() = runTest {
+        val vm = newViewModel(entry("a", order = 1), entry("b", order = 2))
+        ai.enqueueGrade(Verdict.CORRECT)
+        vm.onTyped("màu đỏ")
+        repo.explainError = AppError.Unexpected("SQLiteException")
+
+        vm.onAskExplain()
+
+        assertEquals(ReviewStep.Feedback("a", CardOutcome.FIRST_TRY, "Đúng rồi! Em nhớ bài giỏi lắm."), vm.step)
+        assertFalse(vm.uiState.value.busy)
+        assertTrue(repo.explainRows.isEmpty())
+
+        repo.explainError = null
+        vm.onAskExplain()
+        assertTrue((vm.step as ReviewStep.Feedback).explainRequested)
+        assertEquals(1, repo.explainRows.size)
+
+        vm.onNext()
+        assertEquals(ReviewStep.Ask("b", null, null), vm.step)
+    }
+
+    @Test
+    fun askExplainThatThrowsDoesNotCrash_nextStillWorks() = runTest {
+        val vm = newViewModel(entry("a", order = 1), entry("b", order = 2))
+        ai.enqueueGrade(Verdict.CORRECT)
+        vm.onTyped("màu đỏ")
+        repo.explainThrows = IllegalStateException("database is locked")
+
+        vm.onAskExplain()
+
+        assertFalse((vm.step as ReviewStep.Feedback).explainRequested)
+        assertFalse(vm.uiState.value.busy)
+        vm.onNext()
+        assertEquals(ReviewStep.Ask("b", null, null), vm.step)
+    }
+
+    @Test
+    fun askExplainOutsideFeedbackIsIgnored() = runTest {
+        val vm = newViewModel(entry("a"))
+
+        vm.onAskExplain()
+        ai.grades.addLast(AppResult.Error(AppError.Network))
+        vm.onTyped("màu đỏ")
+        vm.onAskExplain()
+
+        assertEquals(0, repo.explainCalls)
+        assertEquals(ReviewStep.GradeFailed("a", AppError.Network), vm.step)
+    }
+
+    @Test
+    fun nextCardFeedbackStartsWithTheButtonAgain() = runTest {
+        val vm = newViewModel(entry("a", order = 1), entry("b", order = 2))
+        ai.enqueueGrade(Verdict.CORRECT)
+        ai.enqueueGrade(Verdict.CORRECT)
+        vm.onTyped("1")
+        vm.onAskExplain()
+        vm.onNext()
+
+        vm.onTyped("2")
+
+        assertFalse((vm.step as ReviewStep.Feedback).explainRequested)
+        assertEquals("b", (vm.step as ReviewStep.Feedback).itemId)
+    }
+
     // ---------- One card ----------
 
     @Test
@@ -145,6 +349,7 @@ class ReviewViewModelTest {
                 criteria = "Nói được màu đỏ.",
                 sourceQuote = "Mùa thu, lá bàng chuyển sang màu đỏ.",
                 answer = "mau do",
+                similar = false,
             ),
             ai.gradeCalls.single(),
         )
@@ -528,6 +733,8 @@ class ReviewViewModelTest {
         last: Boolean? = null,
         order: Long = 0,
         hint: String = HINT,
+        origin: ReviewOrigin = ReviewOrigin.GENERATED,
+        similarOf: String? = null,
     ) = ReviewEntry(
         item = ReviewItem(
             id = id,
@@ -538,11 +745,12 @@ class ReviewViewModelTest {
             hint = hint,
             criteria = "Nói được màu đỏ.",
             sourceQuote = "Mùa thu, lá bàng chuyển sang màu đỏ.",
-            origin = ReviewOrigin.GENERATED,
+            origin = origin,
             box = box,
             dueDate = due,
             lastResultCorrect = last,
             createdOrder = order,
+            similarOf = similarOf,
         ),
         lessonTitle = "Bài 1: Cây bàng",
         subject = Subject.TIENG_VIET,

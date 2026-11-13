@@ -11,7 +11,7 @@ import java.time.LocalDate
 
 /**
  * Review items: the drafts of PENDING_REVIEW lessons and the cards of READY lessons.
- * - The review queries ([entries], [dueCount]) join lessons and keep only READY lessons.
+ * - The review query ([entries]) joins lessons and keeps only READY lessons.
  *   Why: drafts and items of REJECTED lessons are in the same table and must never show up.
  * - 'READY' in the SQL is a LessonStatus name: Room saves enums by name.
  */
@@ -33,6 +33,10 @@ interface ReviewItemDao {
         deleteForLesson(lessonId)
         insertAll(items)
     }
+
+    /** One item, or null. KidResults reads the card of a REVIEW_EXPLAIN request with it. */
+    @Query("SELECT * FROM review_items WHERE id = :id")
+    suspend fun byId(id: String): ReviewItemEntity?
 
     /** In lesson order. rowid breaks ties (it should not happen: positions are 0, 1, 2, …). */
     @Query("SELECT * FROM review_items WHERE lessonId = :lessonId ORDER BY position ASC, rowid ASC")
@@ -58,18 +62,8 @@ interface ReviewItemDao {
     )
     suspend fun entries(profileId: String): List<ReviewEntryRow>
 
-    /**
-     * New items (dueDate null) and due items (dueDate <= [today]) of the child's READY lessons.
-     * dueDate and [today] are both epoch days (see Converters), so SQL compares numbers.
-     */
-    @Query(
-        """
-        SELECT COUNT(*) FROM review_items i JOIN lessons l ON l.id = i.lessonId
-        WHERE i.profileId = :profileId AND l.status = 'READY'
-            AND (i.dueDate IS NULL OR i.dueDate <= :today)
-        """,
-    )
-    suspend fun dueCount(profileId: String, today: LocalDate): Int
+    // No SQL count of due items any more: the "Ôn bài" count comes from ReviewScheduler (v6 group rule),
+    // so the button always shows what a session can really give (RoomLessonRepository.dueCount).
 }
 
 /** Result of [ReviewItemDao.entries]. RoomLessonRepository maps it to ReviewEntry. */

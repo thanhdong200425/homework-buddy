@@ -1,10 +1,11 @@
 // OWNER: server-sync. Mounted at /api/web (session required): kids, history, stats, lessons, help,
 // profiles, pin, devices, ai usage. Shapes: src/shared/web-api.ts. Auth (/auth/*) and GET /photos/:id
 // belong to server-core. Every write is a decision: applyDecision with source "web".
-import { asc, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
+// The only other write: POST /lessons/:id/similar (an AI call, nothing is saved but ai_calls, §16).
+import { and, asc, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import type { Decision, ReviewItemDto } from "../../shared/api";
+import { type Decision, type ReviewItemDto, Subject } from "../../shared/api";
 import {
   type AppEventList,
   type CheckSessionDetail,
@@ -19,13 +20,17 @@ import {
   type SessionList,
   WebApproveRequest,
   WebHelpCorrect,
+  WebHelpExplain,
   WebHelpRegrade,
   WebHelpResolvePage,
   WebHelpWrong,
   WebPinSet,
   WebProfileUpdate,
   WebRejectRequest,
+  type WebSimilarAnswer,
+  WebSimilarRequest,
 } from "../../shared/web-api";
+import { runSimilarItem } from "../ai/tasks";
 import { listDevices, revokeDevice } from "../auth/devices";
 import type { Db } from "../db/client";
 import {
@@ -45,7 +50,9 @@ import {
   reviewSessions,
 } from "../db/schema";
 import { answerDecision } from "../decisions";
+import { depsOf } from "../deps";
 import type { AppEnv } from "../env";
+import { isReviewExplain } from "../help-kind";
 import { fail } from "../http/errors";
 import { aiUsage, doneDaysByProfile, kidStats, overviewRows, sessionSummaries, vnDay } from "../stats/queries";
 import { currentStreak } from "../stats/streak";
@@ -54,6 +61,7 @@ import {
   draftItemsOf,
   type HelpWithName,
   helpResult,
+  helpReviewOf,
   helpSummary,
   isoOrNull,
   mathCheckOf,
@@ -337,6 +345,47 @@ webRoutes.post("/lessons/:id/reject", async (c) => {
   return answerDecision(c, { kind: "lesson.reject", lessonId: c.req.param("id"), decisionId: body.decisionId }, "web");
 });
 
+/**
+ * "Tạo câu tương tự" (CONTRACT.md §16.3): one new item from one item of a PENDING_REVIEW lesson.
+ * - Nothing is saved but the ai_calls row: the parent adds the item to the list and approves later.
+ * - A plain JSON answer, no keep-alive stream: the browser waits (fetch has no read timeout).
+ * - grade = the child's grade, lesson text = lessons.source_text.
+ */
+webRoutes.post("/lessons/:id/similar", async (c) => {
+  const body = await bodyOf(c, WebSimilarRequest);
+  if (!body) return fail(c, "INVALID_BODY", "Bad similar body");
+  const item = {
+    question: body.item.question.trim(),
+    answer: body.item.answer.trim(),
+    hint: body.item.hint.trim(),
+    criteria: body.item.criteria.trim(),
+    sourceQuote: body.item.sourceQuote.trim(),
+  };
+  // Like lesson.approve: an item without question or answer is not an item. No AI call for it.
+  if (item.question === "" || item.answer === "") return fail(c, "INVALID_BODY", "Empty question or answer");
+  const [lesson] = await c.var.db
+    .select({ status: lessons.status, subject: lessons.subject, title: lessons.title, sourceText: lessons.sourceText, grade: profiles.grade })
+    .from(lessons)
+    .innerJoin(profiles, eq(profiles.id, lessons.profileId))
+    .where(eq(lessons.id, c.req.param("id")));
+  if (!lesson) return fail(c, "NOT_FOUND", "Unknown lesson");
+  // No winner in the body: this is not a decision.
+  if (lesson.status !== "PENDING_REVIEW") return fail(c, "ALREADY_DECIDED", "Lesson is not waiting for review");
+  const subject = Subject.safeParse(lesson.subject);
+  const out = await runSimilarItem(depsOf(c), {
+    taskId: body.taskId,
+    grade: lesson.grade,
+    subject: subject.success ? subject.data : "KHAC",
+    lessonTitle: lesson.title,
+    lessonText: lesson.sourceText,
+    item,
+    avoid: body.avoid,
+  });
+  if (!out.ok) return fail(c, out.code, out.message);
+  const answer: Out<typeof WebSimilarAnswer> = { item: out.result };
+  return c.json(answer);
+});
+
 function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
   return {
     id: r.id,
@@ -353,6 +402,7 @@ function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
     dueDate: r.dueDate === null ? null : Math.round(Date.parse(`${r.dueDate}T00:00:00Z`) / 86_400_000),
     lastResultCorrect: r.lastResultCorrect,
     createdOrder: r.createdOrder,
+    similarOf: r.similarOf,
   };
 }
 
@@ -364,16 +414,29 @@ webRoutes.get("/help", async (c) => {
   const status = HelpStatusQuery.safeParse(c.req.query("status") ?? "OPEN");
   if (!status.success) return fail(c, "INVALID_BODY", "Bad status");
   const rows = await c.var.db
-    .select({ h: helpRequests, nickname: profiles.nickname, label: questions.label, type: questions.type })
+    .select({
+      h: helpRequests,
+      nickname: profiles.nickname,
+      label: questions.label,
+      type: questions.type,
+      // REVIEW_EXPLAIN (§16): the review question and its lesson title.
+      reviewQuestion: reviewItems.question,
+      lessonTitle: lessons.title,
+    })
     .from(helpRequests)
     .innerJoin(profiles, eq(profiles.id, helpRequests.profileId))
     .leftJoin(questions, eq(questions.id, helpRequests.questionId))
+    .leftJoin(reviewItems, eq(reviewItems.id, helpRequests.reviewItemId))
+    .leftJoin(lessons, eq(lessons.id, reviewItems.lessonId))
     .where(eq(helpRequests.status, status.data))
     .orderBy(desc(helpRequests.createdAt), asc(helpRequests.id))
     .limit(LIST_CAP);
   const answer: Out<typeof HelpList> = {
     requests: rows.map((r) =>
-      helpSummary(r.h, r.nickname, r.label !== null && r.type !== null ? { label: r.label, type: r.type } : null),
+      helpSummary(r.h, r.nickname, r.label !== null && r.type !== null ? { label: r.label, type: r.type } : null, {
+        question: r.reviewQuestion,
+        lessonTitle: r.lessonTitle,
+      }),
     ),
   };
   return c.json(answer);
@@ -391,7 +454,10 @@ webRoutes.get("/help/:id", async (c) => {
   if (!found) return fail(c, "NOT_FOUND", "Unknown help request");
   const h: HelpWithName = { ...found.h, decidedByName: decidedName(found.h.decidedBy, found.deviceName) };
 
-  const [questionRows, attemptRows, photoRows] = await Promise.all([
+  // REVIEW_EXPLAIN (§16): the review item and the child's answers in that session. Other requests: no query.
+  const itemId = isReviewExplain(h) ? h.reviewItemId : null;
+  const reviewSessionId = itemId === null ? null : h.reviewSessionId;
+  const [questionRows, attemptRows, photoRows, itemRows, reviewAttemptRows] = await Promise.all([
     h.questionId === null ? Promise.resolve([]) : db.select().from(questions).where(eq(questions.id, h.questionId)),
     h.questionId === null
       ? Promise.resolve([])
@@ -399,9 +465,29 @@ webRoutes.get("/help/:id", async (c) => {
     h.sessionId === null
       ? Promise.resolve([])
       : db.select({ id: photos.id, kind: photos.kind, syncedAt: photos.syncedAt }).from(photos).where(eq(photos.sessionId, h.sessionId)),
+    itemId === null
+      ? Promise.resolve([])
+      : db
+          .select({ item: reviewItems, title: lessons.title, subject: lessons.subject })
+          .from(reviewItems)
+          .leftJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+          .where(eq(reviewItems.id, itemId)),
+    itemId === null || reviewSessionId === null
+      ? Promise.resolve([])
+      : db
+          .select()
+          .from(reviewAttempts)
+          .where(and(eq(reviewAttempts.sessionId, reviewSessionId), eq(reviewAttempts.itemId, itemId)))
+          .orderBy(asc(reviewAttempts.at), asc(reviewAttempts.id)),
   ]);
   const question = questionRows[0] ?? null;
-  const summary = helpSummary(h, found.nickname, question);
+  const reviewItem = itemRows[0] ?? null;
+  const reviewLesson =
+    reviewItem && reviewItem.title !== null && reviewItem.subject !== null ? { title: reviewItem.title, subject: reviewItem.subject } : null;
+  const summary = helpSummary(h, found.nickname, question, {
+    question: reviewItem?.item.question ?? null,
+    lessonTitle: reviewLesson?.title ?? null,
+  });
   const answer: Out<typeof HelpDetail> = {
     request: {
       ...summary,
@@ -416,6 +502,7 @@ webRoutes.get("/help/:id", async (c) => {
     question: question ? questionView(question, attemptRows, h) : null,
     photos: photoRefs(photoRows),
     mathCheck: question ? mathCheckOf(question) : null,
+    review: helpReviewOf(h, reviewItem?.item ?? null, reviewLesson, reviewAttemptRows),
   };
   return c.json(answer);
 });
@@ -442,6 +529,13 @@ webRoutes.post("/help/:id/resolve-page", async (c) => {
   const body = await bodyOf(c, WebHelpResolvePage);
   if (!body) return fail(c, "INVALID_BODY", "Bad body");
   return decide(c, { kind: "help.resolve_page", helpId: c.req.param("id"), ...body });
+});
+
+/** "Nhờ anh/chị giải thích" (§16): WRITTEN with a note for the child, or IN_PERSON. Only REVIEW_EXPLAIN requests. */
+webRoutes.post("/help/:id/explain", async (c) => {
+  const body = await bodyOf(c, WebHelpExplain);
+  if (!body) return fail(c, "INVALID_BODY", "Bad body");
+  return decide(c, { kind: "help.explain", helpId: c.req.param("id"), ...body });
 });
 
 // ---------------------------------------------------------------------------------------------

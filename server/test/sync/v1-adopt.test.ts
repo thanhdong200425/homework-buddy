@@ -142,6 +142,20 @@ describe("v1 READY lesson: its review items are adopted", () => {
     expect(queueNotification).not.toHaveBeenCalled();
   });
 
+  it("a newer app's whole row with similarOf: the column is stored; an app before v6 (no key) gets null", async () => {
+    await acked([U("profiles", room.profile("p1"), 1), U("lessons", v1Ready("lr"), 2)]);
+    const rows = [
+      U("review_items", room.item("ri0", "lr", "p1", { position: 0 }), 10),
+      U("review_items", room.item("ri1", "lr", "p1", { position: 1, origin: "SIMILAR", similarOf: "ri0" }), 11),
+    ];
+    expect(await acked(rows)).toEqual(keys(rows));
+    expect((await itemsOf("lr")).map((i) => [i.id, i.origin, i.similarOf])).toEqual([
+      ["ri0", "BOOK", null],
+      ["ri1", "SIMILAR", "ri0"],
+    ]);
+    expect((await loadBootstrap(db)).items.map((i) => i.similarOf)).toEqual([null, "ri0"]);
+  });
+
   it("items in the same batch as their lesson work in any row order", async () => {
     const rows = [
       U("review_items", room.item("ri0", "lr", "p1"), 3),
@@ -251,6 +265,21 @@ describe("v1 PENDING_REVIEW lesson: its items become the draft", () => {
     await acked([U("review_items", draftItem("p2", 2), 30)]);
     expect((await itemsOf("lp")).map((i) => i.question)).toEqual(["Câu p0?", "Câu p1?", "Câu p2?"]);
     expect(queueNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("origins other than BOOK (PARENT, SIMILAR) become GENERATED in the draft, so it stays a valid DraftItem list", async () => {
+    await acked([U("profiles", room.profile("p1"), 1), U("lessons", room.lesson("lp", "p1"), 2)]);
+    await acked([
+      U("review_items", room.item("b", "lp", "p1", { position: 0, origin: "BOOK" }), 10),
+      U("review_items", room.item("p", "lp", "p1", { position: 1, origin: "PARENT" }), 11),
+      U("review_items", room.item("x", "lp", "p1", { position: 2, origin: "SIMILAR", similarOf: "b" }), 12),
+    ]);
+    const detail = await getAs("/lessons/lp", LessonDetail);
+    expect(detail.draft?.items.map((i) => [i.id, i.origin])).toEqual([
+      ["b", "BOOK"],
+      ["p", "GENERATED"],
+      ["x", "GENERATED"],
+    ]);
   });
 
   it("an AI draft is never replaced by tablet items", async () => {

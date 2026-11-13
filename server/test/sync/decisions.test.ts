@@ -6,10 +6,12 @@ import * as s from "../../src/worker/db/schema";
 import {
   applyDecision,
   CANNOT_GRADE_MESSAGE,
+  InvalidDecisionError,
   KID_CORRECT,
   KID_WRONG,
   PIN_FLAG_KEY,
   REGRADE_NOTE,
+  similarRoots,
 } from "../../src/worker/decisions";
 import { messageFor, queueNotification } from "../../src/worker/notify/telegram";
 import { syncRoutes } from "../../src/worker/sync/routes";
@@ -19,7 +21,7 @@ import { DEVICE, DEVICE_ID, jsonInit, NOW, q, resetDb, testDeps } from "./suppor
 
 vi.mock("../../src/worker/grading/arithmetic", () => import("./fakes/arithmetic"));
 vi.mock("../../src/worker/stats/streak", () => import("./fakes/streak"));
-vi.mock("../../src/worker/ai/tasks", () => ({ runGrade: vi.fn() }));
+vi.mock("../../src/worker/ai/tasks", () => ({ runGrade: vi.fn(), runSimilarItem: vi.fn() }));
 vi.mock("../../src/worker/notify/telegram", () => ({ messageFor: vi.fn(), queueNotification: vi.fn() }));
 vi.mock("../../src/worker/auth/devices", () => ({ listDevices: vi.fn(async () => []), revokeDevice: vi.fn() }));
 
@@ -362,6 +364,194 @@ describe("help decisions", () => {
   });
 });
 
+describe("lesson.approve with SIMILAR items (CONTRACT §16.3)", () => {
+  type Item = Extract<Decision, { kind: "lesson.approve" }>["items"][number];
+  const item = (over: Partial<Item>): Item => ({ question: "Câu?", answer: "Đáp án", hint: "", criteria: "", sourceQuote: "", origin: "BOOK", ...over });
+  const approve = (n: number, lessonId: string, list: Item[]): Decision => ({ kind: "lesson.approve", decisionId: uuid(n), lessonId, title: "T", subject: "TOAN", items: list });
+
+  async function approvedItems(d: Decision) {
+    const answer = await appliedEntry(d);
+    const change = answer.change?.change;
+    if (change?.kind !== "LESSON_DECIDED") throw new Error("wrong change");
+    const stored = await db.select().from(s.reviewItems).where(eq(s.reviewItems.lessonId, change.lessonId)).orderBy(s.reviewItems.position);
+    // The change, the stored rows and the feed payload agree.
+    expect(stored.map((r) => [r.id, r.origin, r.similarOf])).toEqual(change.items.map((i) => [i.id, i.origin, i.similarOf]));
+    return change.items;
+  }
+
+  it("root found, root SIMILAR, missing root, self link, a PARENT root with a browser id", async () => {
+    const parentId = "11111111-2222-4333-8444-555555555555";
+    const items = await approvedItems(
+      approve(60, "l1", [
+        item({ id: "draft-a", question: "12 + 5 = ?" }),
+        item({ id: "sim-1", origin: "SIMILAR", similarOf: "draft-a", question: "13 + 6 = ?" }),
+        // Made from a similar item: points to the same root.
+        item({ id: "sim-2", origin: "SIMILAR", similarOf: "sim-1", question: "14 + 3 = ?" }),
+        item({ origin: "SIMILAR", similarOf: "gone", question: "Gốc đã bị xoá" }),
+        item({ id: "self", origin: "SIMILAR", similarOf: "self", question: "Tự trỏ" }),
+        item({ id: parentId, origin: "PARENT", question: "Câu anh/chị thêm" }),
+        item({ origin: "SIMILAR", similarOf: parentId, question: "Giống câu anh/chị thêm" }),
+        // similarOf is ignored for other origins.
+        item({ id: "book-b", origin: "BOOK", similarOf: "draft-a", question: "Câu sách" }),
+      ]),
+    );
+    expect(items.map((i) => [i.origin, i.similarOf])).toEqual([
+      ["BOOK", null],
+      ["SIMILAR", "draft-a"],
+      ["SIMILAR", "draft-a"],
+      ["SIMILAR", null],
+      ["SIMILAR", null],
+      ["PARENT", null],
+      ["SIMILAR", parentId],
+      ["BOOK", null],
+    ]);
+    expect(items[5]?.id).toBe(parentId);
+    const [feed] = await db.select().from(s.changeFeed);
+    expect((feed?.payload as { items: { similarOf: string | null }[] }).items[1]?.similarOf).toBe("draft-a");
+  });
+
+  it("the root id is taken by another lesson: the SIMILAR item links to the root's new id", async () => {
+    await appliedEntry(approve(61, "l2", [item({ id: "taken" })]));
+    const items = await approvedItems(
+      approve(62, "l1", [item({ id: "taken", question: "Gốc" }), item({ origin: "SIMILAR", similarOf: "taken", question: "Tương tự" })]),
+    );
+    expect(items[0]?.id).not.toBe("taken");
+    expect(items[0]?.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(items[1]?.similarOf).toBe(items[0]?.id);
+    // The other lesson keeps its item.
+    const [other] = await db.select().from(s.reviewItems).where(eq(s.reviewItems.id, "taken"));
+    expect(other?.lessonId).toBe("l2");
+  });
+
+  it("a root dropped by the trim (blank question) leaves the SIMILAR item without a group", async () => {
+    const items = await approvedItems(
+      approve(63, "l1", [item({ id: "blank", question: "  " }), item({ origin: "SIMILAR", similarOf: "blank" }), item({ id: "ok" })]),
+    );
+    expect(items.map((i) => [i.origin, i.similarOf])).toEqual([
+      ["SIMILAR", null],
+      ["BOOK", null],
+    ]);
+  });
+
+  it("similarRoots: a loop of SIMILAR items has no root; a repeated id points to the first item", () => {
+    const list = [
+      item({ id: "a", origin: "SIMILAR", similarOf: "b" }),
+      item({ id: "b", origin: "SIMILAR", similarOf: "a" }),
+      item({ id: "r" }),
+      item({ id: "r", origin: "SIMILAR", similarOf: "r" }),
+    ];
+    expect(similarRoots(list, ["A", "B", "R", "R2"])).toEqual([null, null, null, "R"]);
+  });
+});
+
+describe("help.explain (CONTRACT §16.3)", () => {
+  const explain = (n: number, helpId: string, mode: "WRITTEN" | "IN_PERSON", note: string): Decision => ({
+    kind: "help.explain",
+    decisionId: uuid(n),
+    helpId,
+    mode,
+    note,
+  });
+
+  async function addExplainRequest(id: string, over: Partial<typeof s.helpRequests.$inferInsert> = {}) {
+    await db.insert(s.helpRequests).values({
+      ...help(id, null),
+      sessionId: null,
+      reason: "REVIEW_EXPLAIN",
+      reviewItemId: "ri-1",
+      reviewSessionId: "rs-1",
+      ...over,
+    });
+  }
+
+  async function helpRow(id: string) {
+    const [row] = await db.select().from(s.helpRequests).where(eq(s.helpRequests.id, id));
+    return row;
+  }
+
+  it("WRITTEN: RESOLVED with the trimmed note, no verdict, no patch; HELP_RESOLVED with questionId null; no Telegram", async () => {
+    await addExplainRequest("hEx");
+    const answer = await appliedEntry(explain(70, "hEx", "WRITTEN", "  Lá đổi màu vì trời lạnh.  "));
+    expect(answer.change?.change).toEqual({
+      kind: "HELP_RESOLVED",
+      helpId: "hEx",
+      questionId: null,
+      note: "Lá đổi màu vì trời lạnh.",
+      resolvedAt: NOW.getTime(),
+      questionPatch: null,
+    });
+    expect(await helpRow("hEx")).toMatchObject({
+      status: "RESOLVED",
+      verdict: null,
+      questionPatch: null,
+      note: "Lá đổi màu vì trời lạnh.",
+      decisionId: uuid(70),
+      decidedBy: "web",
+      resolvedAt: NOW,
+    });
+    expect(env.HB_KV.data.get("head")).toBe(String(answer.change?.seq));
+    expect(messageFor).not.toHaveBeenCalled();
+    expect(queueNotification).not.toHaveBeenCalled();
+  });
+
+  it("IN_PERSON: the note is always empty", async () => {
+    await addExplainRequest("hEx");
+    const answer = await appliedEntry(explain(71, "hEx", "IN_PERSON", "ignored text"));
+    expect(answer.change?.change).toMatchObject({ kind: "HELP_RESOLVED", note: "", questionPatch: null });
+    expect(await helpRow("hEx")).toMatchObject({ status: "RESOLVED", note: "" });
+  });
+
+  it("WRITTEN with an empty note after trim is invalid (the routes answer 400); nothing is written", async () => {
+    await addExplainRequest("hEx");
+    await expect(decide(explain(72, "hEx", "WRITTEN", "   "))).rejects.toBeInstanceOf(InvalidDecisionError);
+    expect(await helpRow("hEx")).toMatchObject({ status: "OPEN", decisionId: null });
+    expect(await feedCount()).toBe(0);
+  });
+
+  it("a retry with the same decisionId answers the same; another decision gets 409 with the winner", async () => {
+    await addExplainRequest("hEx");
+    const first = await decide(explain(73, "hEx", "WRITTEN", "Giải thích"));
+    expect(await decide(explain(73, "hEx", "WRITTEN", "Giải thích"))).toEqual(first);
+    expect(await feedCount()).toBe(1);
+
+    const winner = first.kind === "applied" ? first.answer.change : null;
+    expect(await decide(explain(74, "hEx", "IN_PERSON", ""), DEVICE_ID)).toEqual({ kind: "already_decided", winner });
+    expect(await helpRow("hEx")).toMatchObject({ note: "Giải thích", decisionId: uuid(73) });
+  });
+
+  it("help.explain on a request that is not REVIEW_EXPLAIN → not_found", async () => {
+    expect(await decide(explain(75, "hMath", "WRITTEN", "x"))).toEqual({ kind: "not_found" });
+    expect(await decide(explain(76, "hPage", "IN_PERSON", ""))).toEqual({ kind: "not_found" });
+    expect(await decide(explain(77, "nope", "IN_PERSON", ""))).toEqual({ kind: "not_found" });
+    expect(await helpRow("hPage")).toMatchObject({ status: "OPEN" });
+    expect(await feedCount()).toBe(0);
+  });
+
+  it("the old help kinds on a REVIEW_EXPLAIN request → not_found (open or resolved), no AI call", async () => {
+    await addExplainRequest("hEx");
+    const old: Decision[] = [
+      { kind: "help.correct", decisionId: uuid(80), helpId: "hEx" },
+      { kind: "help.wrong", decisionId: uuid(81), helpId: "hEx", note: "" },
+      { kind: "help.regrade", decisionId: uuid(82), helpId: "hEx", answer: "1" },
+      { kind: "help.resolve_page", decisionId: uuid(83), helpId: "hEx", note: "" },
+    ];
+    for (const d of old) expect(await decide(d), d.kind).toEqual({ kind: "not_found" });
+    expect(await helpRow("hEx")).toMatchObject({ status: "OPEN" });
+
+    await appliedEntry(explain(84, "hEx", "IN_PERSON", ""));
+    for (const d of old) expect(await decide({ ...d, decisionId: uuid(90 + old.indexOf(d)) }), d.kind).toEqual({ kind: "not_found" });
+    expect(runGrade).not.toHaveBeenCalled();
+    expect(await feedCount()).toBe(1);
+  });
+
+  it("a REVIEW_EXPLAIN row without review_item_id can still be closed by help.explain (never stuck)", async () => {
+    await addExplainRequest("hNoItem", { reviewItemId: null, reviewSessionId: null });
+    expect(await decide({ kind: "help.resolve_page", decisionId: uuid(85), helpId: "hNoItem", note: "" })).toEqual({ kind: "not_found" });
+    const answer = await appliedEntry(explain(86, "hNoItem", "WRITTEN", "Đây"));
+    expect(answer.change?.change).toMatchObject({ helpId: "hNoItem", note: "Đây" });
+  });
+});
+
 describe("profile and PIN decisions", () => {
   it("profile.update: the last edit wins, nickname trimmed", async () => {
     await appliedEntry({ kind: "profile.update", decisionId: uuid(40), profileId: "p1", nickname: "Bông", grade: 3 });
@@ -407,6 +597,8 @@ describe("POST /api/device/decisions", () => {
 
     for (const body of [
       { kind: "help.correct", decisionId: "not-a-uuid", helpId: "hMath" },
+      // Web only (CONTRACT §16.1): the parent answers an explain request on the web.
+      { kind: "help.explain", decisionId: uuid(55), helpId: "hMath", mode: "IN_PERSON", note: "" },
       { kind: "help.regrade", decisionId: uuid(52), helpId: "hRead", answer: "   " },
       { kind: "pin.set", decisionId: uuid(53), salt: "c2FsdA==", hash: "aGFzaA==", iterations: 120_000 },
       { kind: "lesson.approve", decisionId: uuid(54), lessonId: "l1", title: "", subject: "KHAC", items: [{ question: " ", answer: "a", hint: "", criteria: "", sourceQuote: "", origin: "PARENT" }] },

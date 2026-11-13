@@ -1,4 +1,6 @@
 // OWNER: server-ai. Mounted at /api/device/ai: read, read-single, grade, extract-lesson, grade-review.
+// grade-review uses prompt grade_review_similar_v1 when the body has similar: true (CONTRACT.md §16).
+// SIMILAR_ITEM has no device route: the web calls runSimilarItem (web/routes.ts).
 //
 // Answer of a route (CONTRACT §5):
 // - A check before Claude fails → the normal status code and the error envelope (400, 409, 429).
@@ -13,7 +15,7 @@ import { depsOf } from "../deps";
 import type { AppEnv } from "../env";
 import { fail } from "../http/errors";
 import { MESSAGES } from "./client";
-import { EXTRACT_LESSON_TASK, GRADE_REVIEW_TASK, GRADE_TASK, READ_SINGLE_TASK, READ_TASK } from "./task-defs";
+import { EXTRACT_LESSON_TASK, GRADE_REVIEW_TASK, GRADE_TASK, gradeReviewTaskFor, READ_SINGLE_TASK, READ_TASK } from "./task-defs";
 import type { TaskDef } from "./task-defs";
 import { executeTask, finishExtractLesson, prepareTask } from "./tasks";
 import type { Finish, TaskCaller, TaskOutcome } from "./tasks";
@@ -29,6 +31,8 @@ export interface AiRoutesOptions {
 interface Route<Req extends { taskId: string }, Res, Out> {
   body: z.ZodType<Req>;
   def: TaskDef<Req, Res>;
+  /** Picks another def (same kind and result) from the body. Only grade-review uses it (similar: true). */
+  defFor?: (req: Req) => TaskDef<Req, Res>;
   finish?: Finish<Req, Res, Out>;
 }
 
@@ -41,7 +45,7 @@ const ROUTES = {
   "read-single": route({ body: ReadSingleRequest, def: READ_SINGLE_TASK }),
   grade: route({ body: GradeRequest, def: GRADE_TASK }),
   "extract-lesson": route({ body: ExtractLessonRequest, def: EXTRACT_LESSON_TASK, finish: finishExtractLesson }),
-  "grade-review": route({ body: GradeReviewRequest, def: GRADE_REVIEW_TASK }),
+  "grade-review": route({ body: GradeReviewRequest, def: GRADE_REVIEW_TASK, defFor: gradeReviewTaskFor }),
 };
 
 export function createAiRoutes(options: AiRoutesOptions = {}) {
@@ -72,11 +76,12 @@ async function handle<Req extends { taskId: string }, Res, Out>(
   const parsed = r.body.safeParse(json);
   if (!parsed.success) return fail(c, "INVALID_BODY", MESSAGES.INVALID_BODY);
   const req = parsed.data;
+  const def = r.defFor ? r.defFor(req) : r.def;
 
   // 2.–5. taskId, photos, budget, ai_calls row
   const deps = depsOf(c);
   const caller: TaskCaller = { taskId: req.taskId, deviceId: c.get("device")?.id ?? null };
-  const prepared = await prepareTask(deps, r.def as TaskDef<Req, unknown>, req, caller);
+  const prepared = await prepareTask(deps, def as TaskDef<Req, unknown>, req, caller);
   if (prepared.type === "cached") return c.json(prepared.outcome);
   if (prepared.type === "error") return fail(c, prepared.code, prepared.message);
 
@@ -94,7 +99,7 @@ async function handle<Req extends { taskId: string }, Res, Out>(
     const timer = setInterval(() => write(" "), keepAliveMs);
     let outcome: TaskOutcome<unknown>;
     try {
-      outcome = await executeTask(deps, r.def, req, prepared.callId, caller, r.finish);
+      outcome = await executeTask(deps, def, req, prepared.callId, caller, r.finish);
     } catch (err) {
       // executeTask does not throw; this is only a safety net.
       console.error("ai_stream_failed", err instanceof Error ? err.name : typeof err);

@@ -3,13 +3,16 @@
 // Special cases to try the error paths:
 // - Lesson l3: "Duyệt" answers 409 ALREADY_DECIDED (the tablet decided first).
 // - Help h2: the first "Chấm lại" answers applied: false (the AI still cannot grade).
+// - "Tạo câu tương tự": lesson l1 answers canned items in turn. Lesson l3: the first call answers
+//   503 AI_BUSY. The same taskId again answers the same item (like the Worker).
+// - Help h5 (OPEN) and h6 (RESOLVED) are REVIEW_EXPLAIN requests: only /explain works on them.
 // - Photo "mock-expired": 404 → "Ảnh đã hết hạn".
 // - Writes without the X-HB header answer 403, like the Worker.
 // - Rewards: POST with the same id again answers the saved row (like the Worker).
 
 import type { z } from "zod";
 import type { Change, ChangeEntry, DecisionAnswer, DecisionItem, QuestionPatch } from "../../shared/api";
-import type { HelpSummary, KidCard, LessonSummary, RewardDto } from "../../shared/web-api";
+import type { HelpSummary, KidCard, LessonSummary, RewardDto, WebSimilarAnswer } from "../../shared/web-api";
 import { vnDay, vnToday } from "../format";
 import { createMockDb } from "./fixtures";
 import type { MockDb, MockReward } from "./fixtures";
@@ -47,6 +50,9 @@ function writeLogin(on: boolean) {
 /** Builds the mock handler. Exported for tests; the app uses installMockApi(). */
 export function createMockHandler(db: MockDb = createMockDb(), options: { latencyMs?: number } = {}) {
   const answers = new Map<string, z.infer<typeof DecisionAnswer>>();
+  /** "Tạo câu tương tự" answers by taskId, and how many items each lesson got. */
+  const similarAnswers = new Map<string, z.infer<typeof WebSimilarAnswer>>();
+  const similarCount = new Map<string, number>();
   const latency = options.latencyMs ?? LATENCY_MS;
 
   function entry(decisionId: string, change: z.infer<typeof Change>): z.infer<typeof ChangeEntry> {
@@ -234,7 +240,39 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
 
     // ---------- Write ----------
     const decisionId = typeof body.decisionId === "string" ? body.decisionId : "";
-    let match = /^\/api\/web\/lessons\/([^/]+)\/(approve|reject)$/.exec(path);
+    let match = /^\/api\/web\/lessons\/([^/]+)\/similar$/.exec(path);
+    if (match) {
+      const id = decodeURIComponent(match[1] ?? "");
+      const detail = db.lessons[id];
+      if (!detail) return fail(404, "NOT_FOUND", "No such lesson");
+      // Like the Worker: no `winner` in this 409.
+      if (detail.lesson.status !== "PENDING_REVIEW") return fail(409, "ALREADY_DECIDED", "Lesson is not waiting for review");
+      const taskId = typeof body.taskId === "string" ? body.taskId : "";
+      const source = (typeof body.item === "object" && body.item !== null ? body.item : {}) as Json;
+      const question = typeof source.question === "string" ? source.question.trim() : "";
+      const answer = typeof source.answer === "string" ? source.answer.trim() : "";
+      if (taskId === "" || question === "" || answer === "") return fail(400, "INVALID_BODY", "Bad similar body");
+      const saved = similarAnswers.get(taskId);
+      if (saved) return json(200, saved);
+      if (db.similarFailsOnce.has(id)) {
+        db.similarFailsOnce.delete(id);
+        return fail(503, "AI_BUSY", "AI is busy");
+      }
+      const n = similarCount.get(id) ?? 0;
+      similarCount.set(id, n + 1);
+      const canned = db.similarItems[id] ?? [];
+      const item = canned[n % Math.max(1, canned.length)] ?? {
+        question: `${question} (câu tương tự ${n + 1})`,
+        answer,
+        hint: "",
+        criteria: "",
+      };
+      const result = { item };
+      similarAnswers.set(taskId, result);
+      return json(200, result);
+    }
+
+    match = /^\/api\/web\/lessons\/([^/]+)\/(approve|reject)$/.exec(path);
     if (match) {
       const id = decodeURIComponent(match[1] ?? "");
       const detail = db.lessons[id];
@@ -267,8 +305,25 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
           message: null,
         }));
       }
-      const items = (body.items as DecisionItem[]).map((item, index) => ({
-        id: item.id ?? crypto.randomUUID(),
+      const list = body.items as DecisionItem[];
+      const finalIds = list.map((item) => item.id ?? crypto.randomUUID());
+      // Like the Worker (CONTRACT.md §16): follow similarOf to a non-SIMILAR item of the same list.
+      const rootOf = (index: number): string | null => {
+        let current = list[index];
+        for (let steps = 0; steps < list.length && current !== undefined; steps += 1) {
+          const target = current.similarOf;
+          if (target === undefined) return null;
+          const from = current;
+          const at = list.findIndex((other) => other !== from && other.id === target);
+          if (at < 0) return null;
+          const found = list[at];
+          if (found?.origin !== "SIMILAR") return finalIds[at] ?? null;
+          current = found;
+        }
+        return null;
+      };
+      const items = list.map((item, index) => ({
+        id: finalIds[index] ?? crypto.randomUUID(),
         lessonId: id,
         profileId: detail.lesson.profileId,
         position: index,
@@ -282,6 +337,7 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         dueDate: null,
         lastResultCorrect: null,
         createdOrder: reviewedAt * 1000 + index,
+        similarOf: item.origin === "SIMILAR" ? rootOf(index) : null,
       }));
       const title = String(body.title ?? "");
       const subject = body.subject as typeof detail.lesson.subject;
@@ -298,12 +354,38 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
       }));
     }
 
+    match = /^\/api\/web\/help\/([^/]+)\/explain$/.exec(path);
+    if (match) {
+      const id = decodeURIComponent(match[1] ?? "");
+      const detail = db.help[id];
+      if (!detail || detail.review === null) return fail(404, "NOT_FOUND", "No such review request");
+      const old = answers.get(decisionId);
+      if (old) return json(200, old);
+      if (detail.request.status !== "OPEN") {
+        const winner = entry(crypto.randomUUID(), {
+          kind: "HELP_RESOLVED",
+          helpId: id,
+          questionId: null,
+          note: detail.request.note ?? "",
+          resolvedAt: Date.now(),
+          questionPatch: null,
+        });
+        return fail(409, "ALREADY_DECIDED", "Already decided", { winner });
+      }
+      const mode = body.mode;
+      const note = typeof body.note === "string" ? body.note.trim() : "";
+      if (mode !== "WRITTEN" && mode !== "IN_PERSON") return fail(400, "INVALID_BODY", "Bad mode");
+      if (mode === "WRITTEN" && note === "") return fail(400, "INVALID_BODY", "Empty explanation");
+      return decide(decisionId, () => resolveHelp(id, decisionId, null, mode === "WRITTEN" ? note : "", null));
+    }
+
     match = /^\/api\/web\/help\/([^/]+)\/(correct|wrong|regrade|resolve-page)$/.exec(path);
     if (match) {
       const id = decodeURIComponent(match[1] ?? "");
       const action = match[2];
       const detail = db.help[id];
-      if (!detail) return fail(404, "NOT_FOUND", "No such request");
+      // Like the Worker: these actions are not for REVIEW_EXPLAIN requests.
+      if (!detail || detail.review !== null) return fail(404, "NOT_FOUND", "No such request");
       const old = answers.get(decisionId);
       if (old) return json(200, old);
       if (detail.request.status !== "OPEN") {

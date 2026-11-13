@@ -23,6 +23,7 @@ import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.feature.check.ArithmeticChecker
 import com.dong.homeworkbuddy.feature.check.CheckQuestion
 import com.dong.homeworkbuddy.feature.check.CheckRepository
+import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.ImagePrep
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.check.MathVerdict
@@ -492,7 +493,9 @@ class ParentViewModel(
         _uiState.update { it.copy(notices = unseen) }
         val profiles = checkRepository.profiles()
         val nicknames = profiles.associate { it.id to it.nickname }
-        val summaries = helpRepository.open().map { request ->
+        // REVIEW_EXPLAIN requests are answered on the web only (server/CONTRACT.md §16.1): not listed, not counted.
+        val tabletRequests = helpRepository.open().filter { it.reason != HelpReason.REVIEW_EXPLAIN }
+        val summaries = tabletRequests.map { request ->
             val detail = helpRepository.detail(request.id)
             val question = detail?.question
             HelpRequestSummary(

@@ -1,8 +1,9 @@
 // OWNER: server-ai. Runs one AI task: the checks before Claude (CONTRACT §5), the Claude call, and
-// the ai_calls row. routes.ts streams the answer to the tablet; runGrade (help.regrade) waits for it.
+// the ai_calls row. routes.ts streams the answer to the tablet; runGrade (help.regrade) and
+// runSimilarItem (the web's "Tạo câu tương tự", §16) wait for it.
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { GradeResult } from "../../shared/api";
-import type { AiUsage, DraftItem, ErrorCode, LessonExtract, LessonExtractRaw } from "../../shared/api";
+import type { AiUsage, DraftItem, ErrorCode, LessonExtract, LessonExtractRaw, SimilarItem } from "../../shared/api";
 import { aiCalls, lessonDrafts } from "../db/schema";
 import type { Deps } from "../env";
 import { photoExists, signedImageUrl } from "../photos";
@@ -12,8 +13,8 @@ import { costMicroUsd } from "./cost";
 import { ground } from "./grounding";
 import { PROMPT_TEXT } from "./prompt-text";
 import { SYSTEM_PROMPT } from "./prompts";
-import { GRADE_TASK } from "./task-defs";
-import type { ExtractLessonInput, GradeInput, TaskDef } from "./task-defs";
+import { GRADE_TASK, SIMILAR_ITEM_TASK, SimilarItemChecked } from "./task-defs";
+import type { ExtractLessonInput, GradeInput, SimilarItemInput, TaskDef } from "./task-defs";
 
 export type TaskOutcome<T> =
   | { ok: true; result: T; usage: import("../../shared/api").AiUsage }
@@ -378,3 +379,20 @@ export async function runGrade(
   return result.success ? { ...outcome, result: result.data } : { ok: false, code: "AI_BAD_RESPONSE", message: MESSAGES.AI_BAD_RESPONSE };
 }
 
+/**
+ * Makes one similar item with prompt similar_item_v1 ("Tạo câu tương tự" on the web, CONTRACT.md §16).
+ * - Like runGrade: deviceId null (the web), same budget, same ai_calls row and idempotency.
+ *   taskId = the browser's UUID (one per click): the same taskId again gives the saved result.
+ * - The texts come back trimmed. An empty question or answer is AI_BAD_RESPONSE.
+ */
+export async function runSimilarItem(
+  deps: Deps,
+  input: { taskId: string } & SimilarItemInput,
+): Promise<TaskOutcome<SimilarItem>> {
+  const { taskId, ...req } = input;
+  const outcome = await runTask(deps, SIMILAR_ITEM_TASK, req, { taskId, deviceId: null });
+  if (!outcome.ok) return outcome;
+  // A cached row holds JSON from the DB: check it again (shape, trim, not empty).
+  const result = SimilarItemChecked.safeParse(outcome.result);
+  return result.success ? { ...outcome, result: result.data } : { ok: false, code: "AI_BAD_RESPONSE", message: MESSAGES.AI_BAD_RESPONSE };
+}

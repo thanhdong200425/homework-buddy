@@ -1,6 +1,6 @@
-// OWNER: server-ai. The 5 AI tasks (CONTRACT §5 table): kind, prompt, images in order, max_tokens,
-// schema and result shape. Pure data and functions (no DB, no prompt files), so eval/ can use the
-// same definitions as the Worker.
+// OWNER: server-ai. The AI tasks (CONTRACT §5 table, and §16 for SIMILAR_ITEM and the similar
+// grade-review prompt): kind, prompt, images in order, max_tokens, schema and result shape.
+// Pure data and functions (no DB, no prompt files), so eval/ can use the same definitions as the Worker.
 import type { z } from "zod";
 import {
   ExtractLessonRequest,
@@ -12,10 +12,11 @@ import {
   ReadResult,
   ReadSingleRequest,
   ReviewGrade,
+  SimilarItem,
 } from "../../shared/api";
 import type { AiKind } from "../../shared/api";
-import { extractLessonText, gradeReviewText, gradeText, readSingleText, readText } from "./prompts";
-import type { PromptName } from "./prompts";
+import { extractLessonText, gradeReviewText, gradeText, readSingleText, readText, similarItemText } from "./prompts";
+import type { PromptName, SimilarItemPromptInput } from "./prompts";
 import { SCHEMAS } from "./schemas";
 import type { JsonSchema } from "./schemas";
 
@@ -38,6 +39,7 @@ export type ReadSingleInput = z.infer<typeof ReadSingleRequest>;
 export type GradeInput = Omit<z.infer<typeof GradeRequest>, "taskId" | "type"> & { type: string };
 export type ExtractLessonInput = z.infer<typeof ExtractLessonRequest>;
 export type GradeReviewInput = z.infer<typeof GradeReviewRequest>;
+export type SimilarItemInput = SimilarItemPromptInput;
 
 // Thinking tokens count inside max_tokens, so these leave room above the JSON size (HomeworkAi.kt).
 export const READ_TASK: TaskDef<ReadInput, ReadResult> = {
@@ -92,4 +94,43 @@ export const GRADE_REVIEW_TASK: TaskDef<GradeReviewInput, ReviewGrade> = {
   result: ReviewGrade,
   photoIds: () => [],
   text: (t, req) => gradeReviewText(t, req),
+};
+
+/**
+ * Same task, kind and schema as GRADE_REVIEW_TASK, another prompt: for an item with origin SIMILAR
+ * (CONTRACT.md §16). Its numbers or words can differ from the lesson text, so the v1 prompt could
+ * answer CANNOT_GRADE too often.
+ */
+export const GRADE_REVIEW_SIMILAR_TASK: TaskDef<GradeReviewInput, ReviewGrade> = {
+  ...GRADE_REVIEW_TASK,
+  prompt: "grade_review_similar_v1",
+};
+
+/** grade-review: the similar prompt only when the tablet says so. Missing (an older app) = v1. */
+export function gradeReviewTaskFor(req: GradeReviewInput): TaskDef<GradeReviewInput, ReviewGrade> {
+  return req.similar === true ? GRADE_REVIEW_SIMILAR_TASK : GRADE_REVIEW_TASK;
+}
+
+/**
+ * What Claude must return for SIMILAR_ITEM: the 4 texts trimmed, question and answer not empty.
+ * Why a check here and not only in runSimilarItem: an empty answer then counts as AI_BAD_RESPONSE in
+ * ai_calls (ok = false), so a retry with the same taskId calls Claude again instead of answering
+ * the saved empty item.
+ */
+export const SimilarItemChecked: z.ZodType<SimilarItem> = SimilarItem.transform((it) => ({
+  question: it.question.trim(),
+  answer: it.answer.trim(),
+  hint: it.hint.trim(),
+  criteria: it.criteria.trim(),
+})).refine((it) => it.question !== "" && it.answer !== "", "empty question or answer");
+
+// One short item (4 fields) plus thinking: the math rule asks Claude to compute and check again.
+export const SIMILAR_ITEM_TASK: TaskDef<SimilarItemInput, SimilarItem> = {
+  kind: "SIMILAR_ITEM",
+  prompt: "similar_item_v1",
+  maxTokens: 4_000,
+  schema: SCHEMAS.similarItem,
+  result: SimilarItemChecked,
+  photoIds: () => [],
+  text: (t, req) => similarItemText(t, req),
 };

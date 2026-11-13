@@ -23,6 +23,13 @@ enum class ReviewOrigin {
 
     /** Added by the older sibling in parent mode. Claude never returns this value. */
     PARENT,
+
+    /**
+     * Made by the AI on the web from another item ("Tạo câu tương tự", server/CONTRACT.md §16).
+     * The parent approved it. [com.dong.homeworkbuddy.feature.review.ReviewItem.similarOf] is the item it was
+     * made from. The extract call never returns this value.
+     */
+    SIMILAR,
 }
 
 @Serializable
@@ -83,6 +90,11 @@ data class ReviewGradeInput(
     val sourceQuote: String,
     /** The text the child confirmed (from speech or typing). */
     val answer: String,
+    /**
+     * True for an item with origin SIMILAR. The server then uses the prompt for similar questions:
+     * the numbers or words can differ from the lesson text (server/CONTRACT.md §16).
+     */
+    val similar: Boolean,
 )
 
 /**
