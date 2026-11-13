@@ -28,12 +28,12 @@ beforeEach(async () => {
   ]);
 });
 
-function app() {
-  return mountForTest(rewardWebRoutes, "/api/web", { db, session: { email: "owner@example.com" }, now: () => now });
+function app(database: Db = db) {
+  return mountForTest(rewardWebRoutes, "/api/web", { db: database, session: { email: "owner@example.com" }, now: () => now });
 }
 
-const call = (method: string, path: string, body?: unknown) =>
-  app().request(path, body === undefined ? { method } : jsonInit(method, body), env, fakeCtx().ctx);
+const call = (method: string, path: string, body?: unknown, database: Db = db) =>
+  app(database).request(path, body === undefined ? { method } : jsonInit(method, body), env, fakeCtx().ctx);
 
 const create = (n: number, over: Record<string, unknown> = {}) =>
   call("POST", "/api/web/rewards", { id: uuid(n), profileId: "p1", emoji: "🍦", title: "Ăn kem", streakDays: 3, ...over });
@@ -142,6 +142,161 @@ describe("DELETE /api/web/rewards/:id", () => {
     expect(row?.archivedAt?.toISOString()).toBe(NOW.toISOString());
     expect((await call("DELETE", `/api/web/rewards/${uuid(98)}`)).status).toBe(404);
     expect((await call("DELETE", "/api/web/rewards/abc")).status).toBe(404);
+  });
+});
+
+describe("create and edit check the streak at once (CONTRACT.md §15)", () => {
+  /** A finished check session of p1 at 09:00 Vietnam time on each day. */
+  async function studied(...days: string[]) {
+    await db.insert(s.checkSessions).values(
+      days.map((day) => ({
+        id: `cs-${day}`,
+        profileId: "p1",
+        startedAt: new Date(`${day}T01:30:00Z`),
+        completedAt: new Date(`${day}T02:00:00Z`),
+        srcInstall: INSTALL,
+        srcSeq: 1,
+      })),
+    );
+  }
+
+  async function addReward(n: number, streakDays: number, createdAt: Date) {
+    await db.insert(s.rewards).values({ id: uuid(n), profileId: "p1", emoji: "🍦", title: "Ăn kem", streakDays, createdAt, updatedAt: createdAt });
+  }
+
+  /** The real db, but `method` throws (like a lost connection). */
+  function failingDb(method: string): Db {
+    return new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === method) throw new TypeError("db down");
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+
+  const grants = () => db.select().from(s.rewardGrants).orderBy(asc(s.rewardGrants.runStart), asc(s.rewardGrants.rewardId));
+  const feed = () => db.select().from(s.changeFeed).orderBy(asc(s.changeFeed.seq));
+  const edit = (n: number, streakDays: number, database: Db = db) =>
+    call("PATCH", `/api/web/rewards/${uuid(n)}`, { emoji: "🍦", title: "Ăn kem", streakDays }, database);
+
+  it("create: the current run (also the days before the reward) reaches it → grant, REWARD_EARNED and KV head", async () => {
+    await studied("2026-11-10", "2026-11-11", "2026-11-12"); // Tue–Thu; today (Thu 12) is done
+    const res = await create(60); // 3 days, made now
+    expect(res.status).toBe(200);
+    expect(RewardDto.parse(await res.json()).id).toBe(uuid(60));
+
+    const [grant, ...more] = await grants();
+    expect(more).toEqual([]);
+    expect(grant).toMatchObject({ rewardId: uuid(60), profileId: "p1", runStart: "2026-11-10", earnedOn: "2026-11-12", streakDays: 3 });
+    expect(grant?.earnedAt.toISOString()).toBe(NOW.toISOString());
+    const [row, ...others] = await feed();
+    expect(others).toEqual([]);
+    expect(row).toMatchObject({ kind: "REWARD_EARNED", targetId: grant?.id, source: "server" });
+    expect(env.HB_KV.data.get("head")).toBe(String(row?.seq));
+
+    // The page reloads after a save: the history has the grant.
+    const kid = KidRewards.parse(await (await call("GET", "/api/web/kids/p1/rewards")).json());
+    expect(kid.grants.map((g) => [g.id, g.earnedOn])).toEqual([[grant?.id, "2026-11-12"]]);
+
+    // A retry with the same id runs the check again: still one grant and one feed row.
+    expect((await create(60)).status).toBe(200);
+    expect(await grants()).toHaveLength(1);
+    expect(await feed()).toHaveLength(1);
+  });
+
+  it("create: no done day on or after the reward day yet → no grant, KV not touched", async () => {
+    await studied("2026-11-10", "2026-11-11"); // today (Thu 12) not done yet
+    expect((await create(61, { streakDays: 2 })).status).toBe(200);
+    expect(await grants()).toEqual([]);
+    expect(await feed()).toEqual([]);
+    expect(env.HB_KV.data.has("head")).toBe(false);
+  });
+
+  it("edit: a smaller streakDays that the current run reaches → grant at once", async () => {
+    await studied("2026-11-10", "2026-11-11", "2026-11-12");
+    await create(62, { streakDays: 5 });
+    expect(await grants()).toEqual([]);
+    now = new Date(NOW.getTime() + 60_000);
+    expect((await edit(62, 3)).status).toBe(200);
+    expect((await grants()).map((g) => [g.rewardId, g.runStart, g.earnedOn, g.streakDays])).toEqual([[uuid(62), "2026-11-10", "2026-11-12", 3]]);
+    const rows = await feed();
+    expect(rows.map((r) => r.kind)).toEqual(["REWARD_EARNED"]);
+    expect(env.HB_KV.data.get("head")).toBe(String(rows[0]?.seq));
+  });
+
+  it("the real case: run Wed 11–Fri 13, a 3-day reward made on Thu 12; saving it again grants at once", async () => {
+    await addReward(63, 3, new Date("2026-11-12T03:00:00Z")); // Thu 12, 10:00 Vietnam time
+    await studied("2026-11-11", "2026-11-12", "2026-11-13");
+    now = new Date("2026-11-13T05:00:00Z"); // Fri 13, 12:00 Vietnam time
+    expect((await edit(63, 3)).status).toBe(200);
+    expect((await grants()).map((g) => [g.runStart, g.earnedOn])).toEqual([["2026-11-11", "2026-11-13"]]);
+    expect(await feed()).toHaveLength(1);
+  });
+
+  it("edit: a run that already ended gets nothing, also with a smaller streakDays", async () => {
+    await addReward(65, 3, new Date("2026-11-09T01:00:00Z")); // Mon 9, 08:00 Vietnam time
+    await studied("2026-11-09", "2026-11-10"); // Mon, Tue; Wed 11 missed
+    // Today is Thu 12: the run ended on Wed 11 (the user's rule: no grant for old runs).
+    expect((await edit(65, 2)).status).toBe(200);
+    expect(await grants()).toEqual([]);
+    expect(await feed()).toEqual([]);
+    expect(env.HB_KV.data.has("head")).toBe(false);
+
+    // The same edit on Wed 11 (not done yet, so the run was still alive) would grant.
+    now = new Date("2026-11-11T03:00:00Z");
+    expect((await edit(65, 2)).status).toBe(200);
+    expect((await grants()).map((g) => [g.runStart, g.earnedOn])).toEqual([["2026-11-09", "2026-11-10"]]);
+  });
+
+  it("a run that is alive over an empty weekend still counts; a missed Monday ends it", async () => {
+    await addReward(66, 3, new Date("2026-11-12T03:00:00Z")); // Thu 12
+    await addReward(67, 3, new Date("2026-11-12T03:00:00Z"));
+    await studied("2026-11-12", "2026-11-13"); // Thu, Fri; Sat 14 and Sun 15 empty
+    now = new Date("2026-11-16T03:00:00Z"); // Mon 16, 10:00 Vietnam time, not done yet
+    expect((await edit(66, 2)).status).toBe(200);
+    expect((await grants()).map((g) => [g.rewardId, g.runStart, g.earnedOn])).toEqual([[uuid(66), "2026-11-12", "2026-11-13"]]);
+
+    now = new Date("2026-11-17T03:00:00Z"); // Tue 17: Mon 16 was missed, the run ended
+    expect((await edit(67, 2)).status).toBe(200);
+    expect((await grants()).map((g) => g.rewardId)).toEqual([uuid(66)]);
+  });
+
+  it("a failing grant is only logged: create and edit still answer 200 and save the reward", async () => {
+    await studied("2026-11-10", "2026-11-11", "2026-11-12");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    // doneDaysByProfile is the only raw query (execute): the routes themselves never use it.
+    const broken = failingDb("execute");
+
+    const res = await call("POST", "/api/web/rewards", { id: uuid(64), profileId: "p1", emoji: "🍦", title: "Ăn kem", streakDays: 3 }, broken);
+    expect(res.status).toBe(200);
+    expect(RewardDto.parse(await res.json())).toMatchObject({ id: uuid(64), streakDays: 3 });
+    const patched = await edit(64, 2, broken);
+    expect(patched.status).toBe(200);
+    expect(RewardDto.parse(await patched.json())).toMatchObject({ id: uuid(64), streakDays: 2 });
+    expect(error.mock.calls).toEqual([
+      ["reward_grant_failed", "TypeError"],
+      ["reward_grant_failed", "TypeError"],
+    ]);
+    error.mockRestore();
+    expect((await rows()).map((r) => [r.id, r.streakDays])).toEqual([[uuid(64), 2]]);
+    expect(await grants()).toEqual([]);
+    expect(env.HB_KV.data.has("head")).toBe(false);
+
+    // The next edit tries again and makes the grant.
+    expect((await edit(64, 2)).status).toBe(200);
+    expect((await grants()).map((g) => [g.earnedOn, g.streakDays])).toEqual([["2026-11-12", 2]]);
+  });
+
+  it("delete (archive) does not run the check", async () => {
+    // Both rewards are reached by today's run. They are inserted directly, so no check ran yet.
+    await addReward(70, 1, new Date("2026-11-01T00:00:00Z"));
+    await addReward(71, 1, new Date("2026-11-01T00:00:00Z"));
+    await studied("2026-11-12");
+    expect((await call("DELETE", `/api/web/rewards/${uuid(71)}`)).status).toBe(204);
+    expect(await grants()).toEqual([]);
+    expect(await feed()).toEqual([]);
+    expect(env.HB_KV.data.has("head")).toBe(false);
   });
 });
 

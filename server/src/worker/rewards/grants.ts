@@ -1,7 +1,12 @@
-// OWNER: server-sync. Makes reward grants after a push with finished sessions (CONTRACT.md §15).
-// - Only the latest streak run of the child counts: streakRuns(doneDays).at(-1).
-// - A reward qualifies when it is not archived, run.start >= the Vietnam date of its created_at,
-//   and the run has at least streak_days days.
+// OWNER: server-sync. Makes reward grants after a push with finished sessions, and after the parent
+// creates or edits a reward on the web (CONTRACT.md §15).
+// - Only the latest streak run of the child counts: streakRuns(doneDays).at(-1). It must still be
+//   alive today (Vietnam date, runIsAlive: same weekend rule as currentStreak). A run that already
+//   ended never earns a grant (the user's rule: a smaller streak_days later gives no grant for old runs).
+// - A reward qualifies when it is not archived, the run has at least streak_days days, and the run
+//   has at least one done day on or after the Vietnam date of its created_at. The whole run counts,
+//   also the days before the reward existed (the user's choice on 2026-11-13).
+// - earned_on = the later of run.days[streak_days - 1] and the first run day on or after that date.
 // - At most one grant per (reward, run): the unique index reward_grants_run_idx and
 //   INSERT ... ON CONFLICT DO NOTHING. So a repeated push, or two pushes at the same time, make one grant.
 // - Each new grant writes a REWARD_EARNED change_feed row (source "server") in the same transaction.
@@ -12,7 +17,7 @@ import { rewardGrants, rewards } from "../db/schema";
 import { publishHead, writeFeed } from "../decisions";
 import type { Deps } from "../env";
 import { doneDaysByProfile, vnDay } from "../stats/queries";
-import { streakRuns } from "../stats/streak";
+import { runIsAlive, streakRuns, type StreakRun } from "../stats/streak";
 import { epochDay } from "../sync/bootstrap";
 
 type RewardRow = typeof rewards.$inferSelect;
@@ -20,7 +25,8 @@ type NewGrant = typeof rewardGrants.$inferInsert;
 
 /**
  * Makes the new grants of these children. Safe to run many times (unique reward_id + run_start).
- * The caller catches errors: the push is saved already, and the next finished session tries again.
+ * The caller catches errors: the push or the reward is saved already. The next push with a finished
+ * session, or the next edit of the reward, tries again.
  */
 export async function grantRewards(deps: Deps, profileIds: readonly string[]): Promise<void> {
   const ids = [...new Set(profileIds)];
@@ -35,19 +41,21 @@ export async function grantRewards(deps: Deps, profileIds: readonly string[]): P
 
   // 2. The latest run of each child with rewards, and the rewards it reaches.
   const now = deps.now();
+  const today = vnDay(now);
   const wanted: NewGrant[] = [];
   for (const [profileId, list] of groupByProfile(active)) {
     const doneDays = (await doneDaysByProfile(deps.db, profileId)).get(profileId) ?? new Set<string>();
     const run = streakRuns(doneDays).at(-1);
-    if (!run) continue;
+    // A run that already ended never earns a grant, also when the parent lowers streak_days later.
+    if (!run || !runIsAlive(run, today)) continue;
     for (const r of list) {
-      // A run that started before the reward existed is not a "new" run (the user's rule).
-      if (run.start < vnDay(r.createdAt) || run.days.length < r.streakDays) continue;
+      const earnedOn = earnedDay(run, vnDay(r.createdAt), r.streakDays);
+      if (earnedOn === null) continue;
       wanted.push({
         rewardId: r.id,
         profileId,
         runStart: run.start,
-        earnedOn: run.days[r.streakDays - 1] as string,
+        earnedOn,
         emoji: r.emoji,
         title: r.title,
         streakDays: r.streakDays,
@@ -84,6 +92,20 @@ export async function grantRewards(deps: Deps, profileIds: readonly string[]): P
   });
   if (entries.length === 0) return;
   await publishHead(deps.env, Math.max(...entries.map((e) => e.seq)));
+}
+
+/**
+ * The day the run earns the reward, or null when it does not earn it (yet).
+ * createdDay is the Vietnam date of the reward's created_at. Dates are "YYYY-MM-DD", so text order is date order.
+ * - The run needs streakDays days. Days before createdDay count too.
+ * - The run needs one day on or after createdDay: the child studied at least once after the reward existed.
+ *   So a run that ended before the reward was created never counts.
+ */
+export function earnedDay(run: StreakRun, createdDay: string, streakDays: number): string | null {
+  const reached = run.days[streakDays - 1];
+  const firstAfter = run.days.find((day) => day >= createdDay);
+  if (reached === undefined || firstAfter === undefined) return null;
+  return reached > firstAfter ? reached : firstAfter;
 }
 
 function groupByProfile(rows: RewardRow[]): Map<string, RewardRow[]> {

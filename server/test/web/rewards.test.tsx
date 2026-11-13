@@ -76,6 +76,8 @@ describe("rewards tab", () => {
 
     const list = within((await screen.findByRole("heading", { name: "Phần thưởng" })).closest("section") as HTMLElement);
     expect(list.getByText("· chuỗi 3 ngày")).toBeTruthy();
+    // The rule since 2026-11-13: the current run counts too (CONTRACT.md §15).
+    expect(list.getByText(/Chuỗi đang có cũng được tính, miễn là em học ít nhất 1 ngày kể từ ngày tạo phần thưởng\./)).toBeTruthy();
     expect(list.getByText(/🍦 Ăn kem/)).toBeTruthy();
     expect(list.getByRole("button", { name: "Sửa Ăn kem" })).toBeTruthy();
     expect(list.getByRole("button", { name: "Xoá Chơi game" })).toBeTruthy();

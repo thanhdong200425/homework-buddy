@@ -1,6 +1,6 @@
-// streakRuns (rewards, CONTRACT.md §15): the same weekend rule as currentStreak, as a list of runs.
+// streakRuns and runIsAlive (rewards, CONTRACT.md §15): the same weekend rule as currentStreak.
 // November 2026: Mon 2, Mon 9, Mon 16, Mon 23.
-import { currentStreak, streakRuns } from "../../src/worker/stats/streak";
+import { currentStreak, runIsAlive, streakRuns } from "../../src/worker/stats/streak";
 import * as fake from "./fakes/streak";
 import streak from "../fixtures/streak-cases.json";
 
@@ -73,4 +73,42 @@ describe("streakRuns", () => {
       expect(fake.streakRuns(new Set(c.doneDays))).toEqual(streakRuns(new Set(c.doneDays)));
     });
   });
+});
+
+describe("runIsAlive", () => {
+  const run = (...days: string[]) => ({ start: days[0] as string, days });
+
+  it("alive on the last day, and on the next day while it is not done yet", () => {
+    expect(runIsAlive(run("2026-11-10", "2026-11-11"), "2026-11-11")).toBe(true); // Wed: done today
+    expect(runIsAlive(run("2026-11-10", "2026-11-11"), "2026-11-12")).toBe(true); // Thu: still in progress
+  });
+
+  it("ended when a Monday to Friday before today was missed", () => {
+    expect(runIsAlive(run("2026-11-09", "2026-11-10"), "2026-11-12")).toBe(false); // Wed 11 missed
+    expect(runIsAlive(run("2026-11-12", "2026-11-13"), "2026-11-17")).toBe(false); // Mon 16 missed
+  });
+
+  it("alive over an empty weekend: Fri → Sat, Sun and Mon", () => {
+    const fri = run("2026-11-12", "2026-11-13");
+    expect(runIsAlive(fri, "2026-11-14")).toBe(true);
+    expect(runIsAlive(fri, "2026-11-15")).toBe(true);
+    expect(runIsAlive(fri, "2026-11-16")).toBe(true);
+  });
+
+  it("a last day after today (the tablet clock is ahead) is alive; an empty run is not", () => {
+    expect(runIsAlive(run("2026-11-13"), "2026-11-12")).toBe(true);
+    expect(runIsAlive({ start: "2026-11-13", days: [] }, "2026-11-13")).toBe(false);
+  });
+
+  // The latest run is alive exactly when the streak on the web is more than 0.
+  it.each(streak.current.filter((c) => c.doneDays.some((d) => d <= c.today)).map((c) => [c.note, c] as const))(
+    "alive = (currentStreak > 0), and the test fake agrees: %s",
+    (_note, c) => {
+      const upToToday = new Set(c.doneDays.filter((d) => d <= c.today));
+      const last = streakRuns(upToToday).at(-1);
+      if (!last) throw new Error("expected a run");
+      expect(runIsAlive(last, c.today)).toBe(currentStreak(upToToday, c.today) > 0);
+      expect(fake.runIsAlive(last, c.today)).toBe(runIsAlive(last, c.today));
+    },
+  );
 });

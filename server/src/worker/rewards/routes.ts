@@ -3,15 +3,20 @@
 // - Plain writes, not decisions: the tablet never gets reward definitions, only grants.
 // - The browser makes the reward id, so a retried create answers the saved row (no second reward).
 // - Delete = archived_at. Grants that the child earned stay, and keep their own copy of the texts.
+// - Create and edit check the child's streak at once (grantRewards). So a run that already reaches
+//   the reward gets the grant now, not only after the next push. Delete does not grant.
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { type KidRewards, type RewardDto, type RewardGrantRow, WebRewardCreate, WebRewardUpdate } from "../../shared/web-api";
 import type { Db } from "../db/client";
 import { profiles, rewardGrants, rewards } from "../db/schema";
+import { errorName } from "../decisions";
+import { depsOf } from "../deps";
 import type { AppEnv } from "../env";
 import { fail } from "../http/errors";
 import { readJson } from "../sync/routes";
+import { grantRewards } from "./grants";
 
 type Out<T extends z.ZodType> = z.infer<T>;
 type RewardRow = typeof rewards.$inferSelect;
@@ -56,6 +61,8 @@ rewardWebRoutes.post("/rewards", async (c) => {
   // The same id again (a retry after a lost answer): the saved row, not the new body.
   const [row] = await db.select().from(rewards).where(eq(rewards.id, body.id));
   if (!row) return fail(c, "INTERNAL", "Reward not saved");
+  // A retry runs the check again. That is safe: the unique (reward_id, run_start) keeps one grant.
+  await grantNow(c, row.profileId);
   return c.json(rewardDto(row));
 });
 
@@ -72,6 +79,7 @@ rewardWebRoutes.patch("/rewards/:id", async (c) => {
     .where(and(eq(rewards.id, id), isNull(rewards.archivedAt)))
     .returning();
   if (!row) return fail(c, "NOT_FOUND", "Unknown reward");
+  await grantNow(c, row.profileId);
   return c.json(rewardDto(row));
 });
 
@@ -87,6 +95,19 @@ rewardWebRoutes.delete("/rewards/:id", async (c) => {
   if (rows.length === 0) return fail(c, "NOT_FOUND", "Unknown reward");
   return c.body(null, 204);
 });
+
+/**
+ * Grants the rewards that the child's current run already reaches (CONTRACT.md §15).
+ * An error is only logged (the error name): the reward is saved, so the answer stays 200.
+ * The next push with a finished session, or the next edit, tries again.
+ */
+async function grantNow(c: Context<AppEnv>, profileId: string): Promise<void> {
+  try {
+    await grantRewards(depsOf(c), [profileId]);
+  } catch (err) {
+    console.error("reward_grant_failed", errorName(err));
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Helpers (small copies of the ones in web/routes.ts, so the two files do not depend on each other)

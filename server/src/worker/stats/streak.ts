@@ -74,6 +74,20 @@ export function streakRuns(doneDays: ReadonlySet<string>): StreakRun[] {
   return runs;
 }
 
+/**
+ * True when the run is still going on [today] (Vietnam date "YYYY-MM-DD"), with the same rules as currentStreak:
+ * - Today not done yet is no break (today is still in progress).
+ * - A Saturday or Sunday that is not done is skipped. A Monday to Friday that is not done ends the run.
+ * So the run is alive when no Monday to Friday lies strictly between its last day and today.
+ * Then currentStreak(doneDays, today) = run.days.length for the latest run.
+ * A last day after today (for example the tablet clock is a little ahead) also counts as alive.
+ */
+export function runIsAlive(run: StreakRun, today: string): boolean {
+  const last = run.days.at(-1);
+  if (last === undefined) return false;
+  return !missedWeekday(epochDay(last), epochDay(today));
+}
+
 /** True when a Monday to Friday lies strictly between the two days. At most 3 steps: 3 days in a row always hold one. */
 function missedWeekday(from: number, to: number): boolean {
   for (let day = from + 1; day < to; day++) {

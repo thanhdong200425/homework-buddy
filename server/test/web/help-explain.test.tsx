@@ -109,7 +109,9 @@ describe("REVIEW_EXPLAIN help page", () => {
     expect(screen.getByText("36")).toBeTruthy();
     expect(screen.getByText("Chưa đúng rồi.")).toBeTruthy();
     expect(screen.getByText(/^Em nói · /)).toBeTruthy();
-    expect(screen.getByText("Chưa chấm")).toBeTruthy();
+    // "Mình chưa nhớ" has no verdict: the chip says what the child did, never "Chưa chấm".
+    expect(screen.getByText("Em chưa biết")).toBeTruthy();
+    expect(screen.queryByText("Chưa chấm")).toBeNull();
     expect(screen.getByText("(em chưa biết)")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Xem cả buổi ôn" }).getAttribute("href")).toBe("/review-sessions/rs1");
     // Not the parts of a check-homework request.

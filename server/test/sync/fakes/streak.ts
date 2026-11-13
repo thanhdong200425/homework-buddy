@@ -29,6 +29,12 @@ export function streakRuns(doneDays: ReadonlySet<string>): { start: string; days
   return runs;
 }
 
+/** Same rules as runIsAlive: no missed Monday–Friday between the run's last day and today. */
+export function runIsAlive(run: { days: string[] }, today: string): boolean {
+  const last = run.days[run.days.length - 1];
+  return last !== undefined && !weekdayBetween(last, today);
+}
+
 function weekdayBetween(from: string, to: string): boolean {
   const day = new Date(`${from}T00:00:00Z`);
   day.setUTCDate(day.getUTCDate() + 1);

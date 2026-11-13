@@ -96,6 +96,14 @@ export function similarErrorText(error: ApiError): string {
   }
 }
 
+/**
+ * The label of the quote line. A SIMILAR item keeps the quote of the item it was made from (the grader
+ * needs it), but its numbers or words differ, so the label says it is the original question in the book.
+ */
+export function quoteLabel(origin: Origin): string {
+  return origin === "SIMILAR" ? "Câu gốc trong sách" : "Trích trong bài";
+}
+
 /** The AI needs a question and an answer to make a similar item. */
 function canMakeSimilar(item: EditItem): boolean {
   return item.question.trim() !== "" && item.answer.trim() !== "";
@@ -556,7 +564,7 @@ function ItemEditor({
       </label>
       {fromAi && item.sourceQuote.trim() !== "" && (
         <p className="quote">
-          Trích trong bài: «{item.sourceQuote}»
+          {quoteLabel(item.origin)}: «{item.sourceQuote}»
         </p>
       )}
       {missing && <p className="field-error">Câu này thiếu câu hỏi hoặc đáp án, sẽ bị bỏ khi duyệt.</p>}
@@ -635,7 +643,11 @@ function LessonResult({ detail }: { detail: Detail }) {
                         </div>
                       )}
                     </dl>
-                    {item.sourceQuote !== "" && <p className="quote">Trích trong bài: «{item.sourceQuote}»</p>}
+                    {item.sourceQuote !== "" && (
+                      <p className="quote">
+                        {quoteLabel(item.origin)}: «{item.sourceQuote}»
+                      </p>
+                    )}
                   </li>
                 );
               })}

@@ -123,8 +123,9 @@ describe("Tạo câu tương tự", () => {
     expect(card(2).getByText("Tương tự câu 1")).toBeTruthy();
     expect(card(2).getByText("📕 Khi ôn, em sẽ được nhắc gấp sách lại.")).toBeTruthy();
     expect(card(2).getByText("Anh/chị kiểm tra lại đáp án trước khi duyệt nhé.")).toBeTruthy();
-    // sourceQuote is copied from the source item.
-    expect(card(2).getByText("Trích trong bài: «5 × 6 = 30»")).toBeTruthy();
+    // sourceQuote is copied from the source item. The label says it is the original question in the book.
+    expect(card(2).getByText("Câu gốc trong sách: «5 × 6 = 30»")).toBeTruthy();
+    expect(card(1).getByText("Trích trong bài: «5 × 6 = 30»")).toBeTruthy();
     expect(questionOf(3)).toBe("7 × 8 bằng bao nhiêu?");
 
     // Again from item 1: the new item goes after the first similar item, not before it.

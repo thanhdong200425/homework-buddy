@@ -403,7 +403,7 @@ history. The tablet saves restored grants with `seenByKid = true` (no popup for 
 
 ## 15. Rewards (streak rewards)
 
-Plan: `docs/plans/plan-rewards.md` (agreed with the user on 2026-11-12).
+Plan: `docs/plans/plan-rewards.md` (agreed with the user on 2026-11-12; the grant rule changed on 2026-11-13, see below).
 
 - **Rewards** (`rewards`, server-only): the parent creates, edits and archives them on the web
   only. Fields: profile, emoji (≤ 16), title (≤ 60), streak_days (1–100). Trimmed on the server;
@@ -413,17 +413,50 @@ Plan: `docs/plans/plan-rewards.md` (agreed with the user on 2026-11-12).
 - Web routes (`src/worker/rewards/routes.ts`, shapes in `web-api.ts`):
   `GET /api/web/kids/:profileId/rewards` → `KidRewards`; `POST /api/web/rewards` → `RewardDto`;
   `PATCH /api/web/rewards/:id` → `RewardDto` (404 when archived); `DELETE /api/web/rewards/:id` → 204.
-- **Grants** (`reward_grants`, server-only, made by `grantRewards` after a push, §6):
+  POST and PATCH also run the grant check (see "Check on create/edit").
+- **Grants** (`reward_grants`, server-only, made by `grantRewards` after a push (§6) and after a
+  web create or edit, see "Check on create/edit" below):
   - Only the **latest** streak run of the child counts: `streakRuns(doneDays).at(-1)` (same
     weekend rule as `currentStreak`). doneDays = `doneDaysByProfile` (§12).
-  - A reward qualifies when it is not archived, `run.start >= Vietnam date of created_at` (a run
-    that starts on the creation day counts), and `run.days.length >= streak_days`.
+  - **Current run only** (added 2026-11-13): the latest run must still be alive today (Vietnam date
+    of `deps.now()`): `runIsAlive(run, today)` in `stats/streak.ts`.
+    - Alive = no Monday to Friday between the run's last day and today was missed. Today not done
+      yet is no break, and an empty Saturday or Sunday is skipped (same rules as `currentStreak`).
+      So the run is alive exactly when the streak number is more than 0.
+    - A run that already ended never earns a grant, on every path (push, create, edit).
+    - Why: the user's rule "a smaller streak_days later gives no grant for old runs". The check on
+      create/edit (below) could otherwise grant an ended run. Example: a 3-day reward made Mon 9,
+      done Mon 9 and Tue 10, Wed 11 missed, the parent lowers it to 2 days on Thu 12 → no grant.
+    - A last day after today (the tablet clock is a little ahead) counts as alive.
+  - A reward qualifies when all of these are true:
+    - it is not archived;
+    - `run.days.length >= streak_days`;
+    - the run has at least one done day on or after the Vietnam date of `created_at`.
+  - The whole run counts, also the days before the reward existed. The child must study at least
+    once on or after the creation day. So a run that ended before that day never counts.
+  - `earned_on` = the later of `run.days[streak_days - 1]` and the first run day `>=` the creation
+    day (`earnedDay()` in `rewards/grants.ts`).
   - At most one grant per (reward, run): unique `(reward_id, run_start)`, `INSERT … ON CONFLICT DO
-    NOTHING`. `earned_on = run.days[streak_days - 1]`.
+    NOTHING`. A later new run can earn the same reward again.
+  - Changed on 2026-11-13 (user's choice): the old rule was `run.start >= Vietnam date of created_at`
+    and `earned_on = run.days[streak_days - 1]`. With it, a child whose run started before the reward
+    got nothing until she missed a school day and started a new run.
+    - Example: run 11-11, 11-12, 11-13 and a 3-day reward created on 11-12. Old rule: no grant.
+      New rule: a grant with `earned_on` 11-13.
   - The grant copies emoji, title and streak_days. A later edit or archive does not change it.
   - Each new grant writes `change_feed` (`REWARD_EARNED`, source `"server"`, new random decision
     id, target = grant id) in the same transaction; then `head` in KV after the commit.
   - A profile with no active reward → no other query.
+- **Check on create/edit** (added 2026-11-13, user's choice): after `POST /api/web/rewards` or
+  `PATCH /api/web/rewards/:id` saved the row, the route runs `grantRewards(deps, [profileId])` for
+  that child (`grantNow()` in `rewards/routes.ts`).
+  - Why: a run that already reaches the reward gets the grant at once, not only after the next push.
+    The tablet shows it after its next pull (about 15 s while the app is open).
+  - An error there is only logged (`reward_grant_failed <ErrorName>`). The HTTP answer does not
+    change. The next push with a finished session, or the next edit, tries again.
+  - A retried create with the same id (it answers the saved row) runs the check again. This is safe
+    because of the unique `(reward_id, run_start)`.
+  - `DELETE` (archive) does not run the check.
 - **Use:** decision `reward.use` from the tablet (§7). First use wins. No undo, no expiry.
 - **Tablet:** Room table `reward_grants` (v5, `MIGRATION_4_5`), written only from `REWARD_EARNED`,
   `REWARD_USED`, decision answers and bootstrap. **No sync triggers** (not in `SYNC_TABLES`).

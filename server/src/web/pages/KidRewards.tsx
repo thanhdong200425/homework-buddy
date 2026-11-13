@@ -71,8 +71,8 @@ export function KidRewards({ profileId }: { profileId: string }) {
         <>
           <Section title="Phần thưởng">
             <p className="section-note">
-              Em nhận phần thưởng khi chuỗi ngày học đủ số ngày. Chỉ chuỗi bắt đầu từ ngày tạo phần thưởng trở đi mới được
-              tính. Em chỉ thấy phần thưởng sau khi nhận.
+              Em nhận phần thưởng khi chuỗi ngày học đủ số ngày. Chuỗi đang có cũng được tính, miễn là em học ít nhất 1
+              ngày kể từ ngày tạo phần thưởng. Em chỉ thấy phần thưởng sau khi nhận.
             </p>
             {notice && (
               <Banner tone={notice.tone} onClose={() => setNotice(null)}>

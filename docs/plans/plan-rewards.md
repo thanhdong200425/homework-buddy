@@ -7,7 +7,10 @@
   - Chỉ gia đình mình dùng, không thu tiền.
   - Anh/chị tạo và sửa phần thưởng **chỉ trên web**. Phần thưởng gồm emoji + tên.
   - Mỗi em có **nhiều mốc**. Hai em có thể có phần thưởng khác nhau cho cùng mốc.
-  - Em nhận **1 lần mỗi chuỗi streak**. Chỉ **chuỗi mới** (bắt đầu sau khi tạo phần thưởng) mới được tính.
+  - Em nhận **1 lần mỗi chuỗi streak**. ~~Chỉ **chuỗi mới** (bắt đầu sau khi tạo phần thưởng) mới được tính.~~
+    - **Đổi ngày 2026-11-13 (bạn chọn):** chuỗi đang có cũng được tính, kể cả các ngày trước khi tạo phần thưởng.
+      Điều kiện: chuỗi có ít nhất 1 ngày học từ ngày tạo phần thưởng trở đi (giờ VN). Xem `server/CONTRACT.md` §15.
+    - Lý do: với luật cũ, em đang có chuỗi thì phải nghỉ 1 ngày học (T2–T6) rồi mới nhận được.
   - Phần thưởng **ẩn** đến khi đạt mốc. Khi nhận: **popup chúc mừng** và nút "🎁 Phần thưởng (n)".
   - Em bấm "Dùng" → confirm dialog → hết. **Không có nút hoàn lại.**
   - Khi em dùng: Worker gửi **Telegram** cho anh/chị.
@@ -18,7 +21,7 @@
 ## Goal
 
 - Web: thêm tab "Phần thưởng" ở trang của em, để tạo, sửa, xoá phần thưởng và xem lịch sử.
-- Server: tự tạo 1 "lượt nhận" (grant) khi một chuỗi mới đạt mốc, rồi gửi xuống tablet qua `change_feed`.
+- Server: tự tạo 1 "lượt nhận" (grant) khi một chuỗi mới đạt mốc (từ 2026-11-13: cả chuỗi đang có, xem Context), rồi gửi xuống tablet qua `change_feed`.
 - Tablet: popup + nút ở KidMenu, màn hình "Phần thưởng", confirm dialog, dùng 1 lần.
 - Ngoài scope:
   - Hoàn lại, hết hạn, ảnh phần thưởng.
@@ -31,9 +34,9 @@
 
 | Câu hỏi | Quyết định | Lý do |
 |---|---|---|
-| Ai tạo grant? | Server, ngay sau mỗi push có buổi học đã xong | Server có toàn bộ lịch sử, kể cả sau khi cài lại app. Chỉ 1 nơi ghi nên unique index chặn được trùng. |
-| "Chuỗi mới" là gì? | Chuỗi có ngày đầu ≥ ngày tạo phần thưởng (giờ VN) | Bạn chọn "chỉ chuỗi mới". Chuỗi bắt đầu đúng ngày tạo vẫn được tính. |
-| Chuỗi nào được xét? | Chỉ **chuỗi mới nhất** của em | Sửa mốc nhỏ lại không được tạo grant cho các chuỗi cũ. Buổi học cần AI (cần mạng), nên push đến ngay sau đó. |
+| Ai tạo grant? | Server, ngay sau mỗi push có buổi học đã xong. **Từ 2026-11-13:** cũng chạy ngay khi anh/chị tạo hoặc sửa phần thưởng trên web (lỗi chỉ ghi log, câu trả lời HTTP không đổi). Xoá thì không chạy | Server có toàn bộ lịch sử, kể cả sau khi cài lại app. Chỉ 1 nơi ghi nên unique index chặn được trùng. Kiểm tra lúc tạo/sửa: chuỗi đã đủ thì có grant ngay, tablet thấy sau lần pull tiếp theo (khoảng 15 s). |
+| "Chuỗi mới" là gì? | ~~Chuỗi có ngày đầu ≥ ngày tạo phần thưởng (giờ VN)~~ **Đổi ngày 2026-11-13:** chuỗi mới nhất, tính cả các ngày trước khi tạo phần thưởng, nhưng phải có ít nhất 1 ngày học ≥ ngày tạo (giờ VN). `earned_on` = ngày muộn hơn giữa `days[streak_days - 1]` và ngày học đầu tiên ≥ ngày tạo | ~~Bạn chọn "chỉ chuỗi mới". Chuỗi bắt đầu đúng ngày tạo vẫn được tính.~~ Bạn đổi luật: với luật cũ, chuỗi 11-11, 11-12, 11-13 và phần thưởng 3 ngày tạo ngày 11-12 → không có grant. Chuỗi kết thúc trước ngày tạo thì vẫn không được tính. |
+| Chuỗi nào được xét? | Chỉ **chuỗi mới nhất** của em. **Từ 2026-11-13:** chuỗi đó phải **còn sống hôm nay** (giờ VN, cùng luật T7/CN như `currentStreak`, hàm `runIsAlive()`). Chuỗi đã đứt thì không bao giờ có grant (push, tạo, sửa) | Sửa mốc nhỏ lại không được tạo grant cho các chuỗi cũ. Buổi học cần AI (cần mạng), nên push đến ngay sau đó. Từ khi tạo/sửa trên web cũng kiểm tra, chuỗi mới nhất có thể đã đứt, nên cần thêm điều kiện "còn sống". |
 | 1 lần mỗi chuỗi | Unique index `(reward_id, run_start)` | Push chạy lại hoặc 2 push cùng lúc vẫn chỉ ra 1 grant. |
 | Sửa sau khi nhận | Grant lưu bản chụp `emoji, title, streakDays` | Bạn chọn giữ nguyên. Lịch sử luôn đúng với cái em thật sự nhận. |
 | Xoá phần thưởng | `archived_at` (xoá mềm) | Grant cũ vẫn dùng được. |
@@ -151,9 +154,11 @@ export async function grantRewards(deps: Deps, profileIds: readonly string[]): P
 Với mỗi em:
 1. Đọc `rewards` của em với `archived_at IS NULL`. Nếu không có → dừng (không query thêm).
 2. `last = streakRuns(doneDaysByProfile(db, id).get(id)).at(-1)`. Dùng `doneDaysByProfile` có sẵn ở `stats/queries.ts:131`.
-3. Chọn reward `r` có `last.start >= vnDay(r.createdAt)` và `last.days.length >= r.streakDays`.
+   - **Thêm ngày 2026-11-13:** nếu `!runIsAlive(last, vnDay(now))` → bỏ qua em này (chuỗi đã đứt).
+3. Chọn reward `r` có ~~`last.start >= vnDay(r.createdAt)`~~ và `last.days.length >= r.streakDays`.
+   - **Đổi ngày 2026-11-13:** thay `last.start >= vnDay(r.createdAt)` bằng "`last.days` có ít nhất 1 ngày `>= vnDay(r.createdAt)`" (`earnedDay()` trong `grants.ts`).
 4. Mở 1 transaction:
-   - `INSERT … ON CONFLICT (reward_id, run_start) DO NOTHING RETURNING *`, với `earnedOn = last.days[r.streakDays - 1]`.
+   - `INSERT … ON CONFLICT (reward_id, run_start) DO NOTHING RETURNING *`, với ~~`earnedOn = last.days[r.streakDays - 1]`~~ `earnedOn` = ngày muộn hơn giữa `last.days[r.streakDays - 1]` và ngày đầu tiên `>= vnDay(r.createdAt)` (đổi ngày 2026-11-13).
    - Mỗi dòng mới → `writeFeed(tx, { decisionId: crypto.randomUUID(), targetId: grant.id, source: "server", change: REWARD_EARNED })`.
 5. Sau commit, gọi `publishHead(env, maxSeq)`.
 
@@ -397,7 +402,7 @@ AlertDialog(
 
 ### 13. CONTRACT.md
 
-- §15 Rewards: luật grant (chuỗi mới nhất, `start >= ngày tạo`, unique), bản chụp, archive, `reward.use`, Telegram, bootstrap, không có trigger trên tablet.
+- §15 Rewards: luật grant (chuỗi mới nhất, ~~`start >= ngày tạo`~~ có ít nhất 1 ngày `>= ngày tạo` (đổi ngày 2026-11-13), unique), bản chụp, archive, `reward.use`, Telegram, bootstrap, không có trigger trên tablet. Từ 2026-11-13: kiểm tra grant ngay khi tạo/sửa trên web.
 - §6: sau commit, push gọi `grantRewards(sessionProfiles)`.
 - §7: thêm dòng `reward.use` vào bảng.
 - §9: thêm `grants`.
@@ -414,7 +419,13 @@ Server (`npm run verify`):
   - Chuỗi mới 3 ngày → 1 grant + 1 `REWARD_EARNED` (source "server").
   - Push lại, hoặc ngày thứ 4 → vẫn 1 grant.
   - Đứt rồi có chuỗi mới 3 ngày → grant thứ 2.
-  - Chuỗi bắt đầu trước ngày tạo → không có grant. Chuỗi sau → có grant.
+  - ~~Chuỗi bắt đầu trước ngày tạo → không có grant. Chuỗi sau → có grant.~~ Đổi ngày 2026-11-13:
+    - Chuỗi bắt đầu trước ngày tạo, có 1 ngày ≥ ngày tạo → có grant, `earnedOn` đúng. Chuỗi sau → grant thứ 2.
+    - Chuỗi kết thúc trước ngày tạo → không có grant.
+    - Chuỗi đủ dài nhưng chưa có ngày ≥ ngày tạo → không có grant, cho đến khi em học tiếp.
+    - Ngày tạo nằm giữa chuỗi; `streakDays` lớn hơn chuỗi → không có grant.
+    - Chuỗi đã đứt (push trễ của buổi cũ, hoặc sửa mốc nhỏ lại sau khi đứt) → không có grant.
+    - Chuỗi còn sống qua T7/CN trống → vẫn được tính. Thiếu T2 → đứt.
   - Archive → không có grant mới. Grant cũ vẫn còn.
   - 2 reward (3 và 5 ngày) → `earnedOn` đúng, bản chụp đúng.
   - Sửa mốc nhỏ lại → chỉ chuỗi hiện tại được grant.
@@ -435,6 +446,7 @@ Server (`npm run verify`):
   - Profile không có → 404.
   - PATCH, DELETE (archive).
   - GET trả reward đang dùng + mọi grant, mới nhất trước.
+  - Từ 2026-11-13: POST và PATCH tạo grant ngay (grant + `REWARD_EARNED` + KV head). Grant lỗi → vẫn 200. DELETE không tạo grant.
 - `test/core/bootstrap.test.ts`: có `grants`.
 - `test/core/telegram.test.ts`: `rewardUsedMessage` + link.
 - `test/web/rewards.test.tsx`:

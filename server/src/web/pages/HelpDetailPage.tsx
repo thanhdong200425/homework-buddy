@@ -561,7 +561,10 @@ function ReviewAnswerList({ answers }: { answers: readonly ReviewAnswer[] }) {
       {answers.map((answer, index) => (
         <li key={index} className="review-answer">
           <div className="review-answer-line">
-            <Chip tone={verdictTone(answer.verdict)}>{verdictText(answer.verdict)}</Chip>
+            {/* "Mình chưa nhớ" has no verdict on purpose: show what the child did, not "Chưa chấm". */}
+            <Chip tone={verdictTone(answer.verdict)}>
+              {answer.source === "DONT_KNOW" ? "Em chưa biết" : verdictText(answer.verdict)}
+            </Chip>
             <span className="attempt-answer pre-wrap">
               {answer.source === "DONT_KNOW" ? "(em chưa biết)" : answer.answer.trim() === "" ? "(trống)" : answer.answer}
             </span>
