@@ -1,5 +1,6 @@
 package com.dong.homeworkbuddy.core.data.entities
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
@@ -66,4 +67,7 @@ data class ReviewItemEntity(
     // Only the server sets it (pull, bootstrap). No foreign key: the server already checked it.
     // Last column, because MIGRATION_5_6 adds it at the end of the table.
     val similarOf: String?,
+    @ColumnInfo(defaultValue = "0") val retired: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val skipRevision: Int = 0,
+    @ColumnInfo(defaultValue = "0") val skippedRevision: Int = 0,
 )

@@ -581,7 +581,7 @@ class RoomLessonRepositoryTest {
         assertNotEquals(sessionId, repo.startSession(KID2, at("16:10:00Z")))
     }
 
-    // ---------- v6: group rule reads, "Nhờ anh/chị giải thích" ----------
+    // ---------- Similar questions and review queue ----------
 
     @Test
     fun entries_carrySimilarOf() = runTest {
@@ -594,52 +594,75 @@ class RoomLessonRepositoryTest {
         assertNull(byQuestion.getValue("root").item.similarOf)
         assertEquals(ids.getValue("root"), byQuestion.getValue("sim").item.similarOf)
         assertEquals(ReviewOrigin.SIMILAR, byQuestion.getValue("sim").item.origin)
-        assertEquals(ids.getValue("root"), byQuestion.getValue("sim").item.toCard().group)
     }
 
     @Test
-    fun itemsAnsweredOn_usesTheVietnamDay_andOnlyThisChild() = runTest {
-        readyLesson(KID2, at("08:05:00Z"), "before", "start", "end", "after")
-        readyLesson(KID4, at("08:06:00Z"), "other child")
-        val ids = (repo.entries(KID2) + repo.entries(KID4)).associate { it.item.question to it.item.id }
-        val session = repo.startSession(KID2, at("08:10:00Z"))
-        val other = repo.startSession(KID4, at("08:10:00Z"))
-        // Vietnam is UTC+7: Nov 11 in Vietnam is from Nov 10 17:00 UTC to Nov 11 17:00 UTC.
-        answer(session, ids.getValue("before"), "2026-11-10T16:59:59.999Z")
-        answer(session, ids.getValue("start"), "2026-11-10T17:00:00Z")
-        answer(session, ids.getValue("end"), "2026-11-11T16:59:59.999Z")
-        answer(session, ids.getValue("after"), "2026-11-11T17:00:00Z")
-        answer(session, ids.getValue("end"), "2026-11-11T10:00:00Z")
-        answer(other, ids.getValue("other child"), "2026-11-11T10:00:00Z")
-
-        val nov11 = repo.itemsAnsweredOn(KID2, LocalDate.of(2026, 11, 11))
-
-        assertEquals(setOf(ids.getValue("start"), ids.getValue("end")), nov11)
-        assertEquals(setOf(ids.getValue("before")), repo.itemsAnsweredOn(KID2, LocalDate.of(2026, 11, 10)))
-        assertEquals(setOf(ids.getValue("after")), repo.itemsAnsweredOn(KID2, LocalDate.of(2026, 11, 12)))
-        assertEquals(setOf(ids.getValue("other child")), repo.itemsAnsweredOn(KID4, LocalDate.of(2026, 11, 11)))
-        assertTrue(repo.itemsAnsweredOn("missing", LocalDate.of(2026, 11, 11)).isEmpty())
-    }
-
-    @Test
-    fun dueCount_followsTheGroupRule_likeTheSession() = runTest {
+    fun dueCountAndSessionIncludeBothOriginalsAndBothVariants() = runTest {
         readyLesson(KID2, at("08:05:00Z"), "root", "sim-1", "sim-2", "single")
         val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
         makeSimilar(ids.getValue("sim-1"), ids.getValue("root"))
         makeSimilar(ids.getValue("sim-2"), ids.getValue("root"))
         val today = LocalDate.of(2026, 11, 11)
 
-        // One card for the whole group, plus the single item.
-        assertEquals(2, repo.dueCount(KID2, today))
+        assertEquals(4, repo.dueCount(KID2, today))
+        val first = requireNotNull(repo.openSession(KID2, today, at("09:25:00Z")))
+        assertEquals(listOf("root", "sim-1", "sim-2", "single"), first.entries.map { it.item.question })
 
-        // The child answers "root" right today (16:30 in Vietnam): due in 3 days. The similar cards wait.
-        val session = repo.startSession(KID2, at("09:30:00Z"))
-        answer(session, ids.getValue("root"), "2026-11-11T09:30:00Z")
+        // A correct answer reschedules only the card that the child answered.
+        answer(requireNotNull(first.sessionId), ids.getValue("root"), "2026-11-11T09:30:00Z")
         repo.updateSchedule(ids.getValue("root"), 2, today.plusDays(3), true)
 
-        assertEquals(1, repo.dueCount(KID2, today))
-        // Tomorrow the group has a card again (one similar card).
-        assertEquals(2, repo.dueCount(KID2, today.plusDays(1)))
+        assertEquals(3, repo.dueCount(KID2, today))
+        val second = requireNotNull(repo.openSession(KID2, today, at("09:40:00Z")))
+        assertEquals(listOf("sim-1", "sim-2", "single"), second.entries.map { it.item.question })
+    }
+
+    @Test
+    fun openingConsumesSkipsOnceAndRetirementPreservesTheAttempt() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "skip", "finish")
+        val today = LocalDate.of(2026, 11, 11)
+        val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
+        val skippedId = ids.getValue("skip")
+        val finalId = ids.getValue("finish")
+        repo.updateSchedule(finalId, 3, today, true)
+        db.reviewItemDao().applyQueue(skippedId, false, 1, 0)
+
+        assertEquals(ReviewAvailability(1), repo.availability(KID2, today))
+        val opened = requireNotNull(repo.openSession(KID2, today, at("08:10:00Z")))
+        val sessionId = requireNotNull(opened.sessionId)
+        val card = opened.entries.single().item.toCard()
+        assertEquals(finalId, card.id)
+        repo.addAttempt(
+            sessionId,
+            finalId,
+            "sai",
+            AnswerSource.TYPED,
+            Verdict.INCORRECT,
+            "",
+            at("08:12:00Z"),
+            schedule = ReviewScheduler.next(card, correct = false, today = today),
+        )
+
+        // Replaying a pending web update after consumption cannot skip the item again.
+        db.reviewItemDao().applyQueue(skippedId, false, 1, 0)
+        val next = requireNotNull(repo.openSession(KID2, today, at("08:13:00Z")))
+        assertEquals(skippedId, next.entries.single().item.id)
+        assertEquals("sai", db.reviewAttemptDao().forSession(sessionId).single().answer)
+        assertTrue(requireNotNull(db.reviewItemDao().byId(finalId)).retired)
+    }
+
+    @Test
+    fun allSkippedOpeningConsumesTheRequestWithoutCreatingASession() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "only")
+        val today = LocalDate.of(2026, 11, 11)
+        val id = repo.entries(KID2).single().item.id
+        db.reviewItemDao().applyQueue(id, false, 1, 0)
+
+        assertEquals(ReviewAvailability(0, allSkipped = true), repo.availability(KID2, today))
+        val opening = requireNotNull(repo.openSession(KID2, today, at("08:10:00Z")))
+        assertNull(opening.sessionId)
+        assertTrue(opening.entries.isEmpty())
+        assertEquals(ReviewAvailability(1), repo.availability(KID2, today))
     }
 
     @Test

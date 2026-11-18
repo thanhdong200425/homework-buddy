@@ -77,8 +77,8 @@ class MainActivity : ComponentActivity() {
                     loadUnseenResults = { profileId -> container.helpRepository.unseenResolved(profileId) },
                     markResultsSeen = { ids -> container.helpRepository.markSeen(ids) },
                     loadProfile = { profileId -> container.lessonRepository.profile(profileId) },
-                    loadDueCount = { profileId ->
-                        container.lessonRepository.dueCount(profileId, container.clock.today())
+                    loadReviewAvailability = { profileId ->
+                        container.lessonRepository.availability(profileId, container.clock.today())
                     },
                     // A thrown error is caught in AppNavigation: KidMenu then shows no streak line.
                     loadStreak = { profileId ->
@@ -171,7 +171,7 @@ private fun ReviewRoute(container: AppContainer, profileId: String, onExit: () -
     var askExit by remember { mutableStateOf(false) }
     // Nothing to lose while loading, when nothing is due, or after the summary.
     val asks = when (state.step) {
-        ReviewStep.Loading, ReviewStep.NothingDue, is ReviewStep.Summary -> false
+        ReviewStep.Loading, ReviewStep.NothingDue, ReviewStep.AllSkipped, is ReviewStep.Summary -> false
         else -> true
     }
     BackHandler(enabled = asks) { askExit = true }

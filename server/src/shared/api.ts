@@ -62,7 +62,7 @@ export const PhotoKind = z.enum(["TASK", "ANSWER", "FIX"]);
 export const AttemptSource = z.enum(["PHOTO", "KEYPAD"]);
 export const AnswerSource = z.enum(["VOICE", "TYPED", "DONT_KNOW"]);
 export const AppEventKind = z.enum(["CRASH", "NETWORK", "PHOTO_SAVE", "AI_CLIENT", "OTHER"]);
-export const AiKind = z.enum(["READ", "READ_SINGLE", "GRADE", "EXTRACT_LESSON", "GRADE_REVIEW", "SIMILAR_ITEM"]);
+export const AiKind = z.enum(["READ", "READ_SINGLE", "GRADE", "EXTRACT_LESSON", "GRADE_REVIEW", "SIMILAR_ITEM", "GENERATE_REVIEW_ITEMS"]);
 
 // ---------------------------------------------------------------------------------------------
 // AI results (identical to the Kotlin data classes in core/ai/Schemas.kt and LessonSchemas.kt)
@@ -297,6 +297,13 @@ export const Decision = z.discriminatedUnion("kind", [
   }),
   /** Tablet only: the child uses an earned reward (CONTRACT.md §15). First use wins. */
   z.object({ kind: z.literal("reward.use"), decisionId: DecisionId, grantId: z.uuid() }),
+  z.object({
+    kind: z.literal("review.manage"),
+    decisionId: DecisionId,
+    lessonId: z.string(),
+    itemId: z.string(),
+    action: z.enum(["SKIP_NEXT", "RETIRE"]),
+  }),
 ]);
 export type Decision = z.infer<typeof Decision>;
 
@@ -313,6 +320,14 @@ export const QuestionPatch = z.object({
   hints: z.array(z.string()),
 });
 export type QuestionPatch = z.infer<typeof QuestionPatch>;
+
+export const ReviewQueueState = z.object({
+  itemId: z.string(),
+  retired: z.boolean(),
+  skipRevision: z.number().int().nonnegative(),
+  skippedRevision: z.number().int().nonnegative(),
+});
+export type ReviewQueueState = z.infer<typeof ReviewQueueState>;
 
 /** A review item as the tablet stores it after approval (ids from the server). */
 export const ReviewItemDto = z.object({
@@ -336,6 +351,7 @@ export const ReviewItemDto = z.object({
    * Missing in change_feed rows written before §16: read it as null.
    */
   similarOf: z.string().nullable().optional(),
+  queue: ReviewQueueState.optional(),
 });
 export type ReviewItemDto = z.infer<typeof ReviewItemDto>;
 
@@ -398,6 +414,7 @@ export const Change = z.discriminatedUnion("kind", [
     /** epoch millis */
     usedAt: z.number().int(),
   }),
+  z.object({ kind: z.literal("REVIEW_ITEM_MANAGED"), queue: ReviewQueueState }),
 ]);
 export type Change = z.infer<typeof Change>;
 
@@ -477,6 +494,8 @@ export const PullAnswer = z.object({
   changes: z.array(ChangeEntry),
   /** Save this as the new cursor (the highest seq the server looked at). */
   cursor: z.number().int(),
+  /** One-time snapshot for tablets upgrading from a version that did not receive queue changes. */
+  reviewQueue: z.array(ReviewQueueState).optional(),
 });
 export type PullAnswer = z.infer<typeof PullAnswer>;
 

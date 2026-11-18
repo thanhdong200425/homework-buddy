@@ -135,6 +135,8 @@ export const ROW_SCHEMAS = {
     box: int32,
     dueDate: epochDayOrNull,
     lastResultCorrect: bool01OrNull,
+    retired: bool01.optional(),
+    skippedRevision: z.number().int().min(0).max(2_147_483_647).optional(),
     lessonId: id.optional(),
     position: int32.optional(),
     question: text.optional(),
@@ -255,11 +257,11 @@ type ReviewItemRow = RowOf<"review_items">;
 
 /**
  * A review_items row with every column (the whole Room row).
- * similarOf stays optional: a whole row from an app before Room v6 has no such column.
+ * New columns stay optional for whole rows from older tablets.
  */
-export type FullReviewItem = {
-  [K in Exclude<keyof ReviewItemRow, "similarOf">]-?: Exclude<ReviewItemRow[K], undefined>;
-} & Pick<ReviewItemRow, "similarOf">;
+type OptionalReviewFields = "similarOf" | "retired" | "skippedRevision";
+export type FullReviewItem = Required<Omit<ReviewItemRow, OptionalReviewFields>> &
+  Pick<ReviewItemRow, OptionalReviewFields>;
 
 /**
  * review_items: the whole row, or null for the old schedule-only shape (an older app, or a row

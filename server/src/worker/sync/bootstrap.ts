@@ -88,6 +88,9 @@ function toItemDto(r: ReviewItemRow): ReviewItemDto {
     createdOrder: r.createdOrder,
     // SIMILAR items: the root item of the group (CONTRACT.md §16). The tablet's review picks one card per group.
     similarOf: r.similarOf,
+    ...(r.retired || r.skipRevision > 0
+      ? { queue: { itemId: r.id, retired: r.retired, skipRevision: r.skipRevision, skippedRevision: r.skippedRevision } }
+      : {}),
   };
 }
 

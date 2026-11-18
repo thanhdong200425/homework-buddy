@@ -451,6 +451,37 @@ class MigrationTest {
     }
 
     @Test
+    fun migrate6To7_preservesReviewHistoryAndQueuesSkipConsumption() = runBlocking {
+        helper.createDatabase(6).use { connection ->
+            connection.execSQL(
+                "INSERT INTO sync_state (id, installId, applying, nextSeq, pullCursor) VALUES (1, 'i-1', 0, 0, 40)",
+            )
+            insertVersion1Rows(connection)
+            insertVersion3Rows(connection)
+            connection.execSQL("UPDATE review_items SET box = 3 WHERE id = 'i1'")
+        }
+
+        helper.runMigrationsAndValidate(7, listOf(MIGRATION_6_7)).use { connection ->
+            assertEquals(
+                listOf(listOf(3L, 20_403L, 0L, 0L, 0L)),
+                connection.rows("SELECT box, dueDate, retired, skipRevision, skippedRevision FROM review_items"),
+            )
+            assertEquals(listOf(listOf("ra1", "con voi")), connection.rows("SELECT id, answer FROM review_attempts"))
+            assertEquals(
+                listOf(listOf(40L, 0L)),
+                connection.rows("SELECT pullCursor, reviewQueueRestored FROM sync_state"),
+            )
+            assertTrue(connection.rows("SELECT rowId FROM sync_outbox").isEmpty())
+
+            connection.execSQL("UPDATE review_items SET skippedRevision = 1 WHERE id = 'i1'")
+            assertEquals(
+                listOf(listOf("i1")),
+                connection.rows("SELECT rowId FROM sync_outbox WHERE tableName = 'review_items'"),
+            )
+        }
+    }
+
+    @Test
     fun appDatabase_opensAVersion5File_andExplainAndSimilarWork() = runBlocking {
         helper.createDatabase(5).use { connection ->
             connection.execSQL(

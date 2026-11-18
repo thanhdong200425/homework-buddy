@@ -35,8 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *   Why: if the child stops in the middle, the cards that are done keep their new due dates.
  * - Actions run one at a time ([mutex]) and check the step first, so a double tap never grades twice.
  * - Nothing throws out of this class. A grading error becomes [ReviewStep.GradeFailed].
- * - v6: the cards follow the group rule of [ReviewScheduler.available] (similar questions), and a SIMILAR
- *   card is graded with `similar = true`. Feedback has "Nhờ anh/chị giải thích" ([onAskExplain]).
+ * - A SIMILAR card is graded with `similar = true`. Feedback has "Nhờ anh/chị giải thích" ([onAskExplain]).
  */
 class ReviewViewModel(
     private val profileId: String,
@@ -75,20 +74,14 @@ class ReviewViewModel(
 
     private suspend fun start() {
         val profile = repo.profile(profileId) ?: return setStep(ReviewStep.NothingDue)
-        val today = clock.today()
-        val entries = repo.entries(profileId)
-        // The v6 group rule needs the items answered today (Vietnam date), also in earlier sessions.
-        val answered = repo.itemsAnsweredOn(profileId, today)
-        val byId = entries.associateBy { it.item.id }
-        val cards = entries.map { it.item.toCard() }
-        val picked = ReviewScheduler.pick(cards, today, ReviewLimits.MAX_CARDS, answered)
-            .mapNotNull { byId[it.id] }
-        if (picked.isEmpty()) {
-            // No session row: a day without review must not count for the streak (M4).
-            _uiState.update { it.copy(profile = profile, step = ReviewStep.NothingDue) }
+        val opened = repo.openSession(profileId, clock.today(), clock.now())
+        if (opened == null || opened.sessionId == null) {
+            val step = if (opened == null) ReviewStep.NothingDue else ReviewStep.AllSkipped
+            _uiState.update { it.copy(profile = profile, step = step) }
             return
         }
-        val sessionId = repo.startSession(profileId, clock.now())
+        val sessionId = opened.sessionId
+        val picked = opened.entries
         val first = ReviewStep.Ask(picked.first().item.id, hint = null, message = null)
         ask = first
         _uiState.update { it.copy(profile = profile, sessionId = sessionId, entries = picked, index = 0, step = first) }
@@ -123,7 +116,14 @@ class ReviewViewModel(
     override fun onDontKnow() = act {
         val step = state.step as? ReviewStep.Ask ?: return@act
         val entry = current() ?: return@act
-        saveAttempt(entry, answer = "", source = AnswerSource.DONT_KNOW, verdict = null, note = "")
+        saveAttempt(
+            entry,
+            answer = "",
+            source = AnswerSource.DONT_KNOW,
+            verdict = null,
+            note = "",
+            outcome = if (misses == 0) null else CardOutcome.SHOWN_ANSWER,
+        )
         if (misses == 0) {
             misses = 1
             // No grader message: the child did not answer, so only the hint shows.
@@ -185,7 +185,8 @@ class ReviewViewModel(
             criteria = entry.item.criteria,
             sourceQuote = entry.item.sourceQuote,
             answer = answer,
-            similar = entry.item.origin == ReviewOrigin.SIMILAR,
+            similar = entry.item.origin == ReviewOrigin.SIMILAR ||
+                (entry.item.origin == ReviewOrigin.GENERATED && entry.item.sourceQuote.isBlank()),
         )
         when (val result = ai.gradeReview(input)) {
             is AppResult.Error -> {
@@ -201,12 +202,16 @@ class ReviewViewModel(
     private suspend fun onGraded(entry: ReviewEntry, answer: String, source: AnswerSource, graded: ReviewGrade) {
         val reason = graded.cannotGradeReason.trim()
         val note = if (graded.verdict == Verdict.CANNOT_GRADE) reason else ""
-        saveAttempt(entry, answer, source, graded.verdict, note)
+        val outcome = when (graded.verdict) {
+            Verdict.CORRECT -> if (misses == 0) CardOutcome.FIRST_TRY else CardOutcome.AFTER_HINT
+            Verdict.INCORRECT -> if (misses == 0) null else CardOutcome.SHOWN_ANSWER
+            Verdict.CANNOT_GRADE -> CardOutcome.NOT_GRADED
+        }
+        saveAttempt(entry, answer, source, graded.verdict, note, outcome)
         lastAnswer = null
         when (graded.verdict) {
             Verdict.CORRECT -> {
-                val outcome = if (misses == 0) CardOutcome.FIRST_TRY else CardOutcome.AFTER_HINT
-                finish(entry, outcome, graded.messageForKid.ifBlank { PRAISE })
+                finish(entry, requireNotNull(outcome), graded.messageForKid.ifBlank { PRAISE })
             }
 
             Verdict.INCORRECT -> if (misses == 0) {
@@ -228,18 +233,8 @@ class ReviewViewModel(
         }
     }
 
-    /** Saves the schedule (only for outcomes that change it), then shows Feedback. */
-    private suspend fun finish(entry: ReviewEntry, outcome: CardOutcome, message: String) {
+    private fun finish(entry: ReviewEntry, outcome: CardOutcome, message: String) {
         outcomes[entry.item.id] = outcome
-        val correct = when (outcome) {
-            CardOutcome.FIRST_TRY -> true
-            CardOutcome.AFTER_HINT, CardOutcome.SHOWN_ANSWER -> false
-            CardOutcome.NOT_GRADED, CardOutcome.SKIPPED -> null
-        }
-        if (correct != null) {
-            val next = ReviewScheduler.next(entry.item.toCard(), correct, clock.today())
-            repo.updateSchedule(entry.item.id, next.box, next.dueDate ?: clock.today(), correct)
-        }
         setStep(ReviewStep.Feedback(entry.item.id, outcome, message))
     }
 
@@ -302,9 +297,19 @@ class ReviewViewModel(
         source: AnswerSource,
         verdict: Verdict?,
         note: String,
+        outcome: CardOutcome? = null,
     ) {
         val sessionId = state.sessionId ?: return
-        repo.addAttempt(sessionId, entry.item.id, answer, source, verdict, note, clock.now())
+        val at = clock.now()
+        val correct = when (outcome) {
+            CardOutcome.FIRST_TRY -> true
+            CardOutcome.AFTER_HINT, CardOutcome.SHOWN_ANSWER -> false
+            CardOutcome.NOT_GRADED, CardOutcome.SKIPPED, null -> null
+        }
+        val schedule = correct?.let {
+            ReviewScheduler.next(entry.item.toCard(), it, at.atZone(AppClock.ZONE).toLocalDate())
+        }
+        repo.addAttempt(sessionId, entry.item.id, answer, source, verdict, note, at, schedule)
     }
 
     private fun showAsk(step: ReviewStep.Ask) {

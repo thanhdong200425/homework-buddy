@@ -150,7 +150,7 @@ class SyncEngine(
     private suspend fun pullAll(): AppResult<Unit> {
         repeat(MAX_PULL_PAGES) {
             val after = applier.cursor()
-            val answer = when (val result = remote.pull(after)) {
+            val answer = when (val result = remote.pull(after, applier.needsReviewQueueRestore())) {
                 is AppResult.Ok -> result.value
                 is AppResult.Error -> return result
             }

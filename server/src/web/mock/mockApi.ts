@@ -13,6 +13,7 @@
 import type { z } from "zod";
 import type { Change, ChangeEntry, DecisionAnswer, DecisionItem, QuestionPatch } from "../../shared/api";
 import type { HelpSummary, KidCard, LessonSummary, RewardDto, WebSimilarAnswer } from "../../shared/web-api";
+import { WebGenerateReviewRequest, WebManageReviewRequest } from "../../shared/web-api";
 import { vnDay, vnToday } from "../format";
 import { createMockDb } from "./fixtures";
 import type { MockDb, MockReward } from "./fixtures";
@@ -240,7 +241,41 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
 
     // ---------- Write ----------
     const decisionId = typeof body.decisionId === "string" ? body.decisionId : "";
-    let match = /^\/api\/web\/lessons\/([^/]+)\/similar$/.exec(path);
+    let match = /^\/api\/web\/lessons\/([^/]+)\/generate-review$/.exec(path);
+    if (match) {
+      const detail = db.lessons[decodeURIComponent(match[1] ?? "")];
+      if (!detail) return fail(404, "NOT_FOUND", "No such lesson");
+      if (detail.lesson.status !== "PENDING_REVIEW") return fail(409, "ALREADY_DECIDED", "Lesson is not waiting for review");
+      const input = WebGenerateReviewRequest.safeParse(body);
+      if (!input.success) return fail(400, "INVALID_BODY", "Bad review generation body");
+      const items = [
+        { question: "24 + 17 bằng bao nhiêu?", answer: "41", hint: "Cộng hàng đơn vị trước.", criteria: "Nêu kết quả là 41." },
+        { question: "36 + 28 bằng bao nhiêu?", answer: "64", hint: "Cộng 6 với 8 rồi nhớ 1.", criteria: "Nêu kết quả là 64." },
+      ].filter((item) => !input.data.existingQuestions.includes(item.question)).slice(0, input.data.limit);
+      return json(200, { items });
+    }
+    match = /^\/api\/web\/lessons\/([^/]+)\/review-items\/([^/]+)$/.exec(path);
+    if (match) {
+      const detail = db.lessons[decodeURIComponent(match[1] ?? "")];
+      const item = detail?.items.find((candidate) => candidate.id === decodeURIComponent(match?.[2] ?? ""));
+      if (!item || detail?.lesson.status !== "READY") return fail(404, "NOT_FOUND", "No such review item");
+      const input = WebManageReviewRequest.safeParse(body);
+      if (!input.success) return fail(400, "INVALID_BODY", "Bad review item action");
+      return decide(input.data.decisionId, () => {
+        const previous = item.queue ?? { itemId: item.id, retired: false, skipRevision: 0, skippedRevision: 0 };
+        const retired = previous.retired || input.data.action === "RETIRE";
+        const skipRevision = !retired && previous.skipRevision === previous.skippedRevision
+          ? previous.skipRevision + 1 : previous.skipRevision;
+        const queue = { ...previous, retired, skipRevision };
+        item.queue = queue;
+        return {
+          applied: true,
+          change: entry(input.data.decisionId, { kind: "REVIEW_ITEM_MANAGED", queue }),
+          message: null,
+        };
+      });
+    }
+    match = /^\/api\/web\/lessons\/([^/]+)\/similar$/.exec(path);
     if (match) {
       const id = decodeURIComponent(match[1] ?? "");
       const detail = db.lessons[id];

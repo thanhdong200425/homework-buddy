@@ -15,8 +15,9 @@ import type { z } from "zod";
 import { useNavigate, useParams } from "react-router";
 import { api, toApiError } from "../api";
 import type { ApiError } from "../api";
-import type { DecisionItem, ReviewOrigin } from "../../shared/api";
+import type { DecisionItem, ReviewItemDto, ReviewOrigin } from "../../shared/api";
 import type { LessonDetail } from "../../shared/web-api";
+import { MaxReviewPromptLength } from "../../shared/web-api";
 import { decidedByText, formatTimeDate, originText, SUBJECTS, subjectLabel } from "../format";
 import type { SubjectValue } from "../format";
 import { useDecision, useLoad } from "../hooks";
@@ -214,7 +215,14 @@ function LessonEditor({
   const [generating, setGenerating] = useState<ReadonlySet<number>>(() => new Set());
   const generatingRef = useRef(new Set<number>());
   const [similarErrors, setSimilarErrors] = useState<ReadonlyMap<number, string>>(() => new Map());
-  const anyGenerating = generating.size > 0;
+  const [prompt, setPrompt] = useState("");
+  const [generatingReview, setGeneratingReview] = useState(false);
+  const [generationNotice, setGenerationNotice] = useState<Notice | null>(null);
+  const reviewRequest = useRef<{ key: string; taskId: string } | null>(null);
+  const generatingReviewRef = useRef(false);
+  const hasQuestions = items.some(canMakeSimilar);
+  const usesPhotos = hasQuestions && detail.pages.length > 0;
+  const anyGenerating = generating.size > 0 || generatingReview;
   // Items that are still coming count too, so the list never goes over MAX_ITEMS.
   const full = items.length + generating.size >= MAX_ITEMS;
 
@@ -251,7 +259,7 @@ function LessonEditor({
 
   async function makeSimilar(sourceKey: number) {
     const source = items.find((item) => item.key === sourceKey);
-    if (source === undefined || busy || full || generatingRef.current.has(sourceKey) || !canMakeSimilar(source)) return;
+    if (source === undefined || busy || full || generatingReviewRef.current || generatingRef.current.has(sourceKey) || !canMakeSimilar(source)) return;
     let root = rootIdOf(source);
     if (root === undefined) {
       // A PARENT item has no id yet. Give it one, so the new item can point to it.
@@ -301,8 +309,47 @@ function LessonEditor({
     }
   }
 
+  async function generateReview() {
+    if (busy || full || generatingRef.current.size > 0 || generatingReviewRef.current || (!usesPhotos && prompt.trim() === "")) return;
+    const request = {
+      subject,
+      prompt: prompt.trim(),
+      existingQuestions: items.filter(canMakeSimilar).map((item) => item.question.trim().slice(0, MAX_AVOID_LENGTH)),
+      limit: Math.min(8, MAX_ITEMS - items.length),
+    };
+    const key = JSON.stringify(request);
+    const taskId = reviewRequest.current?.key === key ? reviewRequest.current.taskId : crypto.randomUUID();
+    reviewRequest.current = { key, taskId };
+    generatingReviewRef.current = true;
+    setGeneratingReview(true);
+    setGenerationNotice(null);
+    try {
+      const answer = await api.generateReview(lesson.id, { ...request, taskId });
+      reviewRequest.current = null;
+      const added = answer.items.map((item): EditItem => ({
+        ...item,
+        key: nextKey.current++,
+        id: undefined,
+        origin: "GENERATED",
+        sourceQuote: "",
+        similarOf: undefined,
+      }));
+      setItems((list) => [...list, ...added]);
+      setGenerationNotice(added.length === 0
+        ? { tone: "warn", text: "AI chưa tạo thêm được câu nào. Anh/chị thử đổi hướng dẫn nhé." }
+        : { tone: "success", text: `Đã thêm ${added.length} câu vào cuối bản nháp.` });
+    } catch (thrown) {
+      const error = toApiError(thrown);
+      if (error.kind === "already_decided") onAlreadyDecided();
+      else setGenerationNotice({ tone: "error", text: similarErrorText(error) });
+    } finally {
+      generatingReviewRef.current = false;
+      setGeneratingReview(false);
+    }
+  }
+
   async function approve() {
-    if (generatingRef.current.size > 0) return;
+    if (generatingRef.current.size > 0 || generatingReviewRef.current) return;
     const finalItems = toDecisionItems(items);
     if (finalItems.length === 0) {
       onNotice({ tone: "error", text: MSG_NEEDS_ITEM });
@@ -333,7 +380,7 @@ function LessonEditor({
   }
 
   async function reject() {
-    if (generatingRef.current.size > 0) return;
+    if (generatingRef.current.size > 0 || generatingReviewRef.current) return;
     const outcome = await run("reject", (decisionId) => api.rejectLesson(lesson.id, decisionId));
     setConfirmReject(false);
     if (outcome === null) return;
@@ -367,7 +414,7 @@ function LessonEditor({
         back={{ to: "/lessons", label: "Duyệt bài" }}
       />
       {(!lesson.extracted || detail.draft === null) && (
-        <Banner tone="warn">AI chưa đọc được các trang này. Anh/chị xem ảnh rồi tự thêm câu hỏi nhé.</Banner>
+        <Banner tone="warn">AI chưa đọc được các trang này. Anh/chị có thể nhập hướng dẫn cho AI hoặc tự thêm câu.</Banner>
       )}
       {detail.draft?.imageQuality === "BLURRY" && (
         <Banner tone="info">AI thấy ảnh hơi mờ. Anh/chị xem kỹ các câu hỏi nhé.</Banner>
@@ -394,7 +441,7 @@ function LessonEditor({
                     value={value}
                     checked={value === subject}
                     onChange={() => setSubject(value)}
-                    disabled={busy}
+                    disabled={busy || generatingReview}
                   />
                   {subjectLabel(value)}
                 </label>
@@ -409,18 +456,39 @@ function LessonEditor({
       </Section>
 
       <Section title={`Câu hỏi (${items.length})`}>
+        <div className="form-stack">
+          <label className="field">
+            <span className="field-label">{usesPhotos ? "Hướng dẫn cho AI (tùy chọn)" : "Hướng dẫn cho AI"}</span>
+            <textarea
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              maxLength={MaxReviewPromptLength}
+              placeholder="Ví dụ: Tạo 3 câu luyện phép cộng có nhớ."
+              disabled={busy || generatingReview}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void generateReview()}
+            disabled={busy || full || anyGenerating || (!usesPhotos && prompt.trim() === "")}
+          >
+            {generatingReview ? "Đang tạo câu hỏi…" : usesPhotos ? "Tạo câu từ ảnh" : "Tạo câu từ hướng dẫn"}
+          </button>
+          {generationNotice && <Banner tone={generationNotice.tone}>{generationNotice.text}</Banner>}
+        </div>
         <p className="section-note">Câu thiếu câu hỏi hoặc đáp án sẽ bị bỏ khi duyệt.</p>
-        {items.length === 0 && <Empty>Chưa có câu hỏi nào. Anh/chị bấm "Thêm câu".</Empty>}
+        {items.length === 0 && <Empty>Chưa có câu hỏi nào.</Empty>}
         <div className="stack">
           {items.map((item, index) => (
             <ItemEditor
               key={item.key}
               number={index + 1}
               item={item}
-              disabled={busy}
+              disabled={busy || generatingReview}
               similarOfNumber={item.similarOf === undefined ? null : (numberById.get(item.similarOf) ?? null)}
               generating={generating.has(item.key)}
-              canSimilar={!busy && !full && !generating.has(item.key) && canMakeSimilar(item)}
+              canSimilar={!busy && !full && !generatingReview && !generating.has(item.key) && canMakeSimilar(item)}
               similarError={similarErrors.get(item.key) ?? null}
               onChange={(patch) => change(item.key, patch)}
               onDelete={() => remove(item.key)}
@@ -429,14 +497,16 @@ function LessonEditor({
             />
           ))}
         </div>
-        <button type="button" className="btn btn-wide" onClick={add} disabled={busy || full}>
+        <button type="button" className="btn btn-wide" onClick={add} disabled={busy || full || generatingReview}>
           + Thêm câu
         </button>
       </Section>
 
       <div className="action-bar">
         {dropped > 0 && <p className="action-note">{dropped} câu thiếu chữ sẽ bị bỏ.</p>}
-        {anyGenerating && <p className="field-help">AI đang tạo câu tương tự. Anh/chị chờ xong rồi duyệt nhé.</p>}
+        {anyGenerating && (
+          <p className="field-help">AI đang tạo {generatingReview ? "câu hỏi" : "câu tương tự"}. Anh/chị chờ xong rồi duyệt nhé.</p>
+        )}
         <div className="action-buttons">
           <button
             type="button"
@@ -580,7 +650,58 @@ function ItemEditor({
   );
 }
 
-/** A lesson that is already approved or rejected: read only. */
+function ReviewItemActions({ item }: { item: ReviewItemDto }) {
+  const [queue, setQueue] = useState(item.queue);
+  const [confirmRetire, setConfirmRetire] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { run, busy } = useDecision();
+  const pending = (queue?.skipRevision ?? 0) > (queue?.skippedRevision ?? 0);
+
+  async function manage(action: "SKIP_NEXT" | "RETIRE") {
+    setError(null);
+    const outcome = await run(action, (decisionId) => api.manageReview(item.lessonId, item.id, { decisionId, action }));
+    if (!outcome) return;
+    if (outcome.kind === "done") {
+      const change = outcome.answer.change?.change;
+      if (change?.kind === "REVIEW_ITEM_MANAGED") {
+        setQueue(change.queue);
+        setConfirmRetire(false);
+        return;
+      }
+    }
+    setError(outcome.kind === "failed" ? decisionErrorText(outcome.error) : "Chưa lưu được thay đổi. Anh/chị thử lại nhé.");
+    setConfirmRetire(false);
+  }
+
+  if (queue?.retired) return <p className="muted">Đã ngừng ôn</p>;
+  return (
+    <>
+      {error && <Banner tone="error" onClose={() => setError(null)}>{error}</Banner>}
+      <div className="action-buttons">
+        <button type="button" className="btn btn-small" disabled={busy || pending} onClick={() => void manage("SKIP_NEXT")}>
+          {pending ? "Sẽ bỏ qua lượt kế tiếp" : "Bỏ qua lượt kế tiếp"}
+        </button>
+        <button type="button" className="btn btn-small btn-danger-ghost" disabled={busy} onClick={() => setConfirmRetire(true)}>
+          Xóa khỏi danh sách ôn
+        </button>
+      </div>
+      {confirmRetire && (
+        <ConfirmDialog
+          title="Xóa câu khỏi danh sách ôn?"
+          confirmLabel="Xóa khỏi danh sách ôn"
+          tone="danger"
+          busy={busy}
+          onCancel={() => setConfirmRetire(false)}
+          onConfirm={() => void manage("RETIRE")}
+        >
+          Câu sẽ ngừng xuất hiện trong các lượt ôn mới. Anh/chị vẫn xem được các lần trả lời trong lịch sử.
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
+/** Approved items remain available for review management and history. */
 function LessonResult({ detail }: { detail: Detail }) {
   const { lesson } = detail;
   const pages = detail.pages.map((page, index) => ({ key: page.id, url: page.url, label: `Trang ${index + 1}` }));
@@ -648,6 +769,7 @@ function LessonResult({ detail }: { detail: Detail }) {
                         {quoteLabel(item.origin)}: «{item.sourceQuote}»
                       </p>
                     )}
+                    <ReviewItemActions item={item} />
                   </li>
                 );
               })}

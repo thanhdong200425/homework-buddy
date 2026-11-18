@@ -4,11 +4,11 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { PGlite } from "@electric-sql/pglite";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorBody } from "../../src/shared/api";
-import { WebSimilarAnswer } from "../../src/shared/web-api";
+import { WebGenerateReviewAnswer, WebSimilarAnswer } from "../../src/shared/web-api";
 import { reserveAiCall } from "../../src/worker/ai/budget";
 import { runSimilarItem } from "../../src/worker/ai/tasks";
 import type { Db } from "../../src/worker/db/client";
-import { aiCalls, lessons, profiles } from "../../src/worker/db/schema";
+import { aiCalls, lessonDrafts, lessonPages, lessons, profiles } from "../../src/worker/db/schema";
 import type { Deps } from "../../src/worker/env";
 import { webRoutes } from "../../src/worker/web/routes";
 import { createTestDb } from "../helpers/db";
@@ -30,7 +30,7 @@ beforeAll(async () => {
 }, 60_000);
 
 beforeEach(async () => {
-  await pg.exec("DELETE FROM ai_calls; DELETE FROM lessons; DELETE FROM profiles;");
+  await pg.exec("DELETE FROM ai_calls; DELETE FROM lesson_pages; DELETE FROM lessons; DELETE FROM profiles;");
   vi.mocked(reserveAiCall).mockReset().mockResolvedValue("ok");
 });
 
@@ -177,11 +177,11 @@ describe("POST /api/web/lessons/:id/similar (real task, fake Claude)", () => {
     avoid: ["Cây bàng to hay nhỏ?"],
   });
 
-  async function post(anthropic: Anthropic, payload: unknown, lessonId = "l1") {
+  async function post(anthropic: Anthropic, payload: unknown, lessonId = "l1", route = "similar") {
     const app = mountForTest(webRoutes, "/api/web", { db, session: { email: "owner@example.com" }, now: () => NOW, anthropic });
     const text = JSON.stringify(payload);
     return app.request(
-      `/api/web/lessons/${lessonId}/similar`,
+      `/api/web/lessons/${lessonId}/${route}`,
       { method: "POST", headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) }, body: text },
       fakeEnv(),
       fakeCtx().ctx,
@@ -214,6 +214,40 @@ describe("POST /api/web/lessons/:id/similar (real task, fake Claude)", () => {
 
     expect(res.status).toBe(502);
     expect(ErrorBody.parse(await res.json()).code).toBe("AI_BAD_RESPONSE");
+  });
+
+  it.each([
+    { prompt: "Tạo câu phép nhân", existingQuestions: [], types: ["text"] },
+    { prompt: "", existingQuestions: ["Câu hiện có?"], types: ["image", "text"] },
+    { prompt: "Tạo câu phép nhân", existingQuestions: ["Câu hiện có?"], types: ["image", "text"] },
+  ])("generates draft items with the expected inputs ($types)", async ({ prompt, existingQuestions, types }) => {
+    await seedLesson();
+    await db.insert(lessonPages).values({ id: "page-1", lessonId: "l1", pageOrder: 1, ...SRC });
+    const fake = fakeAnthropic(() => message({
+      items: [SIMILAR, { ...SIMILAR, question: SIMILAR.question.toUpperCase() }],
+    }));
+    const payload = { taskId: crypto.randomUUID(), subject: "TOAN", prompt, existingQuestions, limit: 4 };
+    const send = () => post(fake.client, payload, "l1", "generate-review");
+    const response = await send();
+
+    expect(response.status).toBe(200);
+    expect(WebGenerateReviewAnswer.parse(await response.json())).toEqual({ items: [SIMILAR] });
+    expect(await send().then((retry) => retry.json())).toEqual({ items: [SIMILAR] });
+    expect(fake.calls).toHaveLength(1);
+    const content = fake.calls[0]!.params.messages[0]!.content as { type: string; text: string }[];
+    expect(content.map((block) => block.type)).toEqual(types);
+    expect(content.at(-1)!.text).toContain(JSON.stringify(prompt));
+    expect(await db.select().from(lessonDrafts)).toEqual([]);
+  });
+
+  it("rejects a blank prompt with no complete question before calling AI", async () => {
+    await seedLesson();
+    const fake = fakeAnthropic(() => message({ items: [SIMILAR] }));
+    const response = await post(fake.client, {
+      taskId: crypto.randomUUID(), subject: "TOAN", prompt: "  ", existingQuestions: [], limit: 4,
+    }, "l1", "generate-review");
+    expect(response.status).toBe(400);
+    expect(fake.calls).toHaveLength(0);
   });
 
   it("budget used up → 429 BUDGET_EXCEEDED; a blank item after trim → 400 with no AI call", async () => {

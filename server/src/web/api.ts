@@ -27,6 +27,9 @@ import {
   SessionList,
   Stats,
   WebApproveRequest,
+  WebGenerateReviewAnswer,
+  WebGenerateReviewRequest,
+  WebManageReviewRequest,
   WebHelpCorrect,
   WebHelpExplain,
   WebHelpRegrade,
@@ -280,6 +283,10 @@ export const api = {
    */
   similarItem: (lessonId: string, body: SimilarRequestBody) =>
     writeChecked("POST", `/api/web/lessons/${seg(lessonId)}/similar`, WebSimilarRequest, body, WebSimilarAnswer),
+  generateReview: (lessonId: string, body: z.input<typeof WebGenerateReviewRequest>) =>
+    writeChecked("POST", `/api/web/lessons/${seg(lessonId)}/generate-review`, WebGenerateReviewRequest, body, WebGenerateReviewAnswer),
+  manageReview: (lessonId: string, itemId: string, body: z.input<typeof WebManageReviewRequest>) =>
+    writeChecked("POST", `/api/web/lessons/${seg(lessonId)}/review-items/${seg(itemId)}`, WebManageReviewRequest, body, DecisionAnswer),
 
   // Help requests
   helpList: (status: HelpStatusFilter = "OPEN") => get(`/api/web/help?status=${status}`, HelpList),

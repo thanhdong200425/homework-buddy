@@ -220,7 +220,7 @@ class SyncApiTest {
 
         val answer = (api.pull(10) as AppResult.Ok).value
 
-        assertEquals("/api/device/sync/pull?after=10", backend.calls.single().path)
+        assertEquals("/api/device/sync/pull?after=10&reviewQueue=1", backend.calls.single().path)
         assertEquals(15L, answer.cursor)
         val lesson = answer.changes[0].change as Change.LessonDecided
         assertEquals(DecidedStatus.READY, lesson.status)

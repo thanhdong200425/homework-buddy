@@ -469,6 +469,7 @@ async function adoptV1Items(tx: Tx, rows: Adoptable[], install: string, now: Dat
         box: item.box,
         dueDate: item.dueDate,
         lastResultCorrect: item.lastResultCorrect,
+        retired: item.retired ?? false,
         createdOrder: item.createdOrder,
         // A v1 tablet has no SIMILAR items. A newer app sends the column; keep it when it is there.
         similarOf: item.similarOf ?? null,
@@ -542,15 +543,18 @@ async function updateSchedules(tx: Tx, rows: Upsert<"review_items">[], install: 
   const values = sql.join(
     rows.map(
       (r) =>
-        sql`(${r.value.id}::text, ${r.value.box}::int, ${r.value.dueDate}::date, ${r.value.lastResultCorrect}::boolean, ${r.seq}::bigint)`,
+        sql`(${r.value.id}::text, ${r.value.box}::int, ${r.value.dueDate}::date, ${r.value.lastResultCorrect}::boolean,
+              ${r.value.retired ?? false}::boolean, ${r.value.skippedRevision ?? 0}::int, ${r.seq}::bigint)`,
     ),
     sql`, `,
   );
   await tx.execute(sql`
     UPDATE ${reviewItems} AS r
     SET box = v.box, due_date = v.due_date, last_result_correct = v.lrc,
+        retired = r.retired OR v.retired,
+        skipped_revision = greatest(r.skipped_revision, least(r.skip_revision, v.skipped_revision)),
         src_install = ${install}, src_seq = v.seq, updated_at = ${now.toISOString()}::timestamptz
-    FROM (VALUES ${values}) AS v(id, box, due_date, lrc, seq)
+    FROM (VALUES ${values}) AS v(id, box, due_date, lrc, retired, skipped_revision, seq)
     WHERE r.id = v.id AND (r.src_install IS DISTINCT FROM ${install} OR r.src_seq IS NULL OR r.src_seq < v.seq)`);
 }
 

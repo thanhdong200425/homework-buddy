@@ -88,6 +88,21 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
 
     override suspend fun pullCursor(): Long = syncDao.pullCursor() ?: 0
 
+    override suspend fun needsReviewQueueRestore(): Boolean = syncDao.state()?.reviewQueueRestored != true
+
+    override suspend fun restoreReviewQueue(items: List<ReviewQueueState>) {
+        db.withWriteTransaction {
+            syncDao.setApplying(true)
+            items.forEach { applyQueue(it) }
+            syncDao.markReviewQueueRestored()
+            syncDao.setApplying(false)
+        }
+    }
+
+    private suspend fun applyQueue(queue: ReviewQueueState) {
+        db.reviewItemDao().applyQueue(queue.itemId, queue.retired, queue.skipRevision, queue.skippedRevision)
+    }
+
     /**
      * One write transaction per change (applying = 1 set and cleared inside it), then one for the cursor.
      * - Why not one transaction with a nested one per change: with the Android SQLite driver, a failed
@@ -135,6 +150,8 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
 
             // A grant that is not here, or that is already used, does not change.
             is Change.RewardUsed -> db.rewardGrantDao().markUsed(change.grantId, Instant.ofEpochMilli(change.usedAt))
+
+            is Change.ReviewItemManaged -> applyQueue(change.queue)
         }
     }
 
@@ -239,6 +256,7 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         is Change.PinSet -> "PIN_SET"
         is Change.RewardEarned -> "REWARD_EARNED"
         is Change.RewardUsed -> "REWARD_USED"
+        is Change.ReviewItemManaged -> "REVIEW_ITEM_MANAGED"
     }
 
     private companion object {
@@ -297,6 +315,9 @@ internal fun ReviewItemDto.toEntity(profileId: String) = ReviewItemEntity(
     lastResultCorrect = lastResultCorrect,
     createdOrder = createdOrder,
     similarOf = similarOf,
+    retired = queue?.retired ?: false,
+    skipRevision = queue?.skipRevision ?: 0,
+    skippedRevision = queue?.skippedRevision ?: 0,
 )
 
 /** A new grant from a pull or a decision answer: not used yet, and not seen by the child yet. */

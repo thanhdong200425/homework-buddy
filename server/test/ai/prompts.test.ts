@@ -37,8 +37,8 @@ describe("fillPrompt", () => {
 });
 
 describe("prompt files", () => {
-  it("has the 8 files, none empty", () => {
-    expect(PROMPT_NAMES).toHaveLength(8);
+  it("has the 9 files, none empty", () => {
+    expect(PROMPT_NAMES).toHaveLength(9);
     for (const name of PROMPT_NAMES) expect(PROMPT_TEXT[name].length).toBeGreaterThan(100);
   });
 

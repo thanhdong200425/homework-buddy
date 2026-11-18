@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { z } from "zod";
-import { AlreadyDecidedBody, DecisionAnswer, ErrorBody } from "../../src/shared/api";
+import { AlreadyDecidedBody, DecisionAnswer, ErrorBody, PullAnswer } from "../../src/shared/api";
 import {
   AiUsageReport,
   AppEventList,
@@ -220,6 +220,46 @@ describe("web GET routes answer the web-api.ts shapes", () => {
 });
 
 describe("lessons", () => {
+  it("skips once, allows a later skip, syncs to an upgraded tablet, and retires without losing history", async () => {
+    const tablet = mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
+    const manage = async (id: number, action: "SKIP_NEXT" | "RETIRE") => {
+      const response = await call("/lessons/l2/review-items/ri-1", jsonInit("POST", { decisionId: uuid(id), action }));
+      expect(response.status).toBe(200);
+      return DecisionAnswer.parse(await response.json()).change!;
+    };
+    const pull = async (query: string) => {
+      const response = await tablet.request(`/api/device/sync/pull?${query}`, { method: "GET" }, env, fakeCtx().ctx);
+      return PullAnswer.parse(await response.json());
+    };
+
+    const skip = await manage(112, "SKIP_NEXT");
+    expect(await manage(112, "SKIP_NEXT")).toEqual(skip);
+    expect((await manage(113, "SKIP_NEXT")).change).toMatchObject({ queue: { skipRevision: 1, skippedRevision: 0 } });
+    const old = await pull("after=0");
+    expect(old.changes).toEqual([]);
+    expect(old.cursor).toBeGreaterThanOrEqual(skip.seq);
+    expect((await pull(`after=${old.cursor}&reviewQueue=restore`)).reviewQueue).toEqual([
+      { itemId: "ri-1", skipRevision: 1, skippedRevision: 0, retired: false },
+    ]);
+
+    const pushed = await tablet.request("/api/device/sync/push", jsonInit("POST", pushBody([
+      U("review_items", room.schedule("ri-1", { skippedRevision: 1 }), 30),
+    ])), env, fakeCtx().ctx);
+    expect(pushed.status).toBe(200);
+    const next = await manage(114, "SKIP_NEXT");
+    expect(next.change).toMatchObject({ queue: { skipRevision: 2, skippedRevision: 1 } });
+    expect((await pull(`after=${old.cursor}&reviewQueue=1`)).changes).toContainEqual(next);
+
+    await manage(115, "RETIRE");
+    const staleSchedule = await tablet.request("/api/device/sync/push", jsonInit("POST", pushBody([
+      U("review_items", room.schedule("ri-1", { retired: 0, skippedRevision: 0 }), 31),
+    ])), env, fakeCtx().ctx);
+    expect(staleSchedule.status).toBe(200);
+    const detail = await getAs("/lessons/l2", LessonDetail);
+    expect(detail.items[0]?.queue).toMatchObject({ retired: true, skippedRevision: 1 });
+    expect((await getAs("/review-sessions/rs1", ReviewSessionDetail)).attempts[0]).toMatchObject({ answer: "nước", question: "Q?" });
+  });
+
   it("list and detail of a pending lesson: pages in tablet order, AI draft", async () => {
     const list = await getAs("/lessons", LessonList);
     expect(list.lessons.map((l) => l.id).sort()).toEqual(["l1"]);

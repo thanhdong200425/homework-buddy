@@ -124,47 +124,36 @@ class ReviewViewModelTest {
     // ---------- Similar questions (server/CONTRACT.md §16) ----------
 
     @Test
-    fun sessionHasAtMostOneCardOfAGroup() = runTest {
+    fun sessionIncludesBothOriginalsAndBothSimilarQuestions() = runTest {
         val vm = newViewModel(
-            entry("root", order = 1),
-            entry("sim-1", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
-            entry("single", order = 3),
-            entry("sim-2", order = 4, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
+            entry("root-1", order = 1),
+            entry("sim-1", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "root-1"),
+            entry("root-2", order = 3),
+            entry("sim-2", order = 4, origin = ReviewOrigin.SIMILAR, similarOf = "root-2"),
         )
 
-        assertEquals(listOf("root", "single"), vm.uiState.value.entries.map { it.item.id })
+        assertEquals(4, repo.dueCount("kid-2", today))
+        assertEquals(listOf("root-1", "sim-1", "root-2", "sim-2"), vm.uiState.value.entries.map { it.item.id })
     }
 
     @Test
-    fun cardOfAGroupAnsweredEarlierTodayIsLeftOut() = runTest {
-        // This morning "root" was answered right, so it is due in 3 days. Its similar card waits until tomorrow.
-        repo.answeredBefore[today] = setOf("root")
-
-        val vm = newViewModel(
-            entry("root", box = 2, due = today.plusDays(3), last = true, order = 1),
-            entry("sim", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
-        )
-
-        assertEquals(ReviewStep.NothingDue, vm.step)
-        assertTrue(repo.sessions.isEmpty())
-        assertEquals(listOf(today), repo.answeredDays)
-        // The "Ôn bài" count agrees: 0, not 1.
-        assertEquals(0, repo.dueCount("kid-2", today))
-    }
-
-    @Test
-    fun answeredTodayUsesTheVietnamDate() = runTest {
+    fun sessionUsesTheVietnamDateForDueCards() = runTest {
         // 17:30 UTC on Nov 11 is already Nov 12 in Vietnam.
         clock.instant = Instant.parse("2026-11-11T17:30:00Z")
-        repo.answeredBefore[today] = setOf("root")
-
+        val nov12 = LocalDate.of(2026, 11, 12)
         val vm = newViewModel(
-            entry("root", box = 2, due = today.plusDays(3), last = true, order = 1),
-            entry("sim", order = 2, origin = ReviewOrigin.SIMILAR, similarOf = "root"),
+            entry("root", box = 2, due = nov12.plusDays(1), last = true, order = 1),
+            entry(
+                "sim",
+                box = 2,
+                due = nov12,
+                last = true,
+                order = 2,
+                origin = ReviewOrigin.SIMILAR,
+                similarOf = "root",
+            ),
         )
 
-        // The answer was on Nov 11, so on Nov 12 the similar card comes.
-        assertEquals(listOf(LocalDate.parse("2026-11-12")), repo.answeredDays)
         assertEquals(listOf("sim"), vm.uiState.value.entries.map { it.item.id })
     }
 
@@ -414,7 +403,7 @@ class ReviewViewModelTest {
     }
 
     @Test
-    fun wrongTwiceShowsTheAnswer() = runTest {
+    fun wrongTwiceOnTheFinalReviewShowsTheAnswerAndRetiresTheCard() = runTest {
         val vm = newViewModel(entry("a", box = 3, due = today, last = true))
         ai.enqueueGrade(Verdict.INCORRECT, "Em nghĩ thêm nhé.")
         ai.enqueueGrade(Verdict.INCORRECT, "Chưa đúng.")
@@ -424,7 +413,18 @@ class ReviewViewModelTest {
 
         val text = "Không sao, mình cùng xem đáp án nhé."
         assertEquals(ReviewStep.Feedback("a", CardOutcome.SHOWN_ANSWER, text), vm.step)
-        assertEquals(listOf(Schedule("a", 1, today.plusDays(1), false)), repo.schedules)
+        assertEquals(listOf(Schedule("a", 3, today, false, retired = true)), repo.schedules)
+    }
+
+    @Test
+    fun finalReviewThatIsNotGradedKeepsTheCardInTheQueue() = runTest {
+        val vm = newViewModel(entry("a", box = 3, due = today, last = true))
+        ai.enqueueGrade(Verdict.CANNOT_GRADE, "Mình chưa chấm được.")
+
+        vm.onTyped("màu xanh")
+
+        assertEquals(listOf(Verdict.CANNOT_GRADE), repo.attempts.map { it.verdict })
+        assertTrue(repo.schedules.isEmpty())
     }
 
     @Test

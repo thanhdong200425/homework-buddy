@@ -3,8 +3,10 @@ package com.dong.homeworkbuddy.core.data
 import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
+import com.dong.homeworkbuddy.core.sync.SYNC_TABLES
 import com.dong.homeworkbuddy.core.sync.allTriggerSql
 import com.dong.homeworkbuddy.core.sync.backfillSql
+import com.dong.homeworkbuddy.core.sync.triggerSql
 import java.util.UUID
 
 // Database migrations. Each one keeps every row: the app has no destructive fallback.
@@ -132,6 +134,18 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+/** Keeps the entire review history. Old box 3 cards get their final review on their existing due date. */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE review_items ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("ALTER TABLE review_items ADD COLUMN skipRevision INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("ALTER TABLE review_items ADD COLUMN skippedRevision INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("ALTER TABLE sync_state ADD COLUMN reviewQueueRestored INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("DROP TRIGGER IF EXISTS sync_review_items_upd")
+        triggerSql(SYNC_TABLES.single { it.name == "review_items" }).forEach(connection::execSQL)
+    }
+}
+
 /** The 5 v2 sync tables. The SQL is the same as in 4.json. */
 private fun createSyncTables(connection: SQLiteConnection) {
     connection.execSQL(
@@ -178,4 +192,5 @@ private fun SQLiteConnection.createIndexes(table: String, vararg columns: String
 }
 
 /** Every migration, oldest first. AppDatabase adds them all. */
-internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+internal val ALL_MIGRATIONS =
+    arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)

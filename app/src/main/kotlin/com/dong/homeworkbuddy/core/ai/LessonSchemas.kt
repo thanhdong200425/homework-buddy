@@ -91,8 +91,8 @@ data class ReviewGradeInput(
     /** The text the child confirmed (from speech or typing). */
     val answer: String,
     /**
-     * True for an item with origin SIMILAR. The server then uses the prompt for similar questions:
-     * the numbers or words can differ from the lesson text (server/CONTRACT.md §16).
+     * True for SIMILAR items and generated items without a source quote. These may differ from the
+     * lesson text and can be graded using the approved question, answer and criteria.
      */
     val similar: Boolean,
 )

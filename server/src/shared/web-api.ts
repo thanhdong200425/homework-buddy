@@ -283,6 +283,23 @@ export const WebSimilarRequest = z.object({
 });
 export const WebSimilarAnswer = z.object({ item: SimilarItem });
 
+export const MaxReviewPromptLength = 2000;
+export const WebGenerateReviewRequest = z.object({
+  taskId: z.uuid(),
+  subject: Subject,
+  prompt: z.string().trim().max(MaxReviewPromptLength),
+  // Complete questions from the current editor, including unsaved edits.
+  existingQuestions: z.array(z.string().trim().min(1).max(1000)).max(30),
+  limit: z.number().int().min(1).max(8),
+}).refine((body) => body.existingQuestions.length > 0 || body.prompt.length > 0, {
+  message: "A prompt is required when there are no questions",
+});
+export const WebGenerateReviewAnswer = z.object({ items: z.array(SimilarItem).max(8) });
+export const WebManageReviewRequest = z.object({
+  decisionId: DecisionId,
+  action: z.enum(["SKIP_NEXT", "RETIRE"]),
+});
+
 // ---------- Help requests (server-sync) ----------
 
 /** GET /api/web/help?status=OPEN (default) | RESOLVED */

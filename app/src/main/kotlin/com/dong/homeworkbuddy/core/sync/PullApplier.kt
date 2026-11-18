@@ -49,9 +49,15 @@ class PullApplier(private val store: ChangeStore, private val pins: PinSink, pri
 
     suspend fun cursor(): Long = store.pullCursor()
 
+    suspend fun needsReviewQueueRestore(): Boolean = store.needsReviewQueueRestore()
+
     /** Applies the changes and saves [PullAnswer.cursor] in the same transaction. */
     suspend fun applyPull(answer: PullAnswer) {
         afterCommit(answer.changes, store.apply(answer.changes, answer.cursor))
+        answer.reviewQueue?.let {
+            store.restoreReviewQueue(it)
+            if (it.isNotEmpty()) batches.update { count -> count + 1 }
+        }
     }
 
     /** A decision answer: the change only, the pull cursor stays. */

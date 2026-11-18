@@ -23,7 +23,13 @@ class FakeReviewRepository(
         val at: Instant,
     )
 
-    data class Schedule(val itemId: String, val box: Int, val dueDate: LocalDate, val lastResultCorrect: Boolean)
+    data class Schedule(
+        val itemId: String,
+        val box: Int,
+        val dueDate: LocalDate,
+        val lastResultCorrect: Boolean,
+        val retired: Boolean = false,
+    )
 
     val sessions = mutableListOf<Pair<String, Instant>>()
     val attempts = mutableListOf<Attempt>()
@@ -38,26 +44,6 @@ class FakeReviewRepository(
     override suspend fun entries(profileId: String): List<ReviewEntry> {
         entriesError?.let { throw it }
         return entryList.filter { it.item.profileId == profileId }
-    }
-
-    /** The same rule as RoomLessonRepository: the size of ReviewScheduler.available. */
-    override suspend fun dueCount(profileId: String, today: LocalDate): Int = ReviewScheduler.available(
-        entries(profileId).map { it.item.toCard() },
-        today,
-        itemsAnsweredOn(profileId, today),
-    ).size
-
-    /** Item ids answered on a day before the test started (other sessions). Keyed by the Vietnam date. */
-    val answeredBefore = mutableMapOf<LocalDate, Set<String>>()
-
-    /** The days asked by [itemsAnsweredOn], so tests can check that "today" is the Vietnam date. */
-    val answeredDays = mutableListOf<LocalDate>()
-
-    /** [answeredBefore] plus the answers of this test with a time on [day] (Vietnam time). */
-    override suspend fun itemsAnsweredOn(profileId: String, day: LocalDate): Set<String> {
-        answeredDays += day
-        val now = attempts.filter { it.at.atZone(AppClock.ZONE).toLocalDate() == day }.map { it.itemId }
-        return answeredBefore[day].orEmpty() + now
     }
 
     data class ExplainRow(val profileId: String, val sessionId: String, val itemId: String, val at: Instant)
@@ -98,6 +84,12 @@ class FakeReviewRepository(
         return id
     }
 
+    override suspend fun consumeSkips(profileId: String) {
+        entryList = entryList.map { entry ->
+            if (entry.item.profileId == profileId) entry.copy(item = entry.item.copy(skipNext = false)) else entry
+        }
+    }
+
     override suspend fun addAttempt(
         sessionId: String,
         itemId: String,
@@ -106,12 +98,23 @@ class FakeReviewRepository(
         verdict: Verdict?,
         note: String,
         at: Instant,
+        schedule: ReviewCard?,
     ) {
         attempts += Attempt(sessionId, itemId, answer, source, verdict, note, at)
+        if (schedule != null) {
+            val day = schedule.dueDate ?: at.atZone(AppClock.ZONE).toLocalDate()
+            updateSchedule(itemId, schedule.box, day, requireNotNull(schedule.lastResultCorrect), schedule.retired)
+        }
     }
 
-    override suspend fun updateSchedule(itemId: String, box: Int, dueDate: LocalDate, lastResultCorrect: Boolean) {
-        schedules += Schedule(itemId, box, dueDate, lastResultCorrect)
+    override suspend fun updateSchedule(
+        itemId: String,
+        box: Int,
+        dueDate: LocalDate,
+        lastResultCorrect: Boolean,
+        retired: Boolean,
+    ) {
+        schedules += Schedule(itemId, box, dueDate, lastResultCorrect, retired)
     }
 
     override suspend fun completeSession(sessionId: String, at: Instant) {

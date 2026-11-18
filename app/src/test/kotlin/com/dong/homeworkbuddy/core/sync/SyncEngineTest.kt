@@ -248,9 +248,9 @@ class SyncEngineTest {
         remote.pulls.addLast(AppResult.Ok(PullAnswer(emptyList(), 3)))
         // The pull "takes a while" and the child saves an attempt meanwhile.
         val pullWithChange = object : SyncRemote by remote {
-            override suspend fun pull(after: Long): AppResult<PullAnswer> {
+            override suspend fun pull(after: Long, restoreReviewQueue: Boolean): AppResult<PullAnswer> {
                 store.change("attempts", "a1")
-                return remote.pull(after)
+                return remote.pull(after, restoreReviewQueue)
             }
         }
         val engine =

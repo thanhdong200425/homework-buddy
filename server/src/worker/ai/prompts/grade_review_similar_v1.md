@@ -1,6 +1,6 @@
 Nhiệm vụ: chấm MỘT câu trả lời của em trong buổi ôn bài. Em trả lời bằng giọng nói hoặc gõ phím, rồi em đã tự xác nhận câu trả lời.
 
-Câu hỏi này là câu hỏi tương tự: AI soạn câu này từ một câu hỏi của bài, và anh/chị đã duyệt. Số và chữ trong câu hỏi có thể khác với nội dung bài học. Điều đó là bình thường.
+Đây là câu ôn tập do AI soạn và anh/chị đã duyệt. Số và chữ trong câu hỏi có thể khác với nội dung bài học. Điều đó là bình thường.
 
 Thông tin:
 - Lớp: {{GRADE}} (sách Kết nối tri thức)

@@ -23,6 +23,10 @@ interface OutboxStore {
 interface ChangeStore {
     suspend fun pullCursor(): Long
 
+    suspend fun needsReviewQueueRestore(): Boolean
+
+    suspend fun restoreReviewQueue(items: List<ReviewQueueState>)
+
     /**
      * Applies [entries] in ONE write transaction with applying = 1 (set and cleared inside it), so the
      * triggers queue nothing. Saves [cursor] in the same transaction when it is not null.

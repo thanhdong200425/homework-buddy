@@ -61,6 +61,7 @@ import java.util.UUID
  * - Version 5 (rewards) adds reward_grants, with no sync triggers ([MIGRATION_4_5]).
  * - Version 6 (similar questions, explain requests) adds review_items.similarOf and
  *   help_requests.reviewItemId / reviewSessionId ([MIGRATION_5_6]). The triggers do not change.
+ * - Version 7 adds the review queue state and the one-time restore marker ([MIGRATION_6_7]).
  * - Each new version needs a real migration in Migrations.kt and a test in MigrationTest.
  */
 @Database(
@@ -84,7 +85,7 @@ import java.util.UUID
         SyncNoticeEntity::class,
         RewardGrantEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @ColumnTypeConverters(Converters::class)

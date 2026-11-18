@@ -2,10 +2,10 @@
 // - KV "head" first: when nothing is new, answer without any Postgres query (keeps Neon asleep).
 // - Else read change_feed rows with seq > after (limit 200), skip the caller's own rows.
 // - PIN privacy: PIN_SET rows with seq <= after lose salt + hash (the tablet already has them).
-import { asc, gt, sql } from "drizzle-orm";
-import type { Change, PullAnswer } from "../../shared/api";
+import { asc, eq, gt, or, sql } from "drizzle-orm";
+import type { Change, PullAnswer, ReviewQueueState } from "../../shared/api";
 import type { Db } from "../db/client";
-import { changeFeed } from "../db/schema";
+import { changeFeed, reviewItems } from "../db/schema";
 import { errorName, HEAD_KEY, PIN_FLAG_KEY } from "../decisions";
 import type { Env } from "../env";
 
@@ -15,7 +15,13 @@ export const PULL_LIMIT = 200;
  * [db] is a function, so the fast path never touches the database object at all.
  * Why: a test can then prove "no Postgres query" with a db that throws on any use.
  */
-export async function pullChanges(env: Env, db: () => Db, deviceId: string, after: number): Promise<PullAnswer> {
+export async function pullChanges(
+  env: Env,
+  db: () => Db,
+  deviceId: string,
+  after: number,
+  queueMode?: "1" | "restore",
+): Promise<PullAnswer> {
   // Both keys in parallel: one round trip of KV latency.
   const [head, pinFlag] = await Promise.all([env.HB_KV.get(HEAD_KEY), env.HB_KV.get(PIN_FLAG_KEY)]);
   const pinDue = pinFlag !== null && Number(pinFlag) <= after;
@@ -23,11 +29,14 @@ export async function pullChanges(env: Env, db: () => Db, deviceId: string, afte
   if (head !== null && Number(head) <= after) {
     // Nothing new. Only a PIN that the tablet already pulled needs one UPDATE (rare: once per PIN change).
     if (pinDue) await clearPins(env, db(), after);
-    return { changes: [], cursor: after };
+    return {
+      changes: [], cursor: after,
+      ...(queueMode === "restore" ? { reviewQueue: await loadReviewQueue(db()) } : {}),
+    };
   }
 
   const rows = await db()
-    .select({ seq: changeFeed.seq, decisionId: changeFeed.decisionId, source: changeFeed.source, payload: changeFeed.payload })
+    .select({ seq: changeFeed.seq, decisionId: changeFeed.decisionId, source: changeFeed.source, kind: changeFeed.kind, payload: changeFeed.payload })
     .from(changeFeed)
     .where(gt(changeFeed.seq, after))
     .orderBy(asc(changeFeed.seq))
@@ -35,12 +44,25 @@ export async function pullChanges(env: Env, db: () => Db, deviceId: string, afte
   // The cursor also moves past the caller's own rows: it looked at them.
   const cursor = rows.length > 0 ? (rows[rows.length - 1] as (typeof rows)[number]).seq : after;
   const changes = rows
-    .filter((r) => r.source !== deviceId)
+    .filter((r) => r.source !== deviceId && (queueMode !== undefined || r.kind !== "REVIEW_ITEM_MANAGED"))
     .map((r) => ({ seq: r.seq, decisionId: r.decisionId, change: r.payload as Change }));
 
   if (after > 0) await clearPins(env, db(), after, pinDue);
   if (head === null && rows.length < PULL_LIMIT) await seedHead(env, cursor);
-  return { changes, cursor };
+  return {
+    changes, cursor,
+    ...(queueMode === "restore" && rows.length < PULL_LIMIT ? { reviewQueue: await loadReviewQueue(db()) } : {}),
+  };
+}
+
+/** Older tablets move their cursor past these events. Read the current state when one upgrades. */
+async function loadReviewQueue(db: Db): Promise<ReviewQueueState[]> {
+  return db.select({
+    itemId: reviewItems.id,
+    retired: reviewItems.retired,
+    skipRevision: reviewItems.skipRevision,
+    skippedRevision: reviewItems.skippedRevision,
+  }).from(reviewItems).where(or(eq(reviewItems.retired, true), gt(reviewItems.skipRevision, 0)));
 }
 
 /**

@@ -214,7 +214,7 @@ Routes under `/api/device/ai/` (bodies in `api.ts`):
 | help_requests | kid columns: profile, session, question, reason, created_at, seen_by_kid; `status` only while the server row is OPEN and the tablet says OPEN. Never the decision columns on update. An insert with status ≠ OPEN is v1 data: see "Adopt v1 data" below. `notifyResult`/`notifiedAt` are ignored | ignored |
 | lessons | kid columns: subject, title, source_text, extracted, created_at, submitted_at; on insert also status (PENDING_REVIEW, or READY/REJECTED only from bootstrap/backfill rows). Never `status`/`reviewed_at` on update | ignored |
 | lesson_pages | insert only, `page_order = _rowid` | ignored |
-| review_items | an existing id: only box, due_date (epoch day → date), last_result_correct. An unknown id with the whole row: see "Adopt v1 data" below. An unknown id in the old schedule-only shape: nothing | ignored |
+| review_items | an existing id: box, due_date (epoch day → date), last_result_correct, retired and skipped_revision (§17). An unknown id with the whole row: see "Adopt v1 data" below. An unknown id in the old schedule-only shape: nothing | ignored |
 
 - **review_items row shape:** the tablet sends the whole Room row (all columns + `_rowid`).
   An older app sent only `id, box, dueDate, lastResultCorrect`. The server accepts both: the other
@@ -285,6 +285,7 @@ These rules let the server keep it. They never touch data that a v2 decision mad
 | profile.update | profile exists (no first-wins: last one wins) | nickname, grade, updated_at | `PROFILE_UPDATED` |
 | pin.set | none | nothing but the feed | `PIN_SET` |
 | reward.use | tablet only; `reward_grants.used_at IS NULL` | used_at, used_by = device id, decision_id; after commit one Telegram message (§10) | `REWARD_USED` |
+| review.manage | web only, review item belongs to a READY lesson | retire the item or queue one skip (§17) | `REVIEW_ITEM_MANAGED` |
 
 - The question of a help request = `questions` row by `help_requests.question_id` (kid data). The
   server never changes `questions`; the patch lives in `help_requests.question_patch`.
@@ -377,12 +378,12 @@ history. The tablet saves restored grants with `seenByKid = true` (no popup for 
 - Outbox triggers: DELETE + plain INSERT (never INSERT OR REPLACE), `nextSeq` only grows, `applying`
   set/cleared inside the same write transaction and reset to 0 in `onOpen`, triggers created in
   `MIGRATION_3_4` and `Callback.onCreate`, backfill in the migration, no deletes queued for
-  lesson_pages/review_items, review_items only on UPDATE OF box/dueDate/lastResultCorrect, profiles
+  lesson_pages/review_items, review_items only on UPDATE OF box/dueDate/lastResultCorrect/retired/skippedRevision, profiles
   only on INSERT, lessons skip DRAFT, DRAFT → other status queues its pages.
 - SyncWorker reads outbox + rows in one read transaction (`SELECT rowid AS _rowid, *`, also for
   review_items: the whole row, so the server can adopt v1 items, §6), batches of ≤ 100 rows / ≤ 128 KB,
-  deletes only acked entries whose seq is unchanged. The review_items trigger rule does not change:
-  only a schedule update queues a row (the backfill queues all rows).
+  deletes only acked entries whose seq is unchanged. The review_items trigger queues local schedule,
+  retirement and skip consumption updates (the v1 backfill queues all rows).
 - `app_events.detail`: error class name + short code only. Never child text, never a token.
 - `core/common/ErrorReporter.kt` (contract): android-sync implements it (`RoomErrorReporter`, table
   `app_events`); android-ai calls it from HomeworkAi/OkHttpBackend failures (kind AI_CLIENT or
@@ -481,10 +482,8 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
   - Not on the tablet's parent mode. Not for READY lessons.
 - **In a review session (tablet):**
   - A SIMILAR card shows the line "📕 Em gấp sách lại rồi làm nhé!" above the question, with a 🔊 button.
-  - A group = a root item + all SIMILAR items with `similarOf` = that root.
-  - At most one card of a group in one session.
-  - A card is not picked when **another** card of its group was answered today (Vietnam date, any
-    review_attempts row). A single item (no group) keeps today's behavior.
+  - Each approved card has its own review schedule. Originals and similar cards can appear together
+    when due, up to the existing five-card limit per session. Answering one card does not affect the others.
 - **"Nhờ anh/chị giải thích"** — both children, in the review session:
   - The button is on the Feedback step of each card (after the card is done, every outcome).
   - Tapping it does not change the Leitner schedule. The child goes on with the next card.
@@ -509,7 +508,7 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
 | Room `review_items` (v6) | + `similarOf TEXT` (null) |
 | Room `help_requests` (v6) | + `reviewItemId TEXT`, `reviewSessionId TEXT` (null). `sessionId` and `questionId` stay null for REVIEW_EXPLAIN (sessionId has a foreign key to check_sessions) |
 | `DecisionItem` | + `similarOf?` |
-| `ReviewItemDto` | + `similarOf` (null or missing = no group) |
+| `ReviewItemDto` | + `similarOf` (null or missing = no original item) |
 | `GradeReviewRequest` | + `similar?: boolean` |
 | `Decision` | + `help.explain { helpId, mode: WRITTEN \| IN_PERSON, note }` |
 | `HELP_RESOLVED` | no new field. REVIEW_EXPLAIN: `questionId` null, `questionPatch` null, `note` = the explanation or "" (IN_PERSON) |
@@ -559,8 +558,8 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
 
 - `ReviewOrigin.SIMILAR`, `HelpReason.REVIEW_EXPLAIN`, Room v6 (`MIGRATION_5_6` + `MigrationTest`).
 - `LESSON_DECIDED` and bootstrap write `similarOf`. `HELP_RESOLVED` for a REVIEW_EXPLAIN request: resolve with the note.
-- `GradeReviewRequest.similar` = (item origin == SIMILAR). Always sent.
-- `ReviewScheduler.pick` gets the group rule of §16.1 (`similarOf ?: id`, and the item ids answered today).
+- The tablet sends `GradeReviewRequest.similar = true` for SIMILAR items and generated items without a source quote (§17).
+- `ReviewScheduler` selects due cards independently of `similarOf` (§16.1).
 - KidResults: REVIEW_EXPLAIN requests with a non-empty note show the question, the answer and
   "💬 Anh/chị giải thích: …". RESOLVED REVIEW_EXPLAIN requests with an empty note are not shown.
 
@@ -587,3 +586,29 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
 - Tablet: the "Ôn bài" count is `ReviewScheduler.available(...).size`, so it always agrees with the session.
   The explain button is in the left column (under the question), so "Câu tiếp theo" always stays on screen.
 - A RESOLVED REVIEW_EXPLAIN request with an empty note keeps `seenByKid = false` (it is never shown).
+
+## 17. Review generation and the next session
+
+- On a lesson awaiting approval, `POST /api/web/lessons/:id/generate-review` takes a task ID,
+  subject, prompt, existing complete questions and a limit of 1–8. With complete questions in the
+  editor, the Worker uses the lesson's photos and the optional prompt. With zero complete questions
+  it requires a prompt and sends zero photos. The Worker logs the structured AI call under
+  `GENERATE_REVIEW_ITEMS`. The browser appends the result to the editor as GENERATED items.
+- On an approved lesson, `POST /api/web/lessons/:lessonId/review-items/:itemId` takes a decision ID
+  and `SKIP_NEXT` or `RETIRE`. The Worker writes the item state and its feed event in one transaction.
+  A repeat request while the skip is pending keeps the same revision. The next tablet session after
+  synchronization consumes each pending skip for that child, and its selection and consumption
+  are atomic. If every eligible item is skipped, the opening consumes the skips without earning a
+  completed session. Opening another session can select the previously skipped items.
+- The tablet schedules first-try correct answers after 3 and then 7 days. The completed review at
+  the 7-day interval retires the card on either result. Earlier misses return to box 1, due tomorrow.
+  A grading failure leaves scheduling to a later attempt. Existing box 3 cards have their final
+  review on their existing due date. Both manual and automatic retirement preserve review history.
+- Room v7 and Postgres migration 0003 add `retired`, `skipRevision` and `skippedRevision` (snake case
+  on Postgres). The tablet outbox sends local retirement and skip consumption in a review item
+  upsert. Server and tablet merge retirement and consumed revisions monotonically. Bootstrap
+  includes the state on affected items.
+- `/sync/pull?reviewQueue=1` includes `REVIEW_ITEM_MANAGED` changes. Older tablets advance the feed
+  cursor past these changes. On upgrade, the tablet requests `reviewQueue=restore` until it has stored
+  the current state. Approved lessons and the updated tablet app require Postgres migration 0003 and
+  the updated Worker for this feature.

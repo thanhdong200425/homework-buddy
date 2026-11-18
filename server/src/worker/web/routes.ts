@@ -1,7 +1,7 @@
 // OWNER: server-sync. Mounted at /api/web (session required): kids, history, stats, lessons, help,
 // profiles, pin, devices, ai usage. Shapes: src/shared/web-api.ts. Auth (/auth/*) and GET /photos/:id
 // belong to server-core. Every write is a decision: applyDecision with source "web".
-// The only other write: POST /lessons/:id/similar (an AI call, nothing is saved but ai_calls, §16).
+// The lesson generation routes save their AI calls and return proposals to the editor.
 import { and, asc, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -19,6 +19,9 @@ import {
   type ReviewSessionDetail,
   type SessionList,
   WebApproveRequest,
+  WebGenerateReviewAnswer,
+  WebGenerateReviewRequest,
+  WebManageReviewRequest,
   WebHelpCorrect,
   WebHelpExplain,
   WebHelpRegrade,
@@ -30,7 +33,8 @@ import {
   type WebSimilarAnswer,
   WebSimilarRequest,
 } from "../../shared/web-api";
-import { runSimilarItem } from "../ai/tasks";
+import { runSimilarItem, runTask } from "../ai/tasks";
+import { GENERATE_REVIEW_ITEMS_TASK } from "../ai/task-defs";
 import { listDevices, revokeDevice } from "../auth/devices";
 import type { Db } from "../db/client";
 import {
@@ -386,6 +390,57 @@ webRoutes.post("/lessons/:id/similar", async (c) => {
   return c.json(answer);
 });
 
+webRoutes.post("/lessons/:id/generate-review", async (c) => {
+  const body = await bodyOf(c, WebGenerateReviewRequest);
+  if (!body) return fail(c, "INVALID_BODY", "Bad review generation body");
+  const id = c.req.param("id");
+  const db = c.var.db;
+  const [lesson] = await db
+    .select({ status: lessons.status, grade: profiles.grade })
+    .from(lessons)
+    .innerJoin(profiles, eq(lessons.profileId, profiles.id))
+    .where(eq(lessons.id, id));
+  if (!lesson) return fail(c, "NOT_FOUND", "Unknown lesson");
+  if (lesson.status !== "PENDING_REVIEW") return fail(c, "ALREADY_DECIDED", "Lesson is not waiting for review");
+
+  const pages = body.existingQuestions.length > 0
+    ? await db.select({ id: lessonPages.id }).from(lessonPages).where(eq(lessonPages.lessonId, id))
+      .orderBy(asc(lessonPages.pageOrder), asc(lessonPages.id)).limit(4)
+    : [];
+  if (pages.length === 0 && body.prompt === "") return fail(c, "INVALID_BODY", "A prompt is required without photos");
+  const result = await runTask(depsOf(c), GENERATE_REVIEW_ITEMS_TASK, {
+    grade: lesson.grade,
+    subject: body.subject,
+    photoIds: pages.map((page) => page.id),
+    prompt: body.prompt,
+    existingQuestions: body.existingQuestions,
+    limit: body.limit,
+  }, { taskId: body.taskId, deviceId: null });
+  if (!result.ok) return fail(c, result.code, result.message);
+  const checked = WebGenerateReviewAnswer.safeParse(result.result);
+  if (!checked.success) return fail(c, "AI_BAD_RESPONSE", "Invalid generated questions");
+  const normalize = (question: string) => question.normalize("NFC").trim().replace(/\s+/g, " ").toLocaleLowerCase("vi");
+  const seen = new Set(body.existingQuestions.map(normalize));
+  const items = checked.data.items.filter((item) => {
+    const question = normalize(item.question);
+    if (seen.has(question)) return false;
+    seen.add(question);
+    return true;
+  }).slice(0, body.limit);
+  return c.json({ items } satisfies Out<typeof WebGenerateReviewAnswer>);
+});
+
+webRoutes.post("/lessons/:lessonId/review-items/:itemId", async (c) => {
+  const body = await bodyOf(c, WebManageReviewRequest);
+  if (!body) return fail(c, "INVALID_BODY", "Bad review item action");
+  return answerDecision(c, {
+    kind: "review.manage",
+    lessonId: c.req.param("lessonId"),
+    itemId: c.req.param("itemId"),
+    ...body,
+  }, "web");
+});
+
 function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
   return {
     id: r.id,
@@ -403,6 +458,7 @@ function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
     lastResultCorrect: r.lastResultCorrect,
     createdOrder: r.createdOrder,
     similarOf: r.similarOf,
+    queue: { itemId: r.id, retired: r.retired, skipRevision: r.skipRevision, skippedRevision: r.skippedRevision },
   };
 }
 

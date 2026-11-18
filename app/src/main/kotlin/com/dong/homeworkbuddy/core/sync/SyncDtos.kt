@@ -70,6 +70,9 @@ data class QuestionPatch(
 
 /** A review item as the tablet stores it after approval (ids from the server). */
 @Serializable
+data class ReviewQueueState(val itemId: String, val retired: Boolean, val skipRevision: Int, val skippedRevision: Int)
+
+@Serializable
 data class ReviewItemDto(
     val id: String,
     val lessonId: String,
@@ -91,6 +94,7 @@ data class ReviewItemDto(
      * Missing in change_feed rows written before server/CONTRACT.md §16, so the default is null.
      */
     val similarOf: String? = null,
+    val queue: ReviewQueueState? = null,
 )
 
 /**
@@ -173,13 +177,21 @@ sealed interface Change {
         /** Epoch millis. */
         val usedAt: Long,
     ) : Change
+
+    @Serializable
+    @SerialName("REVIEW_ITEM_MANAGED")
+    data class ReviewItemManaged(val queue: ReviewQueueState) : Change
 }
 
 @Serializable
 data class ChangeEntry(val seq: Long, val decisionId: String, val change: Change)
 
 @Serializable
-data class PullAnswer(val changes: List<ChangeEntry>, val cursor: Long)
+data class PullAnswer(
+    val changes: List<ChangeEntry>,
+    val cursor: Long,
+    val reviewQueue: List<ReviewQueueState>? = null,
+)
 
 // ---------- Decisions ----------
 

@@ -41,4 +41,7 @@ interface SyncDao {
 
     @Query("UPDATE sync_state SET pullCursor = :cursor WHERE id = 1")
     suspend fun setPullCursor(cursor: Long)
+
+    @Query("UPDATE sync_state SET reviewQueueRestored = 1 WHERE id = 1")
+    suspend fun markReviewQueueRestored()
 }

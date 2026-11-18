@@ -39,7 +39,9 @@ syncRoutes.get("/sync/pull", async (c) => {
   const raw = c.req.query("after");
   const after = raw !== undefined && /^\d{1,15}$/.test(raw) ? Number(raw) : null;
   if (after === null) return fail(c, "INVALID_BODY", "after must be a seq (integer >= 0)");
-  return c.json(await pullChanges(c.env, () => c.var.db, c.var.device.id, after));
+  const queueMode = c.req.query("reviewQueue");
+  return c.json(await pullChanges(c.env, () => c.var.db, c.var.device.id, after,
+    queueMode === "1" || queueMode === "restore" ? queueMode : undefined));
 });
 
 syncRoutes.post("/decisions", async (c) => {
@@ -51,6 +53,7 @@ syncRoutes.post("/decisions", async (c) => {
   if (parsed.data.kind === "pin.set") return fail(c, "INVALID_BODY", "pin.set is web only");
   // api.ts and CONTRACT.md §16.1: the parent answers "Nhờ anh/chị giải thích" on the web only.
   if (parsed.data.kind === "help.explain") return fail(c, "INVALID_BODY", "help.explain is web only");
+  if (parsed.data.kind === "review.manage") return fail(c, "INVALID_BODY", "review.manage is web only");
   return answerDecision(c, parsed.data, c.var.device.id);
 });
 

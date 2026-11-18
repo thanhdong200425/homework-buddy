@@ -97,16 +97,22 @@ data class ReviewItem(
     val lastResultCorrect: Boolean?,
     val createdOrder: Long,
     /**
-     * SIMILAR items: the id of the item it was made from (the root of its group). Null for other items.
-     * Only the server sets it. ReviewScheduler uses it for the group rule (server/CONTRACT.md §16.1).
+     * SIMILAR items: the id of the original item it was made from. Only the server sets it.
      */
     val similarOf: String?,
+    val retired: Boolean = false,
+    val skipNext: Boolean = false,
 )
 
-fun ReviewItem.toCard(): ReviewCard = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder, similarOf)
+fun ReviewItem.toCard(): ReviewCard = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder, retired)
 
 /** A review item with the lesson data that the grader and the screen need. */
 data class ReviewEntry(val item: ReviewItem, val lessonTitle: String, val subject: Subject, val lessonText: String)
+
+data class ReviewAvailability(val count: Int, val allSkipped: Boolean = false)
+
+/** An empty opening consumes the skips without recording a completed review session. */
+data class ReviewOpening(val sessionId: String?, val entries: List<ReviewEntry>)
 
 /** One row in the parent's list of lessons that wait for approval. */
 data class LessonSummary(
@@ -186,21 +192,14 @@ interface LessonRepository {
 interface ReviewRepository {
     suspend fun profile(id: String): KidProfile?
 
-    /** All items of the child's READY lessons. ReviewScheduler.pick chooses from them. */
+    /** All items of the child's READY lessons. */
     suspend fun entries(profileId: String): List<ReviewEntry>
 
-    /**
-     * How many cards ReviewScheduler.available gives on [today] (no max). For the "Ôn bài" button.
-     * - New and due items, but at most one per group, and no card whose group had another card answered
-     *   on [today]. So the button never shows a number when the session would show "nothing due".
-     */
-    suspend fun dueCount(profileId: String, today: LocalDate): Int
+    /** Number of available cards on [today], before the per-session limit. For the "Ôn bài" button. */
+    suspend fun dueCount(profileId: String, today: LocalDate): Int = availability(profileId, today).count
 
-    /**
-     * The ids of this child's items with at least one review answer on [day].
-     * The day starts and ends at midnight in Vietnam time (AppClock.ZONE), never in the device zone.
-     */
-    suspend fun itemsAnsweredOn(profileId: String, day: LocalDate): Set<String>
+    suspend fun availability(profileId: String, today: LocalDate): ReviewAvailability =
+        selectReview(entries(profileId), today).availability
 
     /**
      * "Nhờ anh/chị giải thích": saves an OPEN help request with reason REVIEW_EXPLAIN for [itemId]
@@ -215,6 +214,17 @@ interface ReviewRepository {
     /** A new session row. Returns its id. */
     suspend fun startSession(profileId: String, at: Instant): String
 
+    suspend fun consumeSkips(profileId: String)
+
+    /** Room runs selection and consumption in one transaction. */
+    suspend fun openSession(profileId: String, today: LocalDate, at: Instant): ReviewOpening? {
+        val selection = selectReview(entries(profileId), today)
+        if (selection.entries.isEmpty() && !selection.availability.allSkipped) return null
+        if (selection.hasSkips) consumeSkips(profileId)
+        val sessionId = if (selection.entries.isEmpty()) null else startSession(profileId, at)
+        return ReviewOpening(sessionId, selection.entries)
+    }
+
     /** One answer of the child. [verdict] is null for DONT_KNOW or when grading failed. [note]: "" or the cannot-grade reason. */
     suspend fun addAttempt(
         sessionId: String,
@@ -224,10 +234,17 @@ interface ReviewRepository {
         verdict: Verdict?,
         note: String,
         at: Instant,
+        schedule: ReviewCard? = null,
     )
 
     /** Saves the result of ReviewScheduler.next. A missing id changes nothing. */
-    suspend fun updateSchedule(itemId: String, box: Int, dueDate: LocalDate, lastResultCorrect: Boolean)
+    suspend fun updateSchedule(
+        itemId: String,
+        box: Int,
+        dueDate: LocalDate,
+        lastResultCorrect: Boolean,
+        retired: Boolean = false,
+    )
 
     /** Sets completedAt. M4 counts completed sessions for the streak. */
     suspend fun completeSession(sessionId: String, at: Instant)
@@ -297,7 +314,7 @@ interface AddLessonActions {
 /**
  * The result of one card in a session.
  * Leitner (ReviewScheduler.next): only FIRST_TRY counts as correct. AFTER_HINT and SHOWN_ANSWER count as
- * wrong (box 1, again tomorrow). NOT_GRADED and SKIPPED do not change the card.
+ * wrong (again tomorrow before the final review). NOT_GRADED and SKIPPED do not change the card.
  */
 enum class CardOutcome {
     /** Right at the first answer. */
@@ -321,6 +338,9 @@ sealed interface ReviewStep {
 
     /** No new or due card today: "Hôm nay em ôn xong rồi!". No session row is made. */
     data object NothingDue : ReviewStep
+
+    /** Every available card was skipped for this opening. */
+    data object AllSkipped : ReviewStep
 
     /**
      * Ask the question. Input: voice (SpeechInput), typing, or "Mình chưa nhớ".

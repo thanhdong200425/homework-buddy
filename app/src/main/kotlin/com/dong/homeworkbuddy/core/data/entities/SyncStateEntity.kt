@@ -1,5 +1,6 @@
 package com.dong.homeworkbuddy.core.data.entities
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.PrimaryKey
 
@@ -20,4 +21,5 @@ data class SyncStateEntity(
     val nextSeq: Long,
     // The highest change_feed seq this tablet has applied (GET /sync/pull?after=…).
     val pullCursor: Long,
+    @ColumnInfo(defaultValue = "0") val reviewQueueRestored: Boolean = false,
 )

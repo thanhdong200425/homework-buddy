@@ -45,11 +45,35 @@ interface ReviewItemDao {
     /** A missing id changes nothing. */
     @Query(
         """
-        UPDATE review_items SET box = :box, dueDate = :dueDate, lastResultCorrect = :lastResultCorrect
+        UPDATE review_items SET box = :box, dueDate = :dueDate, lastResultCorrect = :lastResultCorrect,
+            retired = max(retired, :retired)
         WHERE id = :id
         """,
     )
-    suspend fun updateSchedule(id: String, box: Int, dueDate: LocalDate, lastResultCorrect: Boolean)
+    suspend fun updateSchedule(
+        id: String,
+        box: Int,
+        dueDate: LocalDate,
+        lastResultCorrect: Boolean,
+        retired: Boolean = false,
+    )
+
+    @Query(
+        """
+        UPDATE review_items SET retired = max(retired, :retired), skipRevision = max(skipRevision, :skipRevision),
+            skippedRevision = max(skippedRevision, :skippedRevision)
+        WHERE id = :id
+        """,
+    )
+    suspend fun applyQueue(id: String, retired: Boolean, skipRevision: Int, skippedRevision: Int)
+
+    @Query(
+        """
+        UPDATE review_items SET skippedRevision = skipRevision
+        WHERE profileId = :profileId AND retired = 0 AND skippedRevision < skipRevision
+        """,
+    )
+    suspend fun consumeSkips(profileId: String)
 
     /** All items of the child's READY lessons, oldest card first, with the lesson data. */
     @Query(
@@ -61,9 +85,6 @@ interface ReviewItemDao {
         """,
     )
     suspend fun entries(profileId: String): List<ReviewEntryRow>
-
-    // No SQL count of due items any more: the "Ôn bài" count comes from ReviewScheduler (v6 group rule),
-    // so the button always shows what a session can really give (RoomLessonRepository.dueCount).
 }
 
 /** Result of [ReviewItemDao.entries]. RoomLessonRepository maps it to ReviewEntry. */

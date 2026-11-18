@@ -272,22 +272,6 @@ class RoomLessonRepository(
     }
 
     /**
-     * The same rule as a session start (ReviewViewModel), so the "Ôn bài" count never promises more.
-     * One read transaction: the items and today's answers come from the same moment.
-     */
-    override suspend fun dueCount(profileId: String, today: LocalDate): Int = db.withReadTransaction {
-        val cards = itemDao.entries(profileId).map { it.item.toItem().toCard() }
-        ReviewScheduler.available(cards, today, itemsAnsweredOn(profileId, today)).size
-    }
-
-    /** From 00:00 of [day] to 00:00 of the next day, both in Vietnam time (AppClock.ZONE). */
-    override suspend fun itemsAnsweredOn(profileId: String, day: LocalDate): Set<String> {
-        val from = day.atStartOfDay(AppClock.ZONE).toInstant()
-        val until = day.plusDays(1).atStartOfDay(AppClock.ZONE).toInstant()
-        return attemptDao.itemIdsAnsweredBetween(profileId, from, until).toSet()
-    }
-
-    /**
      * A REVIEW_EXPLAIN help request (see HelpRequestDao.insertReviewExplainIfNone for the dedup).
      * - sessionId and questionId stay null: sessionId has a foreign key to check_sessions.
      * - Errors are values. The log has only the exception class name, never child text.
@@ -334,6 +318,11 @@ class RoomLessonRepository(
         return id
     }
 
+    override suspend fun consumeSkips(profileId: String) = itemDao.consumeSkips(profileId)
+
+    override suspend fun openSession(profileId: String, today: LocalDate, at: Instant): ReviewOpening? =
+        db.withWriteTransaction { super<ReviewRepository>.openSession(profileId, today, at) }
+
     /** A missing session or item changes nothing (see ReviewAttemptDao.insertIfLinksExist). */
     override suspend fun addAttempt(
         sessionId: String,
@@ -343,23 +332,37 @@ class RoomLessonRepository(
         verdict: Verdict?,
         note: String,
         at: Instant,
+        schedule: ReviewCard?,
     ) {
-        attemptDao.insertIfLinksExist(
-            ReviewAttemptEntity(
-                id = newId(),
-                sessionId = sessionId,
-                itemId = itemId,
-                answer = answer,
-                source = source,
-                verdict = verdict,
-                note = note,
-                at = at.millis(),
-            ),
+        val attempt = ReviewAttemptEntity(
+            id = newId(),
+            sessionId = sessionId,
+            itemId = itemId,
+            answer = answer,
+            source = source,
+            verdict = verdict,
+            note = note,
+            at = at.millis(),
         )
+        if (schedule == null) {
+            attemptDao.insertIfLinksExist(attempt)
+            return
+        }
+        db.withWriteTransaction {
+            if (!attemptDao.insertIfLinksExist(attempt)) return@withWriteTransaction
+            val day = schedule.dueDate ?: at.atZone(AppClock.ZONE).toLocalDate()
+            updateSchedule(itemId, schedule.box, day, requireNotNull(schedule.lastResultCorrect), schedule.retired)
+        }
     }
 
-    override suspend fun updateSchedule(itemId: String, box: Int, dueDate: LocalDate, lastResultCorrect: Boolean) {
-        itemDao.updateSchedule(itemId, box, dueDate, lastResultCorrect)
+    override suspend fun updateSchedule(
+        itemId: String,
+        box: Int,
+        dueDate: LocalDate,
+        lastResultCorrect: Boolean,
+        retired: Boolean,
+    ) {
+        itemDao.updateSchedule(itemId, box, dueDate, lastResultCorrect, retired)
     }
 
     override suspend fun completeSession(sessionId: String, at: Instant) {
@@ -454,6 +457,8 @@ class RoomLessonRepository(
         lastResultCorrect = lastResultCorrect,
         createdOrder = createdOrder,
         similarOf = similarOf,
+        retired = retired,
+        skipNext = skipRevision > skippedRevision,
     )
 
     /** Millis only, because the database keeps millis. So a returned value equals the saved one. */

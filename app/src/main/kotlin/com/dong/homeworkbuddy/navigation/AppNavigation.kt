@@ -29,6 +29,7 @@ import com.dong.homeworkbuddy.feature.parent.KidResultsScreen
 import com.dong.homeworkbuddy.feature.profile.AiNoticeScreen
 import com.dong.homeworkbuddy.feature.profile.KidMenuScreen
 import com.dong.homeworkbuddy.feature.profile.ProfileChooserScreen
+import com.dong.homeworkbuddy.feature.review.ReviewAvailability
 import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
@@ -96,7 +97,7 @@ data object AiTest : NavKey
  * @param loadUnseenResults RESOLVED help requests of this child that the child has not seen yet.
  * @param markResultsSeen called after the child taps "Tiếp tục" on KidResults.
  * @param loadProfile the child of a KidMenu entry. Null when it is gone.
- * @param loadDueCount new or due review items of the child, for the "Ôn bài" button.
+ * @param loadReviewAvailability new or due review items of the child, for the "Ôn bài" button.
  * @param loadStreak the child's streak, for the owl on KidMenu. If it throws, KidMenu shows no streak line.
  * @param loadRewards the child's rewards, for the button and the popup on KidMenu. If it throws, KidMenu
  *   shows neither.
@@ -116,7 +117,7 @@ fun AppNavigation(
     loadUnseenResults: suspend (profileId: String) -> List<HelpRequestDetail>,
     markResultsSeen: suspend (ids: List<String>) -> Unit,
     loadProfile: suspend (profileId: String) -> KidProfile?,
-    loadDueCount: suspend (profileId: String) -> Int,
+    loadReviewAvailability: suspend (profileId: String) -> ReviewAvailability,
     loadStreak: suspend (profileId: String) -> StreakInfo,
     loadRewards: suspend (profileId: String) -> RewardMenuInfo,
     markRewardsSeen: suspend (grantIds: List<String>) -> Unit,
@@ -134,7 +135,7 @@ fun AppNavigation(
     val currentLoadUnseen by rememberUpdatedState(loadUnseenResults)
     val currentMarkSeen by rememberUpdatedState(markResultsSeen)
     val currentLoadProfile by rememberUpdatedState(loadProfile)
-    val currentLoadDueCount by rememberUpdatedState(loadDueCount)
+    val currentLoadReviewAvailability by rememberUpdatedState(loadReviewAvailability)
     val currentLoadStreak by rememberUpdatedState(loadStreak)
     val currentLoadRewards by rememberUpdatedState(loadRewards)
     val currentMarkRewardsSeen by rememberUpdatedState(markRewardsSeen)
@@ -148,7 +149,7 @@ fun AppNavigation(
     // The last loaded profile, due count and streak of each child. KidMenu shows them at once when it
     // comes back on top, then loads them again. Lost on process death: then KidMenu loads them itself.
     val menuProfiles = remember { mutableStateMapOf<String, KidProfile>() }
-    val dueCounts = remember { mutableStateMapOf<String, Int>() }
+    val reviewAvailability = remember { mutableStateMapOf<String, ReviewAvailability>() }
     val streaks = remember { mutableStateMapOf<String, StreakInfo>() }
     val rewardInfos = remember { mutableStateMapOf<String, RewardMenuInfo>() }
     // Grant ids whose popup the child closed, by child. The popup leaves them out at once, before
@@ -250,12 +251,12 @@ fun AppNavigation(
                             value = loaded
                         })
                     }
-                    val dueCount by produceState(initialValue = dueCounts[key.profileId], onTop) {
+                    val available by produceState(initialValue = reviewAvailability[key.profileId], onTop) {
                         if (onTop) {
                             loadAndReloadOnChanges(currentServerChanges, load = {
-                                val count = currentLoadDueCount(key.profileId)
-                                dueCounts[key.profileId] = count
-                                value = count
+                                val loaded = currentLoadReviewAvailability(key.profileId)
+                                reviewAvailability[key.profileId] = loaded
+                                value = loaded
                             })
                         }
                     }
@@ -288,7 +289,7 @@ fun AppNavigation(
                     // Each choice checks that KidMenu is still on top, so a double tap opens only one screen.
                     KidMenuScreen(
                         profile = profile,
-                        dueCount = dueCount,
+                        reviewAvailability = available,
                         streak = streak,
                         rewards = rewards,
                         onCheck = {

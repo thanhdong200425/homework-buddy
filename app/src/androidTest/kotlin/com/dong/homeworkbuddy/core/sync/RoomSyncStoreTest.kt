@@ -93,6 +93,7 @@ class RoomSyncStoreTest {
             setOf(
                 "_rowid", "id", "lessonId", "profileId", "position", "question", "answer", "hint", "criteria",
                 "sourceQuote", "origin", "box", "dueDate", "lastResultCorrect", "createdOrder", "similarOf",
+                "retired", "skipRevision", "skippedRevision",
             ),
             i.keys,
         )

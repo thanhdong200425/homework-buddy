@@ -189,7 +189,7 @@ export const lessonPages = pgTable(
 /**
  * Final review items of READY lessons. Created by the server when a lesson is approved, or adopted
  * from a v1 tablet push for a lesson approved before v2 (CONTRACT.md §6 "Adopt v1 data").
- * After that, a push changes only the schedule (box, due_date, last_result_correct).
+ * After that, tablet pushes update the schedule, retirement and skip consumption.
  * AI proposals before approval live in `lesson_drafts.items`.
  */
 export const reviewItems = pgTable(
@@ -210,6 +210,9 @@ export const reviewItems = pgTable(
     box: integer("box").notNull(),
     dueDate: date("due_date", { mode: "string" }), // "YYYY-MM-DD", Vietnam date
     lastResultCorrect: boolean("last_result_correct"),
+    retired: boolean("retired").notNull().default(false),
+    skipRevision: integer("skip_revision").notNull().default(0),
+    skippedRevision: integer("skipped_revision").notNull().default(0),
     createdOrder: bigint("created_order", { mode: "number" }).notNull(),
     srcInstall: text("src_install"), // null until the tablet sends a schedule update
     srcSeq: bigint("src_seq", { mode: "number" }),
@@ -362,7 +365,7 @@ export const changeFeed = pgTable(
   {
     seq: bigserial("seq", { mode: "number" }).primaryKey(),
     decisionId: uuid("decision_id").notNull(),
-    // LESSON_DECIDED | HELP_RESOLVED | PROFILE_UPDATED | PIN_SET | REWARD_EARNED | REWARD_USED
+    // LESSON_DECIDED | HELP_RESOLVED | PROFILE_UPDATED | PIN_SET | REWARD_EARNED | REWARD_USED | REVIEW_ITEM_MANAGED
     kind: text("kind").notNull(),
     targetId: text("target_id").notNull(),
     // "web", a device id, or "server" (REWARD_EARNED: made by the server after a push)

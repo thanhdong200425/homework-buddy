@@ -141,7 +141,43 @@ export async function applyDecision(deps: Deps, decision: Decision, source: stri
       return setPin(deps, d, source);
     case "reward.use":
       return useReward(deps, d, source);
+    case "review.manage":
+      return manageReviewItem(deps, d, source);
   }
+}
+
+async function manageReviewItem(deps: Deps, d: Extract<Decision, { kind: "review.manage" }>, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const result = await deps.db.transaction(async (tx) => {
+    const [item] = await tx.select({
+      retired: reviewItems.retired,
+      skipRevision: reviewItems.skipRevision,
+      skippedRevision: reviewItems.skippedRevision,
+    }).from(reviewItems)
+      .innerJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+      .where(and(eq(reviewItems.id, d.itemId), eq(lessons.id, d.lessonId), eq(lessons.status, "READY")))
+      .for("update", { of: reviewItems });
+    if (!item) return null;
+    // A retry that waited for the row lock sees the first transaction's feed entry.
+    const replay = await feedEntry(tx, d.decisionId);
+    if (replay) return { entry: replay, replayed: true };
+    const retired = item.retired || d.action === "RETIRE";
+    const skipRevision = !retired && d.action === "SKIP_NEXT" && item.skipRevision === item.skippedRevision
+      ? item.skipRevision + 1
+      : item.skipRevision;
+    await tx.update(reviewItems).set({ retired, skipRevision, updatedAt: now }).where(eq(reviewItems.id, d.itemId));
+    const entry = await writeFeed(tx, {
+      decisionId: d.decisionId,
+      targetId: d.itemId,
+      source,
+      now,
+      change: { kind: "REVIEW_ITEM_MANAGED", queue: { itemId: d.itemId, ...item, retired, skipRevision } },
+    });
+    return { entry, replayed: false };
+  });
+  if (!result) return { kind: "not_found" };
+  if (!result.replayed) await publishHead(deps.env, result.entry.seq);
+  return applied(result.entry);
 }
 
 /** The HTTP answer for a decision: 200 DecisionAnswer, 409 AlreadyDecidedBody, 404, or 400. */
@@ -579,7 +615,7 @@ function applied(entry: ChangeEntry): DecisionResult {
 }
 
 /** The change_feed row of a decision, or null. */
-export async function feedEntry(db: Db, decisionId: string): Promise<ChangeEntry | null> {
+export async function feedEntry(db: Db | Tx, decisionId: string): Promise<ChangeEntry | null> {
   const [row] = await db
     .select({ seq: changeFeed.seq, decisionId: changeFeed.decisionId, payload: changeFeed.payload })
     .from(changeFeed)

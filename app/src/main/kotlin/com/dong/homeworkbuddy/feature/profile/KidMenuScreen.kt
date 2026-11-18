@@ -38,6 +38,7 @@ import com.dong.homeworkbuddy.feature.character.Mood
 import com.dong.homeworkbuddy.feature.character.OwlCharacter
 import com.dong.homeworkbuddy.feature.character.StreakInfo
 import com.dong.homeworkbuddy.feature.check.KidProfile
+import com.dong.homeworkbuddy.feature.review.ReviewAvailability
 import com.dong.homeworkbuddy.feature.review.ReviewLimits
 import com.dong.homeworkbuddy.feature.reward.RewardGrant
 import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
@@ -76,7 +77,7 @@ private val OWL_WITH_REWARDS = 216.dp
  * The child's menu after picking a profile: check homework, review, or add a new lesson.
  * The big owl and the streak sit on the left of the 3 choices (M4).
  * @param profile null while loading.
- * @param dueCount new or due review items of this child. Null while loading.
+ * @param reviewAvailability the upcoming review for this child. Null while loading.
  * @param streak the child's streak. Null while loading or when it could not be loaded: then no streak line.
  * @param rewards the child's earned rewards. Null while loading or when they could not be loaded.
  *   The "🎁 Phần thưởng (n)" button shows only when the child has at least one (used or not).
@@ -88,7 +89,7 @@ private val OWL_WITH_REWARDS = 216.dp
 @Composable
 fun KidMenuScreen(
     profile: KidProfile?,
-    dueCount: Int?,
+    reviewAvailability: ReviewAvailability?,
     streak: StreakInfo?,
     rewards: RewardMenuInfo?,
     onCheck: () -> Unit,
@@ -140,7 +141,7 @@ fun KidMenuScreen(
                             onClick = onCheck,
                             modifier = Modifier.weight(1f),
                         )
-                        ReviewCard(dueCount, onReview, Modifier.weight(1f))
+                        ReviewCard(reviewAvailability, onReview, Modifier.weight(1f))
                         MenuCard(
                             emoji = "📚",
                             title = "Thêm bài mới",
@@ -259,20 +260,22 @@ private fun StreakCard(streak: StreakInfo, speaker: Speaker) {
 }
 
 @Composable
-private fun ReviewCard(dueCount: Int?, onReview: () -> Unit, modifier: Modifier = Modifier) {
+private fun ReviewCard(availability: ReviewAvailability?, onReview: () -> Unit, modifier: Modifier = Modifier) {
     // A session has at most ReviewLimits.MAX_CARDS questions, so the card shows that many at most.
-    val count = dueCount?.coerceAtMost(ReviewLimits.MAX_CARDS)
+    val count = availability?.count?.coerceAtMost(ReviewLimits.MAX_CARDS)
+    val allSkipped = availability?.allSkipped == true
     MenuCard(
         emoji = "🧠",
         title = "Ôn bài",
         note = when {
             count == null -> null
+            allSkipped -> "Anh/chị đã bỏ qua các câu của lượt kế tiếp."
             count == 0 -> NOTHING_DUE_TEXT
             else -> "Hôm nay có $count câu"
         },
         color = Color(0xFFD5F5DF),
         onClick = onReview,
-        enabled = count != null && count > 0,
+        enabled = allSkipped || (count != null && count > 0),
         loading = count == null,
         modifier = modifier,
     )
@@ -334,7 +337,7 @@ private fun PreviewMenu(
     HomeworkBuddyTheme {
         KidMenuScreen(
             profile,
-            dueCount,
+            dueCount?.let { ReviewAvailability(it) },
             streak,
             rewards,
             onCheck = {},

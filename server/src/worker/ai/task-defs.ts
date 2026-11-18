@@ -1,7 +1,7 @@
 // OWNER: server-ai. The AI tasks (CONTRACT §5 table, and §16 for SIMILAR_ITEM and the similar
 // grade-review prompt): kind, prompt, images in order, max_tokens, schema and result shape.
 // Pure data and functions (no DB, no prompt files), so eval/ can use the same definitions as the Worker.
-import type { z } from "zod";
+import { z } from "zod";
 import {
   ExtractLessonRequest,
   GradeRequest,
@@ -15,7 +15,7 @@ import {
   SimilarItem,
 } from "../../shared/api";
 import type { AiKind } from "../../shared/api";
-import { extractLessonText, gradeReviewText, gradeText, readSingleText, readText, similarItemText } from "./prompts";
+import { extractLessonText, fillPrompt, gradeReviewText, gradeText, readSingleText, readText, similarItemText, subjectForPrompt } from "./prompts";
 import type { PromptName, SimilarItemPromptInput } from "./prompts";
 import { SCHEMAS } from "./schemas";
 import type { JsonSchema } from "./schemas";
@@ -133,4 +133,35 @@ export const SIMILAR_ITEM_TASK: TaskDef<SimilarItemInput, SimilarItem> = {
   result: SimilarItemChecked,
   photoIds: () => [],
   text: (t, req) => similarItemText(t, req),
+};
+
+export interface GenerateReviewInput {
+  grade: number;
+  subject: string;
+  photoIds: string[];
+  prompt: string;
+  existingQuestions: string[];
+  limit: number;
+}
+
+export const GENERATE_REVIEW_ITEMS_TASK: TaskDef<GenerateReviewInput, { items: SimilarItem[] }> = {
+  kind: "GENERATE_REVIEW_ITEMS",
+  prompt: "generate_review_items_v1",
+  maxTokens: 8_000,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["items"],
+    properties: { items: { type: "array", items: SCHEMAS.similarItem } },
+  },
+  result: z.object({ items: z.array(SimilarItemChecked).max(8) }),
+  photoIds: (req) => req.photoIds,
+  text: (template, req) => fillPrompt(template, {
+    LIMIT: String(req.limit),
+    GRADE: String(req.grade),
+    SUBJECT: subjectForPrompt(req.subject),
+    SOURCE: req.photoIds.length > 0 ? "Dựa vào nội dung học trong các ảnh đính kèm." : "Tạo câu dựa vào hướng dẫn của anh/chị.",
+    PROMPT: JSON.stringify(req.prompt),
+    EXISTING: JSON.stringify(req.existingQuestions),
+  }),
 };

@@ -13,6 +13,7 @@ export const PROMPT_NAMES = [
   // Server-only (CONTRACT.md §16): "Tạo câu tương tự", and grading a SIMILAR item.
   "similar_item_v1",
   "grade_review_similar_v1",
+  "generate_review_items_v1",
 ] as const;
 export type PromptName = (typeof PROMPT_NAMES)[number];
 

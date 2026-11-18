@@ -82,7 +82,7 @@ class FakeSyncRemote : SyncRemote {
             ?: AppResult.Ok(PushAnswer(request.rows.map { ackKey(it.table, it.id, it.seq) }))
     }
 
-    override suspend fun pull(after: Long): AppResult<PullAnswer> {
+    override suspend fun pull(after: Long, restoreReviewQueue: Boolean): AppResult<PullAnswer> {
         events += "pull:$after"
         return pulls.removeFirstOrNull() ?: AppResult.Ok(PullAnswer(emptyList(), after))
     }
@@ -117,6 +117,14 @@ class FakeChangeStore(var cursor: Long = 0) : ChangeStore {
     var failingKinds: List<String> = emptyList()
 
     override suspend fun pullCursor(): Long = cursor
+
+    var reviewQueue: List<ReviewQueueState>? = null
+
+    override suspend fun needsReviewQueueRestore(): Boolean = reviewQueue == null
+
+    override suspend fun restoreReviewQueue(items: List<ReviewQueueState>) {
+        reviewQueue = items
+    }
 
     override suspend fun apply(entries: List<ChangeEntry>, cursor: Long?): List<String> {
         applied += Applied(entries, cursor)
