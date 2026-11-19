@@ -102,14 +102,32 @@ data class ReviewItem(
     val similarOf: String?,
     val retired: Boolean = false,
     val skipNext: Boolean = false,
-)
+) {
+    /**
+     * True when the grader uses the prompt for similar questions (`GradeReviewRequest.similar`).
+     * The question is not quoted from the lesson, so its numbers or words can differ from the lesson text.
+     * - SIMILAR items (CONTRACT.md §16).
+     * - GENERATED items without a source quote: the web makes them from a prompt or from the photos (§17).
+     * - Why one property: the screen and the tests use the same rule, and a later change has one place.
+     */
+    val gradesAsSimilar: Boolean
+        get() = origin == ReviewOrigin.SIMILAR || (origin == ReviewOrigin.GENERATED && sourceQuote.isBlank())
+}
 
 fun ReviewItem.toCard(): ReviewCard = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder, retired)
 
 /** A review item with the lesson data that the grader and the screen need. */
 data class ReviewEntry(val item: ReviewItem, val lessonTitle: String, val subject: Subject, val lessonText: String)
 
+/**
+ * What the "Ôn bài" button shows.
+ * - [count]: available cards on that day, before the per-session limit. Skipped cards are not counted.
+ * - [allSkipped]: there are due cards, but the parent skipped all of them for this session (CONTRACT.md §17).
+ */
 data class ReviewAvailability(val count: Int, val allSkipped: Boolean = false)
+
+/** The new schedule of one item after an answer (ReviewScheduler.next). Saved with the attempt. */
+data class ReviewSchedule(val box: Int, val dueDate: LocalDate, val lastResultCorrect: Boolean, val retired: Boolean)
 
 /** An empty opening consumes the skips without recording a completed review session. */
 data class ReviewOpening(val sessionId: String?, val entries: List<ReviewEntry>)
@@ -195,9 +213,7 @@ interface ReviewRepository {
     /** All items of the child's READY lessons. */
     suspend fun entries(profileId: String): List<ReviewEntry>
 
-    /** Number of available cards on [today], before the per-session limit. For the "Ôn bài" button. */
-    suspend fun dueCount(profileId: String, today: LocalDate): Int = availability(profileId, today).count
-
+    /** For the "Ôn bài" button. The same selection as [openSession], so the button never promises more. */
     suspend fun availability(profileId: String, today: LocalDate): ReviewAvailability =
         selectReview(entries(profileId), today).availability
 
@@ -214,6 +230,7 @@ interface ReviewRepository {
     /** A new session row. Returns its id. */
     suspend fun startSession(profileId: String, at: Instant): String
 
+    /** Marks every pending skip of this child as used (skippedRevision = skipRevision). */
     suspend fun consumeSkips(profileId: String)
 
     /** Room runs selection and consumption in one transaction. */
@@ -225,7 +242,11 @@ interface ReviewRepository {
         return ReviewOpening(sessionId, selection.entries)
     }
 
-    /** One answer of the child. [verdict] is null for DONT_KNOW or when grading failed. [note]: "" or the cannot-grade reason. */
+    /**
+     * One answer of the child. [verdict] is null for DONT_KNOW or when grading failed. [note]: "" or the cannot-grade reason.
+     * [schedule]: the new schedule of the item, saved in the same transaction as the attempt. Null = no change.
+     * A missing session or item saves nothing.
+     */
     suspend fun addAttempt(
         sessionId: String,
         itemId: String,
@@ -234,16 +255,7 @@ interface ReviewRepository {
         verdict: Verdict?,
         note: String,
         at: Instant,
-        schedule: ReviewCard? = null,
-    )
-
-    /** Saves the result of ReviewScheduler.next. A missing id changes nothing. */
-    suspend fun updateSchedule(
-        itemId: String,
-        box: Int,
-        dueDate: LocalDate,
-        lastResultCorrect: Boolean,
-        retired: Boolean = false,
+        schedule: ReviewSchedule? = null,
     )
 
     /** Sets completedAt. M4 counts completed sessions for the streak. */

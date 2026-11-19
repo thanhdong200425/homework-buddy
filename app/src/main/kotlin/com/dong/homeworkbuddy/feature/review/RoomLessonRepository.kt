@@ -332,7 +332,7 @@ class RoomLessonRepository(
         verdict: Verdict?,
         note: String,
         at: Instant,
-        schedule: ReviewCard?,
+        schedule: ReviewSchedule?,
     ) {
         val attempt = ReviewAttemptEntity(
             id = newId(),
@@ -350,17 +350,21 @@ class RoomLessonRepository(
         }
         db.withWriteTransaction {
             if (!attemptDao.insertIfLinksExist(attempt)) return@withWriteTransaction
-            val day = schedule.dueDate ?: at.atZone(AppClock.ZONE).toLocalDate()
-            updateSchedule(itemId, schedule.box, day, requireNotNull(schedule.lastResultCorrect), schedule.retired)
+            updateSchedule(itemId, schedule.box, schedule.dueDate, schedule.lastResultCorrect, schedule.retired)
         }
     }
 
-    override suspend fun updateSchedule(
+    /**
+     * Saves a schedule without an attempt. A missing id changes nothing.
+     * Not on [ReviewRepository]: a review session saves the schedule only with its attempt ([addAttempt]).
+     * Tests use it to set up items.
+     */
+    suspend fun updateSchedule(
         itemId: String,
         box: Int,
         dueDate: LocalDate,
         lastResultCorrect: Boolean,
-        retired: Boolean,
+        retired: Boolean = false,
     ) {
         itemDao.updateSchedule(itemId, box, dueDate, lastResultCorrect, retired)
     }

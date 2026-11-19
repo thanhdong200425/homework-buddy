@@ -141,7 +141,7 @@ export function LessonDetailPage() {
               }}
             />
           ) : (
-            <LessonResult detail={detail} />
+            <LessonResult detail={detail} onStale={reload} />
           )
         }
       </LoadView>
@@ -650,7 +650,16 @@ function ItemEditor({
   );
 }
 
-function ReviewItemActions({ item }: { item: ReviewItemDto }) {
+/** Text of the skip button. The skip is for the child's next review session (CONTRACT.md §17). */
+export const SKIP_NEXT_LABEL = "Bỏ qua ở lượt ôn kế tiếp của bé";
+export const SKIP_PENDING_LABEL = "Sẽ bỏ qua ở lượt ôn kế tiếp của bé";
+
+/**
+ * "Bỏ qua" and "Xóa khỏi danh sách ôn" for one approved item.
+ * @param onStale called when the server changed nothing (applied = false): this page shows an old
+ *   state, so the page loads the lesson again.
+ */
+function ReviewItemActions({ item, onStale }: { item: ReviewItemDto; onStale: () => void }) {
   const [queue, setQueue] = useState(item.queue);
   const [confirmRetire, setConfirmRetire] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -662,6 +671,11 @@ function ReviewItemActions({ item }: { item: ReviewItemDto }) {
     const outcome = await run(action, (decisionId) => api.manageReview(item.lessonId, item.id, { decisionId, action }));
     if (!outcome) return;
     if (outcome.kind === "done") {
+      if (!outcome.answer.applied) {
+        setConfirmRetire(false);
+        onStale();
+        return;
+      }
       const change = outcome.answer.change?.change;
       if (change?.kind === "REVIEW_ITEM_MANAGED") {
         setQueue(change.queue);
@@ -679,7 +693,7 @@ function ReviewItemActions({ item }: { item: ReviewItemDto }) {
       {error && <Banner tone="error" onClose={() => setError(null)}>{error}</Banner>}
       <div className="action-buttons">
         <button type="button" className="btn btn-small" disabled={busy || pending} onClick={() => void manage("SKIP_NEXT")}>
-          {pending ? "Sẽ bỏ qua lượt kế tiếp" : "Bỏ qua lượt kế tiếp"}
+          {pending ? SKIP_PENDING_LABEL : SKIP_NEXT_LABEL}
         </button>
         <button type="button" className="btn btn-small btn-danger-ghost" disabled={busy} onClick={() => setConfirmRetire(true)}>
           Xóa khỏi danh sách ôn
@@ -702,7 +716,7 @@ function ReviewItemActions({ item }: { item: ReviewItemDto }) {
 }
 
 /** Approved items remain available for review management and history. */
-function LessonResult({ detail }: { detail: Detail }) {
+function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void }) {
   const { lesson } = detail;
   const pages = detail.pages.map((page, index) => ({ key: page.id, url: page.url, label: `Trang ${index + 1}` }));
   const approved = lesson.status === "READY";
@@ -769,7 +783,8 @@ function LessonResult({ detail }: { detail: Detail }) {
                         {quoteLabel(item.origin)}: «{item.sourceQuote}»
                       </p>
                     )}
-                    <ReviewItemActions item={item} />
+                    {/* The key has the queue state, so a reload with a new state starts the buttons again. */}
+                    <ReviewItemActions key={JSON.stringify(item.queue ?? null)} item={item} onStale={onStale} />
                   </li>
                 );
               })}

@@ -82,8 +82,12 @@ class FakeSyncRemote : SyncRemote {
             ?: AppResult.Ok(PushAnswer(request.rows.map { ackKey(it.table, it.id, it.seq) }))
     }
 
+    /** The restoreReviewQueue value of each pull, in order. */
+    val restoreFlags = mutableListOf<Boolean>()
+
     override suspend fun pull(after: Long, restoreReviewQueue: Boolean): AppResult<PullAnswer> {
         events += "pull:$after"
+        restoreFlags += restoreReviewQueue
         return pulls.removeFirstOrNull() ?: AppResult.Ok(PullAnswer(emptyList(), after))
     }
 }

@@ -175,6 +175,76 @@ describe("GET /sync/pull", () => {
     ]);
   });
 
+  describe("review queue (CONTRACT.md §17)", () => {
+    async function seedItems() {
+      await db.insert(s.lessons).values({
+        id: "l1", profileId: "p1", subject: "TOAN", title: "Bài 1", sourceText: "", status: "READY", extracted: true, createdAt: NOW, srcInstall: "i", srcSeq: 1,
+      });
+      const item = (id: string, position: number, queue: { retired?: boolean; skipRevision?: number; skippedRevision?: number }) => ({
+        id, lessonId: "l1", profileId: "p1", position, question: `Q${id}`, answer: "A", hint: "", criteria: "", sourceQuote: "",
+        origin: "BOOK", box: 1, dueDate: null, lastResultCorrect: null, createdOrder: position, ...queue,
+      });
+      await db.insert(s.reviewItems).values([
+        item("plain", 0, {}),
+        item("retired", 1, { retired: true }),
+        item("skipped", 2, { skipRevision: 2, skippedRevision: 1 }),
+      ]);
+    }
+    const pullWith = async (after: number, query: string) => {
+      const app = mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
+      const res = await app.request(`/api/device/sync/pull?after=${after}&${query}`, { method: "GET" }, env, fakeCtx().ctx);
+      expect(res.status).toBe(200);
+      return PullAnswer.parse(await res.json());
+    };
+    const SNAPSHOT = [
+      { itemId: "retired", retired: true, skipRevision: 0, skippedRevision: 0 },
+      { itemId: "skipped", retired: false, skipRevision: 2, skippedRevision: 1 },
+    ];
+
+    it("restore on the KV fast path: no change rows, but the snapshot of retired and skipped items", async () => {
+      await seedItems();
+      await profileUpdate(1);
+      const head = Number(env.HB_KV.data.get("head"));
+      const answer = await pullWith(head, "reviewQueue=restore");
+      expect(answer.changes).toEqual([]);
+      expect(answer.cursor).toBe(head);
+      expect([...(answer.reviewQueue ?? [])].sort((a, b) => a.itemId.localeCompare(b.itemId))).toEqual(SNAPSHOT);
+      // Without restore the fast path still makes no Postgres query and sends no snapshot.
+      expect(await pullOk(head, noDb)).toEqual({ changes: [], cursor: head });
+      expect(await pullWith(head, "reviewQueue=1")).toEqual({ changes: [], cursor: head });
+    });
+
+    it("restore sends the snapshot only on the last page (fewer than 200 rows)", async () => {
+      await seedItems();
+      const payload = { kind: "PROFILE_UPDATED", profileId: "p1", nickname: "N", grade: 2 };
+      await db.execute(sql`
+        INSERT INTO change_feed (decision_id, kind, target_id, source, payload)
+        SELECT gen_random_uuid(), 'PROFILE_UPDATED', 'p1', 'web', ${JSON.stringify(payload)}::jsonb FROM generate_series(1, 205)`);
+      env.HB_KV.data.set("head", "205");
+      const first = await pullWith(0, "reviewQueue=restore");
+      expect(first.changes).toHaveLength(200);
+      expect(first.reviewQueue).toBeUndefined();
+      const second = await pullWith(first.cursor, "reviewQueue=restore");
+      expect(second.changes).toHaveLength(5);
+      expect(second.reviewQueue).toHaveLength(2);
+    });
+
+    it("an older tablet (no reviewQueue query) never gets REVIEW_ITEM_MANAGED, but its cursor moves past it", async () => {
+      await seedItems();
+      const managed = await applyDecision(testDeps(db, env), {
+        kind: "review.manage", decisionId: uuid(7), lessonId: "l1", itemId: "plain", action: "SKIP_NEXT",
+      }, "web");
+      expect(managed.kind).toBe("applied");
+      const old = await pullOk(0);
+      expect(old.changes).toEqual([]);
+      expect(old.cursor).toBeGreaterThan(0);
+      const upgraded = await pullWith(0, "reviewQueue=1");
+      expect(upgraded.changes.map((c) => c.change)).toEqual([
+        { kind: "REVIEW_ITEM_MANAGED", queue: { itemId: "plain", retired: false, skipRevision: 1, skippedRevision: 0 } },
+      ]);
+    });
+  });
+
   it("400 for a missing or bad cursor", async () => {
     for (const after of ["", "-1", "abc", "1.5"]) {
       const res = await pull(after, noDb);

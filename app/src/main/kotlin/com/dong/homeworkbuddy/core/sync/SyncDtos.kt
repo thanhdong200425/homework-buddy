@@ -68,10 +68,15 @@ data class QuestionPatch(
     val hints: List<String>,
 )
 
-/** A review item as the tablet stores it after approval (ids from the server). */
+/**
+ * The review queue state of one item (server/CONTRACT.md §17).
+ * - [retired]: the item never comes in a review session again. Its history stays.
+ * - A skip is pending while [skipRevision] > [skippedRevision]. The child's next session uses it.
+ */
 @Serializable
 data class ReviewQueueState(val itemId: String, val retired: Boolean, val skipRevision: Int, val skippedRevision: Int)
 
+/** A review item as the tablet stores it after approval (ids from the server). */
 @Serializable
 data class ReviewItemDto(
     val id: String,

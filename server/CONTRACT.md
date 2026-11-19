@@ -285,7 +285,7 @@ These rules let the server keep it. They never touch data that a v2 decision mad
 | profile.update | profile exists (no first-wins: last one wins) | nickname, grade, updated_at | `PROFILE_UPDATED` |
 | pin.set | none | nothing but the feed | `PIN_SET` |
 | reward.use | tablet only; `reward_grants.used_at IS NULL` | used_at, used_by = device id, decision_id; after commit one Telegram message (§10) | `REWARD_USED` |
-| review.manage | web only, review item belongs to a READY lesson | retire the item or queue one skip (§17) | `REVIEW_ITEM_MANAGED` |
+| review.manage | web only, review item belongs to a READY lesson | retire the item or queue one skip (§17); no change → `applied: false`, no feed row | `REVIEW_ITEM_MANAGED` |
 
 - The question of a help request = `questions` row by `help_requests.question_id` (kid data). The
   server never changes `questions`; the patch lives in `help_requests.question_patch`.
@@ -596,8 +596,10 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
   `GENERATE_REVIEW_ITEMS`. The browser appends the result to the editor as GENERATED items.
 - On an approved lesson, `POST /api/web/lessons/:lessonId/review-items/:itemId` takes a decision ID
   and `SKIP_NEXT` or `RETIRE`. The Worker writes the item state and its feed event in one transaction.
-  A repeat request while the skip is pending keeps the same revision. The next tablet session after
-  synchronization consumes each pending skip for that child, and its selection and consumption
+  A request that changes nothing (the item is already retired, or a skip is already pending) writes
+  no feed row and answers `applied: false`, `change: null`; the web page then loads the item again.
+  The child's next tablet session after synchronization consumes each pending skip for that child
+  (also skips of items that are not due in that session), and its selection and consumption
   are atomic. If every eligible item is skipped, the opening consumes the skips without earning a
   completed session. Opening another session can select the previously skipped items.
 - The tablet schedules first-try correct answers after 3 and then 7 days. The completed review at

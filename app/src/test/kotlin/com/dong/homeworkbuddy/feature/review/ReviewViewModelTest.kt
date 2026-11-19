@@ -132,7 +132,7 @@ class ReviewViewModelTest {
             entry("sim-2", order = 4, origin = ReviewOrigin.SIMILAR, similarOf = "root-2"),
         )
 
-        assertEquals(4, repo.dueCount("kid-2", today))
+        assertEquals(4, repo.availability("kid-2", today).count)
         assertEquals(listOf("root-1", "sim-1", "root-2", "sim-2"), vm.uiState.value.entries.map { it.item.id })
     }
 
@@ -172,6 +172,24 @@ class ReviewViewModelTest {
 
         assertEquals(listOf(false, true), ai.gradeCalls.map { it.similar })
         assertEquals(listOf("Câu a?", "Câu s?"), ai.gradeCalls.map { it.question })
+    }
+
+    @Test
+    fun generatedCardWithoutQuoteIsGradedAsSimilar_withQuoteOrParentIsNot() = runTest {
+        val vm = newViewModel(
+            entry("quoted", order = 1),
+            entry("prompt", order = 2, quote = "  "),
+            entry("parent", order = 3, origin = ReviewOrigin.PARENT, quote = ""),
+        )
+        repeat(3) { ai.enqueueGrade(Verdict.CORRECT) }
+
+        vm.onTyped("màu đỏ")
+        vm.onNext()
+        vm.onTyped("màu đỏ")
+        vm.onNext()
+        vm.onTyped("màu đỏ")
+
+        assertEquals(listOf(false, true, false), ai.gradeCalls.map { it.similar })
     }
 
     // ---------- "Nhờ anh/chị giải thích" ----------
@@ -735,6 +753,7 @@ class ReviewViewModelTest {
         hint: String = HINT,
         origin: ReviewOrigin = ReviewOrigin.GENERATED,
         similarOf: String? = null,
+        quote: String = "Mùa thu, lá bàng chuyển sang màu đỏ.",
     ) = ReviewEntry(
         item = ReviewItem(
             id = id,
@@ -744,7 +763,7 @@ class ReviewViewModelTest {
             answer = "Màu đỏ.",
             hint = hint,
             criteria = "Nói được màu đỏ.",
-            sourceQuote = "Mùa thu, lá bàng chuyển sang màu đỏ.",
+            sourceQuote = quote,
             origin = origin,
             box = box,
             dueDate = due,

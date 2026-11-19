@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import com.dong.homeworkbuddy.core.ai.LessonAi
 import com.dong.homeworkbuddy.core.ai.ReviewGrade
 import com.dong.homeworkbuddy.core.ai.ReviewGradeInput
-import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
@@ -185,8 +184,7 @@ class ReviewViewModel(
             criteria = entry.item.criteria,
             sourceQuote = entry.item.sourceQuote,
             answer = answer,
-            similar = entry.item.origin == ReviewOrigin.SIMILAR ||
-                (entry.item.origin == ReviewOrigin.GENERATED && entry.item.sourceQuote.isBlank()),
+            similar = entry.item.gradesAsSimilar,
         )
         when (val result = ai.gradeReview(input)) {
             is AppResult.Error -> {
@@ -300,16 +298,18 @@ class ReviewViewModel(
         outcome: CardOutcome? = null,
     ) {
         val sessionId = state.sessionId ?: return
-        val at = clock.now()
         val correct = when (outcome) {
             CardOutcome.FIRST_TRY -> true
             CardOutcome.AFTER_HINT, CardOutcome.SHOWN_ANSWER -> false
             CardOutcome.NOT_GRADED, CardOutcome.SKIPPED, null -> null
         }
-        val schedule = correct?.let {
-            ReviewScheduler.next(entry.item.toCard(), it, at.atZone(AppClock.ZONE).toLocalDate())
+        val schedule = correct?.let { ok ->
+            val today = clock.today()
+            val next = ReviewScheduler.next(entry.item.toCard(), ok, today)
+            // A retired card keeps its old due date. It is never null after an answer, but stay safe.
+            ReviewSchedule(next.box, next.dueDate ?: today, ok, next.retired)
         }
-        repo.addAttempt(sessionId, entry.item.id, answer, source, verdict, note, at, schedule)
+        repo.addAttempt(sessionId, entry.item.id, answer, source, verdict, note, clock.now(), schedule)
     }
 
     private fun showAsk(step: ReviewStep.Ask) {

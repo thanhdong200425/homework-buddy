@@ -165,6 +165,9 @@ async function manageReviewItem(deps: Deps, d: Extract<Decision, { kind: "review
     const skipRevision = !retired && d.action === "SKIP_NEXT" && item.skipRevision === item.skippedRevision
       ? item.skipRevision + 1
       : item.skipRevision;
+    // Already retired, or a skip is already pending: write nothing, so the tablet's pull keeps its
+    // KV fast path (no Postgres query for a change that changes nothing).
+    if (retired === item.retired && skipRevision === item.skipRevision) return { entry: null, replayed: false };
     await tx.update(reviewItems).set({ retired, skipRevision, updatedAt: now }).where(eq(reviewItems.id, d.itemId));
     const entry = await writeFeed(tx, {
       decisionId: d.decisionId,
@@ -176,6 +179,8 @@ async function manageReviewItem(deps: Deps, d: Extract<Decision, { kind: "review
     return { entry, replayed: false };
   });
   if (!result) return { kind: "not_found" };
+  // Nothing changed: applied = false, no feed row. The web page loads the item again.
+  if (result.entry === null) return { kind: "applied", answer: { applied: false, change: null, message: null } };
   if (!result.replayed) await publishHead(deps.env, result.entry.seq);
   return applied(result.entry);
 }

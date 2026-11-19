@@ -338,6 +338,68 @@ class RoomSyncStoreTest {
         assertEquals(false, db.syncDao().state()!!.applying)
     }
 
+    // ---------- review queue (server/CONTRACT.md §17) ----------
+
+    @Test
+    fun reviewItemManagedMergesUpOnly_andQueuesNothing() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1")))
+        // The tablet already used skip 1 (skippedRevision = 1).
+        db.reviewItemDao().applyQueue("i1", retired = false, skipRevision = 1, skippedRevision = 1)
+        db.exec("DELETE FROM sync_outbox")
+
+        // An old web change (skip 1 not used yet) must not bring the used skip back.
+        val old = ReviewQueueState("i1", retired = false, skipRevision = 1, skippedRevision = 0)
+        val newer = ReviewQueueState("i1", retired = true, skipRevision = 2, skippedRevision = 0)
+        val skipped = store.apply(
+            listOf(
+                ChangeEntry(1, "a", Change.ReviewItemManaged(old)),
+                ChangeEntry(2, "b", Change.ReviewItemManaged(newer)),
+            ),
+            cursor = 2,
+        )
+
+        assertTrue(skipped.isEmpty())
+        val row = db.reviewItemDao().byId("i1")!!
+        assertEquals(true, row.retired)
+        assertEquals(2, row.skipRevision)
+        assertEquals(1, row.skippedRevision)
+        assertTrue(db.outboxKeys().isEmpty())
+        assertEquals(false, db.syncDao().state()!!.applying)
+    }
+
+    @Test
+    fun restoreReviewQueueAppliesTheSnapshotOnce_unknownIdsAreSkipped_andQueuesNothing() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1"), item("i2")))
+        db.exec("DELETE FROM sync_outbox")
+        assertTrue(store.needsReviewQueueRestore())
+
+        store.restoreReviewQueue(
+            listOf(
+                ReviewQueueState("i1", retired = true, skipRevision = 0, skippedRevision = 0),
+                ReviewQueueState("i2", retired = false, skipRevision = 1, skippedRevision = 0),
+                ReviewQueueState("gone", retired = true, skipRevision = 0, skippedRevision = 0),
+            ),
+        )
+
+        assertFalse(store.needsReviewQueueRestore())
+        assertTrue(db.reviewItemDao().byId("i1")!!.retired)
+        assertEquals(1, db.reviewItemDao().byId("i2")!!.skipRevision)
+        assertNull(db.reviewItemDao().byId("gone"))
+        assertTrue(db.outboxKeys().isEmpty())
+        assertEquals(false, db.syncDao().state()!!.applying)
+    }
+
+    @Test
+    fun emptyRestoreStillMarksTheSnapshotAsStored() = runBlocking {
+        store.restoreReviewQueue(emptyList())
+
+        assertFalse(store.needsReviewQueueRestore())
+    }
+
     // ---------- rewards ----------
 
     private fun earned(grantId: String = "g1", profileId: String = "p1", title: String = "Ăn kem") =

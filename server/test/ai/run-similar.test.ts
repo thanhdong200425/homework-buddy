@@ -240,6 +240,25 @@ describe("POST /api/web/lessons/:id/similar (real task, fake Claude)", () => {
     expect(await db.select().from(lessonDrafts)).toEqual([]);
   });
 
+  it("drops a generated item with an empty answer and items over the limit, keeps the good ones", async () => {
+    await seedLesson();
+    const good = (n: number) => ({ ...SIMILAR, question: `Câu ${n}: ${SIMILAR.question}` });
+    // 10 items from Claude: item 2 has an empty answer after trim, and there are more than 8.
+    const fake = fakeAnthropic(() => message({
+      items: [good(1), { ...good(2), answer: "  " }, ...[3, 4, 5, 6, 7, 8, 9, 10].map(good)],
+    }));
+    const response = await post(fake.client, {
+      taskId: crypto.randomUUID(), subject: "TOAN", prompt: "Tạo câu phép nhân", existingQuestions: [], limit: 8,
+    }, "l1", "generate-review");
+
+    expect(response.status).toBe(200);
+    const { items } = WebGenerateReviewAnswer.parse(await response.json());
+    expect(items.map((item) => item.question.split(":")[0])).toEqual(
+      ["Câu 1", "Câu 3", "Câu 4", "Câu 5", "Câu 6", "Câu 7", "Câu 8", "Câu 9"],
+    );
+    expect((await db.select().from(aiCalls))[0]).toMatchObject({ kind: "GENERATE_REVIEW_ITEMS", ok: true });
+  });
+
   it("rejects a blank prompt with no complete question before calling AI", async () => {
     await seedLesson();
     const fake = fakeAnthropic(() => message({ items: [SIMILAR] }));

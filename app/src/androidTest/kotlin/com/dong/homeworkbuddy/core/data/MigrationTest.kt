@@ -226,7 +226,7 @@ class MigrationTest {
             val items = lessons.draftItems(draft.id)
             assertTrue(lessons.approve(draft.id, "Bài 5", Subject.TIENG_VIET, items, Instant.ofEpochMilli(12_000)))
             assertEquals(listOf("Hỏi"), lessons.entries("p1").map { it.item.question })
-            assertEquals(1, lessons.dueCount("p1", LocalDate.of(2026, 11, 11)))
+            assertEquals(1, lessons.availability("p1", LocalDate.of(2026, 11, 11)).count)
         } finally {
             db.close()
         }

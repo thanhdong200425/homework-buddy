@@ -222,11 +222,13 @@ describe("web GET routes answer the web-api.ts shapes", () => {
 describe("lessons", () => {
   it("skips once, allows a later skip, syncs to an upgraded tablet, and retires without losing history", async () => {
     const tablet = mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
-    const manage = async (id: number, action: "SKIP_NEXT" | "RETIRE") => {
+    const answerOf = async (id: number, action: "SKIP_NEXT" | "RETIRE") => {
       const response = await call("/lessons/l2/review-items/ri-1", jsonInit("POST", { decisionId: uuid(id), action }));
       expect(response.status).toBe(200);
-      return DecisionAnswer.parse(await response.json()).change!;
+      return DecisionAnswer.parse(await response.json());
     };
+    const manage = async (id: number, action: "SKIP_NEXT" | "RETIRE") => (await answerOf(id, action)).change!;
+    const feedRows = async () => (await db.select().from(s.changeFeed)).length;
     const pull = async (query: string) => {
       const response = await tablet.request(`/api/device/sync/pull?${query}`, { method: "GET" }, env, fakeCtx().ctx);
       return PullAnswer.parse(await response.json());
@@ -234,7 +236,13 @@ describe("lessons", () => {
 
     const skip = await manage(112, "SKIP_NEXT");
     expect(await manage(112, "SKIP_NEXT")).toEqual(skip);
-    expect((await manage(113, "SKIP_NEXT")).change).toMatchObject({ queue: { skipRevision: 1, skippedRevision: 0 } });
+    // A second skip while the first one is pending changes nothing: no feed row, no new KV head.
+    const rowsBefore = await feedRows();
+    const headBefore = await env.HB_KV.get("head");
+    expect(await answerOf(113, "SKIP_NEXT")).toEqual({ applied: false, change: null, message: null });
+    expect(await feedRows()).toBe(rowsBefore);
+    expect(await env.HB_KV.get("head")).toBe(headBefore);
+    expect((await getAs("/lessons/l2", LessonDetail)).items[0]?.queue).toMatchObject({ skipRevision: 1, skippedRevision: 0 });
     const old = await pull("after=0");
     expect(old.changes).toEqual([]);
     expect(old.cursor).toBeGreaterThanOrEqual(skip.seq);
@@ -251,6 +259,9 @@ describe("lessons", () => {
     expect((await pull(`after=${old.cursor}&reviewQueue=1`)).changes).toContainEqual(next);
 
     await manage(115, "RETIRE");
+    // Retired already: a skip or a second retire changes nothing.
+    expect((await answerOf(116, "SKIP_NEXT")).applied).toBe(false);
+    expect((await answerOf(117, "RETIRE")).applied).toBe(false);
     const staleSchedule = await tablet.request("/api/device/sync/push", jsonInit("POST", pushBody([
       U("review_items", room.schedule("ri-1", { retired: 0, skippedRevision: 0 }), 31),
     ])), env, fakeCtx().ctx);

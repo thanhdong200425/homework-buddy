@@ -266,6 +266,10 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         const retired = previous.retired || input.data.action === "RETIRE";
         const skipRevision = !retired && previous.skipRevision === previous.skippedRevision
           ? previous.skipRevision + 1 : previous.skipRevision;
+        // Like decisions.ts: nothing changes → applied = false, no feed entry.
+        if (retired === previous.retired && skipRevision === previous.skipRevision) {
+          return { applied: false, change: null, message: null };
+        }
         const queue = { ...previous, retired, skipRevision };
         item.queue = queue;
         return {

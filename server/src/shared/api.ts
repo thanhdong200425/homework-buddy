@@ -427,7 +427,11 @@ export type ChangeEntry = z.infer<typeof ChangeEntry>;
 
 /** 200 answer of POST /api/device/decisions (and web decision routes). */
 export const DecisionAnswer = z.object({
-  /** false only for help.regrade when the AI still cannot grade: nothing changed, the request stays OPEN. */
+  /**
+   * false = nothing changed, no change_feed row. Only for:
+   * - help.regrade when the AI still cannot grade: the request stays OPEN.
+   * - review.manage when the item is already retired, or a skip is already pending (CONTRACT.md §17).
+   */
   applied: z.boolean(),
   /** The applied change (null when applied = false). */
   change: ChangeEntry.nullable(),

@@ -492,7 +492,7 @@ class RoomLessonRepositoryTest {
         assertEquals(LessonStatus.PENDING_REVIEW, saved.status)
     }
 
-    // ---------- Reviews: entries, dueCount, updateSchedule, sessions ----------
+    // ---------- Reviews: entries, availability, updateSchedule, sessions ----------
 
     @Test
     fun entries_onlyReadyLessonsOfThisChild_withLessonData() = runTest {
@@ -515,7 +515,7 @@ class RoomLessonRepositoryTest {
     }
 
     @Test
-    fun dueCount_countsNewAndDueItems_ofReadyLessonsOfThisChild() = runTest {
+    fun availability_countsNewAndDueItems_ofReadyLessonsOfThisChild() = runTest {
         readyLesson(KID2, at("08:05:00Z"), "new", "yesterday", "today", "tomorrow")
         pendingLesson(KID2, at("08:06:00Z"), "draft")
         readyLesson(KID4, at("08:07:00Z"), "other child")
@@ -525,11 +525,11 @@ class RoomLessonRepositoryTest {
         repo.updateSchedule(items.getValue("today"), 2, today, true)
         repo.updateSchedule(items.getValue("tomorrow"), 3, today.plusDays(1), true)
 
-        assertEquals(3, repo.dueCount(KID2, today))
-        assertEquals(4, repo.dueCount(KID2, today.plusDays(1)))
-        assertEquals(2, repo.dueCount(KID2, today.minusDays(1)))
-        assertEquals(1, repo.dueCount(KID4, today))
-        assertEquals(0, repo.dueCount("missing", today))
+        assertEquals(3, repo.availability(KID2, today).count)
+        assertEquals(4, repo.availability(KID2, today.plusDays(1)).count)
+        assertEquals(2, repo.availability(KID2, today.minusDays(1)).count)
+        assertEquals(1, repo.availability(KID4, today).count)
+        assertEquals(0, repo.availability("missing", today).count)
     }
 
     @Test
@@ -597,14 +597,14 @@ class RoomLessonRepositoryTest {
     }
 
     @Test
-    fun dueCountAndSessionIncludeBothOriginalsAndBothVariants() = runTest {
+    fun availabilityAndSessionIncludeBothOriginalsAndBothVariants() = runTest {
         readyLesson(KID2, at("08:05:00Z"), "root", "sim-1", "sim-2", "single")
         val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
         makeSimilar(ids.getValue("sim-1"), ids.getValue("root"))
         makeSimilar(ids.getValue("sim-2"), ids.getValue("root"))
         val today = LocalDate.of(2026, 11, 11)
 
-        assertEquals(4, repo.dueCount(KID2, today))
+        assertEquals(4, repo.availability(KID2, today).count)
         val first = requireNotNull(repo.openSession(KID2, today, at("09:25:00Z")))
         assertEquals(listOf("root", "sim-1", "sim-2", "single"), first.entries.map { it.item.question })
 
@@ -612,7 +612,7 @@ class RoomLessonRepositoryTest {
         answer(requireNotNull(first.sessionId), ids.getValue("root"), "2026-11-11T09:30:00Z")
         repo.updateSchedule(ids.getValue("root"), 2, today.plusDays(3), true)
 
-        assertEquals(3, repo.dueCount(KID2, today))
+        assertEquals(3, repo.availability(KID2, today).count)
         val second = requireNotNull(repo.openSession(KID2, today, at("09:40:00Z")))
         assertEquals(listOf("sim-1", "sim-2", "single"), second.entries.map { it.item.question })
     }
@@ -640,7 +640,9 @@ class RoomLessonRepositoryTest {
             Verdict.INCORRECT,
             "",
             at("08:12:00Z"),
-            schedule = ReviewScheduler.next(card, correct = false, today = today),
+            schedule = ReviewScheduler.next(card, correct = false, today = today).let {
+                ReviewSchedule(it.box, requireNotNull(it.dueDate), lastResultCorrect = false, retired = it.retired)
+            },
         )
 
         // Replaying a pending web update after consumption cannot skip the item again.

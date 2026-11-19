@@ -3,7 +3,6 @@ package com.dong.homeworkbuddy.feature.review
 import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
-import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import java.time.Instant
 import java.time.LocalDate
@@ -98,23 +97,12 @@ class FakeReviewRepository(
         verdict: Verdict?,
         note: String,
         at: Instant,
-        schedule: ReviewCard?,
+        schedule: ReviewSchedule?,
     ) {
         attempts += Attempt(sessionId, itemId, answer, source, verdict, note, at)
         if (schedule != null) {
-            val day = schedule.dueDate ?: at.atZone(AppClock.ZONE).toLocalDate()
-            updateSchedule(itemId, schedule.box, day, requireNotNull(schedule.lastResultCorrect), schedule.retired)
+            schedules += Schedule(itemId, schedule.box, schedule.dueDate, schedule.lastResultCorrect, schedule.retired)
         }
-    }
-
-    override suspend fun updateSchedule(
-        itemId: String,
-        box: Int,
-        dueDate: LocalDate,
-        lastResultCorrect: Boolean,
-        retired: Boolean,
-    ) {
-        schedules += Schedule(itemId, box, dueDate, lastResultCorrect, retired)
     }
 
     override suspend fun completeSession(sessionId: String, at: Instant) {

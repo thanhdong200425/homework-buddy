@@ -144,6 +144,28 @@ export interface GenerateReviewInput {
   limit: number;
 }
 
+/** At most 8 items, the same limit as WebGenerateReviewRequest.limit. */
+export const MAX_GENERATED_ITEMS = 8;
+
+/**
+ * What Claude must return for GENERATE_REVIEW_ITEMS: a list of items. Each item gets the
+ * SimilarItemChecked check on its own.
+ * - Drop an item with an empty question or answer, and keep the others.
+ * - Keep only the first MAX_GENERATED_ITEMS items (the JSON schema has no maxItems).
+ * - Why: one bad item must not throw away the good items of a paid call.
+ * - An answer with zero good items is still ok: the editor then says that the AI made no question.
+ */
+export const GeneratedItemsChecked: z.ZodType<{ items: SimilarItem[] }> = z.object({
+  items: z.array(z.unknown()).transform((items) =>
+    items
+      .flatMap((item) => {
+        const checked = SimilarItemChecked.safeParse(item);
+        return checked.success ? [checked.data] : [];
+      })
+      .slice(0, MAX_GENERATED_ITEMS),
+  ),
+});
+
 export const GENERATE_REVIEW_ITEMS_TASK: TaskDef<GenerateReviewInput, { items: SimilarItem[] }> = {
   kind: "GENERATE_REVIEW_ITEMS",
   prompt: "generate_review_items_v1",
@@ -154,7 +176,7 @@ export const GENERATE_REVIEW_ITEMS_TASK: TaskDef<GenerateReviewInput, { items: S
     required: ["items"],
     properties: { items: { type: "array", items: SCHEMAS.similarItem } },
   },
-  result: z.object({ items: z.array(SimilarItemChecked).max(8) }),
+  result: GeneratedItemsChecked,
   photoIds: (req) => req.photoIds,
   text: (template, req) => fillPrompt(template, {
     LIMIT: String(req.limit),

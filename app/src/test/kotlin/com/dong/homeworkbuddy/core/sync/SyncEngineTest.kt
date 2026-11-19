@@ -46,6 +46,23 @@ class SyncEngineTest {
     }
 
     @Test
+    fun reviewQueueRestore_isAskedUntilTheServerSendsTheSnapshot_thenNeverAgain() = runTest {
+        val state = ReviewQueueState("ri-1", retired = true, skipRevision = 0, skippedRevision = 0)
+        // First sync: a full page (no snapshot yet), then the last page with the snapshot.
+        val page = List(SyncEngine.PULL_PAGE) { entry(it + 1L, Change.ProfileUpdated("p1", "N$it", 2)) }
+        remote.pulls.addLast(AppResult.Ok(PullAnswer(page, 200)))
+        remote.pulls.addLast(AppResult.Ok(PullAnswer(emptyList(), 200, reviewQueue = listOf(state))))
+
+        assertEquals(AppResult.Ok(Unit), engine.sync())
+        assertEquals(listOf(state), changes.reviewQueue)
+        assertEquals(listOf(true, true), remote.restoreFlags)
+
+        // Second sync: the snapshot is stored, so the normal pull (reviewQueue=1) only.
+        assertEquals(AppResult.Ok(Unit), engine.sync())
+        assertEquals(listOf(true, true, false), remote.restoreFlags)
+    }
+
+    @Test
     fun emptyOutboxOnlyPulls() = runTest {
         assertEquals(AppResult.Ok(Unit), engine.sync())
 
