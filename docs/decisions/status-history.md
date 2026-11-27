@@ -1,0 +1,29 @@
+# Status history
+
+Moved here from Claude memory on 2026-11-27. Newest first.
+
+## 2026-11-12
+
+- v2 P1–P3 approved by the owner.
+- 17:42: the real tablet (SM-X520) was upgraded in place from v1 to v2 release (main `1cf2993`,
+  same debug-keystore signature). Data was kept. The first push to Neon worked (2 profiles,
+  1 check session, 1 review session, 1 READY v1 lesson with 6 adopted items, 1 RESOLVED help).
+- The tablet has a Samsung "Custom" mode that blocks the app. It was turned off. The app must be
+  allowed in that mode, or it cannot run or sync.
+- Another session built "streak rewards" on branch `feat/rewards` (Room v5, drizzle 0001, Worker
+  on port 8789). The tablet must run v2 (Room v5) before the parent creates any reward.
+
+## 2026-11-11
+
+- M0: SDK checked on an Android 17 emulator with `tools/mock_claude_server.py`.
+- M1: done and approved after verify-change-android passed.
+- M2: done. The owner confirmed that the Telegram message arrived on the phone.
+- Real tablet smoke test (SM-X520, Android 16): SDK, Google TTS and CameraX work.
+- M3: built (contract `feature/review/ReviewContract.kt` + `core/ai/LessonSchemas.kt`, DB v3,
+  312 unit tests). Approved. The real-tablet M3 test was moved to `docs/pending-tests.md`.
+- M4: built (owl in `feature/character/OwlCharacter.kt` + `owl/*`, streak via
+  `RoomStreakSource` + `Streaks`, 373 unit tests). Plan v1 (M0–M4) is complete.
+- 21:03: the release build (M0–M4, real Claude Haiku 5.5 + Telegram) was installed on the real
+  tablet for the children's first try. DB migration 2→3 worked. App data was cleared. The debug
+  app was uninstalled.
+- Real API checked on the emulator (debug + release).
