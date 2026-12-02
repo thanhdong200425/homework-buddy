@@ -785,6 +785,8 @@ knows single easy words.
     ("o clock" = "o'clock"). Any other missing or wrong word → the AI decides.
   - Choice tap: right only for the option that equals `answer` exactly; normalized only when no option does.
   - `*` item with no match → INCORRECT locally (hint, second try). Personal answers never go to the AI.
+  - English expected answer and an answer with Vietnamese letters → INCORRECT locally (the child must use
+    the English words, even when the meaning is right).
   - Choice tap → right or wrong locally, never the AI. Source `CHOICE`.
   - Else → `GRADE_REVIEW` with `answerSource` (VOICE / TYPED).
 - Spelling counts for TYPED answers only.
@@ -802,6 +804,7 @@ knows single easy words.
 - Worker var `ENGLISH_FOCUS` = `SPEAKING` (until the exam on 14/12) or `SKILLS`; missing or other → `SKILLS`.
   `extract_lesson_v1`, `generate_review_items_v1` and `similar_item_v1` use it for the English item mix
   (8 items for English). `TaskDef.text(template, req, ctx)` gets it through `ctx.englishFocus`.
+  Every English item must work without the page picture, and a choice item has only one sensible option.
 - No schema change: Room stays v8, Postgres stays at 0004.
 
 ### 19.4 Rollout

@@ -74,6 +74,15 @@ object EnglishAnswer {
     /** True when the expected answer has a `*`: the child's own answer, graded only on the tablet. */
     fun isPersonal(expected: String): Boolean = expected.contains(WILDCARD)
 
+    /**
+     * True when the expected answer is English and the answer has Vietnamese letters. Such an
+     * answer is wrong, even with the right meaning: the child must say or type the English words.
+     * Why on the tablet: in the real API test (2026-12-02) Haiku once graded a Vietnamese answer to
+     * a read-aloud item as CORRECT.
+     */
+    fun isWrongLanguage(answer: String, expected: String): Boolean =
+        answerLang(expected) == SpokenLang.EN && answerLang(answer) == SpokenLang.VI
+
     fun matches(answer: String, expected: String, source: AnswerSource): Boolean {
         val given = words(answer)
         if (given.isEmpty()) return false

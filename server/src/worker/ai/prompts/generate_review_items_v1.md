@@ -30,4 +30,6 @@ Chỉ khi môn là Tiếng Anh (sách Global Success). Các môn khác KHÔNG d�
   - 2 câu Việt → Anh. Ví dụ: "“Thứ Hai” tiếng Anh là từ gì?", đáp án "Monday", gợi ý "M _ _ _ _ _".
   - 1 câu mẫu câu: chọn từ đúng ("Chọn từ đúng: {en:I play football ___ Sundays.} {chon:on|in|at}", đáp án "on") hoặc sắp xếp các từ cho sẵn thành câu ("Sắp xếp thành câu: {en:time / it / What / is}", đáp án "What time is it").
 - Không yêu cầu em tự viết câu mới. Không đưa đoạn đọc dài hơn 3 câu ngắn. Chỉ dùng từ và mẫu câu có trong bài.
+- Khi ôn, em KHÔNG nhìn thấy trang sách hay tranh. Mỗi câu phải trả lời được khi không có tranh. Câu hỏi, gợi ý và tiêu chí chấm không nhắc tới tranh, đồng hồ trong tranh, hay vị trí trên trang.
+- Câu chọn: chỉ MỘT lựa chọn đúng, kể cả khi không có tranh. Lựa chọn sai không được là một câu trả lời hợp lý khác cho cùng câu hỏi (ví dụ câu hỏi về giờ thì lựa chọn sai không được là một giờ khác). Dùng câu của mẫu câu khác, như ví dụ S2.
 - Gợi ý được có chữ cái đầu (dạng "M _ _ _ _ _") hoặc khung câu (dạng {en:I get up at ___.}). Ngoài ra gợi ý vẫn không lộ đáp án.

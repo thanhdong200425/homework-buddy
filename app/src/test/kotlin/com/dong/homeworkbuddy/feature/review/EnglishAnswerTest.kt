@@ -137,6 +137,18 @@ class EnglishAnswerTest {
     }
 
     @Test
+    fun wrongLanguageOnlyForAnEnglishExpectedAnswer() {
+        assertTrue(EnglishAnswer.isWrongLanguage("bây giờ là ba giờ mười lăm", "It's three fifteen."))
+        assertTrue(EnglishAnswer.isWrongLanguage("tôi chín tuổi", "I'm * years old"))
+        // English answer, or a Vietnamese expected answer: the normal rules decide.
+        assertFalse(EnglishAnswer.isWrongLanguage("it's three fifty", "It's three fifteen."))
+        assertFalse(EnglishAnswer.isWrongLanguage("Monday", "thứ Hai"))
+        assertFalse(EnglishAnswer.isWrongLanguage("trái táo", "quả táo"))
+        // Vietnamese without tone marks looks English, so the AI decides.
+        assertFalse(EnglishAnswer.isWrongLanguage("thu hai", "Monday"))
+    }
+
+    @Test
     fun choiceComparesTheWholeOption() {
         assertTrue(EnglishAnswer.matches("I get up at six o'clock.", "I get up at six o'clock.", CHOICE))
         assertFalse(EnglishAnswer.matches("I'm nine years old.", "I get up at six o'clock.", CHOICE))

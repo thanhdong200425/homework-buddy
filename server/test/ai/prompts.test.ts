@@ -139,6 +139,23 @@ describe("English prompts (CONTRACT §19)", () => {
     expect(PROMPT_TEXT.grade_review_v1).not.toContain("ANSWER_SOURCE");
   });
 
+  // Found in the real API test on 2026-12-02 (Unit 2 pages): choice items whose wrong options were other
+  // valid times, hints about pictures the child cannot see, and a Vietnamese answer graded CORRECT.
+  it("English lesson prompts: every item works without the picture and has one right option", () => {
+    for (const name of ["extract_lesson_v1", "generate_review_items_v1", "similar_item_v1"] as const) {
+      expect(PROMPT_TEXT[name]).toContain("em KHÔNG nhìn thấy trang sách hay tranh");
+      expect(PROMPT_TEXT[name]).toContain("Câu chọn: chỉ MỘT lựa chọn đúng, kể cả khi không có tranh.");
+    }
+    expect(PROMPT_TEXT.review_variants_v1).not.toContain("em KHÔNG nhìn thấy trang sách");
+  });
+
+  it("grade_review_en_v1: the language rule comes first, also for read-aloud items", () => {
+    const text = PROMPT_TEXT.grade_review_en_v1;
+    expect(text).toContain("Quy tắc này đứng trước mọi quy tắc khác.");
+    expect(text).toContain("INCORRECT, kể cả khi em nói đúng nghĩa");
+    expect(text.indexOf("1. Câu trả lời phải cùng ngôn ngữ")).toBeLessThan(text.indexOf("2. Đáp án đúng bằng tiếng Việt"));
+  });
+
   it("grade_review_en_v1: ANSWER_SOURCE is giọng nói, gõ phím, or không rõ (older app)", () => {
     const fill = (req: typeof gradeReviewReq & { answerSource?: "VOICE" | "TYPED" }) =>
       GRADE_REVIEW_EN_TASK.text(PROMPT_TEXT.grade_review_en_v1, req, CTX);

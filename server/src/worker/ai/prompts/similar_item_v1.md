@@ -46,6 +46,8 @@ Cách soạn câu hỏi mới:
    - "answer": KHÔNG có ký hiệu. Tiếng Việt thì viết đủ dấu thanh, ví dụ "thứ Hai". Câu trả lời riêng của từng em (tuổi, giờ, sở thích, ...) dùng * thay cho phần riêng, ví dụ "I get up at *". Chỉ dùng * cho câu trả lời riêng. Không hỏi tên của em.
    - "hint": được có chữ cái đầu (dạng "M _ _ _ _ _") hoặc khung câu (dạng {en:I get up at ___.}). Ngoài ra "hint" vẫn KHÔNG chứa câu trả lời.
    - Không yêu cầu em tự viết câu mới. Không đưa đoạn đọc dài hơn 3 câu ngắn.
+   - Khi ôn, em KHÔNG nhìn thấy trang sách hay tranh. Mỗi câu phải trả lời được khi không có tranh. Câu hỏi, gợi ý và tiêu chí chấm không nhắc tới tranh, đồng hồ trong tranh, hay vị trí trên trang.
+   - Câu chọn: chỉ MỘT lựa chọn đúng, kể cả khi không có tranh. Lựa chọn sai không được là một câu trả lời hợp lý khác cho cùng câu hỏi (ví dụ câu hỏi về giờ thì lựa chọn sai không được là một giờ khác). Dùng câu của mẫu câu khác, như ví dụ S2.
 7. Nếu không soạn được câu hỏi tốt (ví dụ câu hỏi có sẵn không rõ nghĩa): trả về "question" = "", "answer" = "", "hint" = "", "criteria" = "". Không đoán.
 
 Các trường cần trả về:

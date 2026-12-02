@@ -908,23 +908,26 @@ class ReviewViewModelTest {
             english("a", "\"Thứ Hai\" tiếng Anh là từ gì?", "Monday"),
             english("b", "{en:apple} nghĩa là gì?", "quả táo", order = 1),
         )
-        ai.enqueueGrade(Verdict.INCORRECT, "Em viết lại {en:Monday} nhé.")
         ai.enqueueGrade(Verdict.CORRECT)
+        ai.enqueueGrade(Verdict.INCORRECT, "Em viết lại {en:Monday} nhé.")
 
-        vm.onTyped("Mondai")
-        assertEquals(GradeAnswerSource.TYPED, ai.gradeCalls.single().answerSource)
-        assertEquals(Subject.TIENG_ANH, ai.gradeCalls.single().subject)
-        assertEquals("Em viết lại {en:Monday} nhé.", (vm.step as ReviewStep.Ask).message)
-
-        vm.onDontKnow()
-        vm.onNext()
+        // Easy first (§19): the English → Vietnamese card (level 2) comes before "Monday" (level 3).
         vm.onHeard("trái táo")
         vm.onConfirmHeard()
+        val first = ai.gradeCalls.single()
+        assertEquals("{en:apple} nghĩa là gì?", first.question)
+        assertEquals(GradeAnswerSource.VOICE, first.answerSource)
+        assertEquals(Subject.TIENG_ANH, first.subject)
+        assertEquals("trái táo", first.answer)
+        assertEquals(CardOutcome.FIRST_TRY, (vm.step as ReviewStep.Feedback).outcome)
+
+        vm.onNext()
+        vm.onTyped("Mondai")
 
         assertEquals(2, ai.gradeCalls.size)
-        assertEquals(GradeAnswerSource.VOICE, ai.gradeCalls.last().answerSource)
-        assertEquals("trái táo", ai.gradeCalls.last().answer)
-        assertEquals(CardOutcome.FIRST_TRY, (vm.step as ReviewStep.Feedback).outcome)
+        assertEquals(GradeAnswerSource.TYPED, ai.gradeCalls.last().answerSource)
+        assertEquals("Mondai", ai.gradeCalls.last().answer)
+        assertEquals("Em viết lại {en:Monday} nhé.", (vm.step as ReviewStep.Ask).message)
     }
 
     @Test
@@ -956,6 +959,23 @@ class ReviewViewModelTest {
 
         assertEquals(CardOutcome.AFTER_HINT, (vm.step as ReviewStep.Feedback).outcome)
         assertTrue(ai.gradeCalls.isEmpty())
+    }
+
+    @Test
+    fun english_vietnameseAnswerToAnEnglishItem_isIncorrectLocally_noAiCall() = runTest {
+        val vm = newViewModel(
+            english(
+                "a",
+                "Nghe rồi đọc to câu này: {nghe:It's three fifteen.} {en:It's three fifteen.}",
+                "It's three fifteen.",
+            ),
+        )
+
+        vm.onTyped("bây giờ là ba giờ mười lăm")
+
+        assertTrue(ai.gradeCalls.isEmpty())
+        assertEquals(Verdict.INCORRECT, repo.attempts.single().verdict)
+        assertTrue(vm.step is ReviewStep.Ask)
     }
 
     @Test

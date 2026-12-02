@@ -199,10 +199,13 @@ class ReviewViewModel(
         val english = entry.subject == Subject.TIENG_ANH
         if (english) {
             // Local grading first (§19). A `*` item is the child's own answer: it never goes to the AI.
+            // A Vietnamese answer to an English expected answer is wrong without an AI call.
             if (EnglishAnswer.matches(answer, shown.answer, source)) {
                 return onGraded(entry, answer, source, LOCAL_CORRECT)
             }
-            if (EnglishAnswer.isPersonal(shown.answer)) return onGraded(entry, answer, source, LOCAL_INCORRECT)
+            if (EnglishAnswer.isPersonal(shown.answer) || EnglishAnswer.isWrongLanguage(answer, shown.answer)) {
+                return onGraded(entry, answer, source, LOCAL_INCORRECT)
+            }
         }
         setStep(ReviewStep.Grading(entry.item.id))
         val input = ReviewGradeInput(

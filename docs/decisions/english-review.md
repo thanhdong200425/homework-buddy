@@ -33,3 +33,18 @@
 - The web strips the markup for every subject, not only English (other subjects have no markup).
 - The mock Claude server returns an English lesson when a lesson has exactly 3 photos (local tests).
 - `npm run eval:english` (manual, real API) checks the English prompts on textbook photos.
+
+## Changes after the real API test (2026-12-02)
+
+- Test: 4 Unit 2 pages (Global Success 4) through the production Worker, then 9 grading calls.
+- Choice items had other valid times as wrong options ("It's one fifteen" for "What time is it?").
+  - Fix: the 3 lesson prompts say that every item must work without the picture, and a choice item has
+    only one sensible option.
+- Hints pointed at pictures ("Em nhìn vào tranh có đồng hồ 3:15"). The child sees no picture in a review.
+  - Fix: the same prompt rule.
+- Haiku graded a Vietnamese answer to a read-aloud item as CORRECT.
+  - Fix: the language rule comes first in `grade_review_en_v1`, and the tablet marks such an answer
+    INCORRECT without an AI call (`EnglishAnswer.isWrongLanguage`).
+  - The tablet check needs Vietnamese tone marks. "thu hai" (no marks) still goes to the AI.
+- Owner choice: fix the prompts in code (not only in the web editor).
+
