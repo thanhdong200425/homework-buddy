@@ -2,6 +2,18 @@
 
 Moved here from Claude memory on 2026-11-27. Newest first.
 
+## 2026-12-02
+
+- Review variants, 3-day schedule and bonus cards (`0a8be09`, CONTRACT §18) are in production.
+  - Neon: migration 0004 applied (5 migrations). Backfill: 37 items `ever_wrong`, 31 items
+    `retired_by_parent`. All 102 items kept.
+  - Worker deployed: version `6195a737`. The first cron seeded itself and made variants with real
+    Haiku 5.5. The first 6 math variants were all correct (checked by hand), about $0.0009 per item.
+  - The real tablet (SM-X520) was upgraded in place to the new release (same debug-keystore
+    signature, `adb install -r`, first install time kept). Room 7→8 ran with no crash. The first pull
+    after the update used `variants=restore`, then `variants=1` (status 200).
+  - Not tested on the real tablet: a review session (it would change the children's schedule).
+
 ## 2026-11-12
 
 - v2 P1–P3 approved by the owner.
