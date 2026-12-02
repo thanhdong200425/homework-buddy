@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -263,12 +264,16 @@ private fun KidIsland(profile: KidProfile, streak: StreakInfo?, index: Int, onCl
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Pill(Color.White) {
-                Text(profile.nickname, style = MaterialTheme.typography.headlineMedium, maxLines = 1)
+            // The pill may be wider than the island, so a long name and "Lớp N" stay on one line.
+            // Why: on the real tablet a long nickname pushed "Lớp 4" onto two lines.
+            Pill(Color.White, modifier = Modifier.wrapContentWidth(unbounded = true)) {
+                Text(profile.nickname, style = MaterialTheme.typography.headlineMedium, maxLines = 1, softWrap = false)
                 Text(
                     "  ·  Lớp ${profile.grade}",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             if (streak != null && streak.days > 0) {
@@ -287,9 +292,15 @@ private fun KidIsland(profile: KidProfile, streak: StreakInfo?, index: Int, onCl
 }
 
 @Composable
-private fun Pill(color: Color, verticalPadding: Dp = 10.dp, content: @Composable () -> Unit) {
+private fun Pill(
+    color: Color,
+    modifier: Modifier = Modifier,
+    verticalPadding: Dp = 10.dp,
+    content: @Composable () -> Unit,
+) {
     Row(
-        Modifier.clip(CircleShape).background(color).padding(horizontal = 28.dp, vertical = verticalPadding),
+        modifier
+            .clip(CircleShape).background(color).padding(horizontal = 28.dp, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) { content() }
 }
