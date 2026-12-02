@@ -9,6 +9,7 @@ import type { BootstrapAnswer, ReviewItemDto, RewardGrantDto, Subject as Subject
 import type { Db } from "../db/client";
 import { changeFeed, lessons, profiles, reviewItems, rewardGrants } from "../db/schema";
 import type { AppEnv } from "../env";
+import { kidLook } from "../profile-look";
 import { loadReviewVariants } from "./pull";
 
 const DAY_MS = 86_400_000;
@@ -21,7 +22,7 @@ bootstrapRoutes.get("/bootstrap", async (c) => c.json(await loadBootstrap(c.get(
 export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
   const [profileRows, lessonRows, itemRows, grantRows, cursorRows, variantRows] = await Promise.all([
     db
-      .select({ id: profiles.id, nickname: profiles.nickname, grade: profiles.grade })
+      .select({ id: profiles.id, nickname: profiles.nickname, grade: profiles.grade, animal: profiles.animal, color: profiles.color })
       .from(profiles)
       .orderBy(asc(profiles.id)),
     db.select().from(lessons).where(eq(lessons.status, "READY")).orderBy(asc(lessons.createdAt), asc(lessons.id)),
@@ -39,7 +40,7 @@ export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
   ]);
 
   return {
-    profiles: profileRows,
+    profiles: profileRows.map((p) => ({ id: p.id, nickname: p.nickname, grade: p.grade, ...kidLook(p.animal, p.color) })),
     lessons: lessonRows.map((l) => ({
       id: l.id,
       profileId: l.profileId,

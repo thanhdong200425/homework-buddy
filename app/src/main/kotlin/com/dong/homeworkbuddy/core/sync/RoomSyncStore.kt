@@ -9,6 +9,7 @@ import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.data.entities.RewardGrantEntity
+import com.dong.homeworkbuddy.core.data.entities.kidLookOf
 import com.dong.homeworkbuddy.feature.check.CheckQuestion
 import com.dong.homeworkbuddy.feature.check.QuestionStatus
 import com.dong.homeworkbuddy.feature.check.toCheckQuestion
@@ -160,6 +161,9 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
 
             is Change.ProfileUpdated -> db.profileDao().update(change.profileId, change.nickname, change.grade)
 
+            // A profile that is not on this tablet changes nothing.
+            is Change.ProfileLookSet -> db.profileDao().updateLook(change.profileId, change.animal, change.color)
+
             // The PIN is not in the database. PullApplier writes it to PinStore after the commit.
             is Change.PinSet -> Unit
 
@@ -233,7 +237,15 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         syncDao.setApplying(true)
         profileDao.insertAll(
             answer.profiles.map {
-                ProfileEntity(id = it.id, nickname = it.nickname, grade = it.grade)
+                // Both or none (server/CONTRACT.md §20).
+                val look = kidLookOf(it.animal, it.color)
+                ProfileEntity(
+                    id = it.id,
+                    nickname = it.nickname,
+                    grade = it.grade,
+                    animal = look?.animal,
+                    color = look?.color,
+                )
             },
         )
         // Only rows whose parent is here: a foreign key error would stop the whole restore.
@@ -280,6 +292,7 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         is Change.LessonDecided -> "LESSON_DECIDED"
         is Change.HelpResolved -> "HELP_RESOLVED"
         is Change.ProfileUpdated -> "PROFILE_UPDATED"
+        is Change.ProfileLookSet -> "PROFILE_LOOK_SET"
         is Change.PinSet -> "PIN_SET"
         is Change.RewardEarned -> "REWARD_EARNED"
         is Change.RewardUsed -> "REWARD_USED"

@@ -6,6 +6,8 @@ import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.data.entities.KidAnimal
+import com.dong.homeworkbuddy.core.data.entities.KidColor
 import com.dong.homeworkbuddy.feature.check.Outcome
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -134,6 +136,7 @@ class SyncApiTest {
             Decision.HelpResolvePage("d", "h", "") to "help.resolve_page",
             Decision.ProfileUpdate("d", "p", "Na", 2) to "profile.update",
             Decision.RewardUse("d", "g") to "reward.use",
+            Decision.ProfileLook("d", "p", KidAnimal.CAT, KidColor.PINK) to "profile.look",
         )
         for ((decision, kind) in decisions) {
             backend.enqueue("""{"applied":true,"change":null,"message":null}""")
@@ -168,6 +171,35 @@ class SyncApiTest {
             lastBody(),
         )
         assertEquals(ChangeEntry(21, "d1", Change.RewardUsed("g1", 1_700)), answer.change)
+    }
+
+    @Test
+    fun profileLookSendsTheContractShapeAndReadsTheChange() = runTest {
+        backend.enqueue(
+            """{"applied":true,"message":null,"change":{"seq":30,"decisionId":"d1","change":{"kind":"PROFILE_LOOK_SET",
+              "profileId":"p1","animal":"TIGER","color":"BLUE"}}}""",
+        )
+
+        val answer = (
+            api.decide(
+                Decision.ProfileLook("d1", "p1", KidAnimal.TIGER, KidColor.BLUE),
+            ) as AppResult.Ok
+            ).value
+
+        // CONTRACT.md §20.3: kind, decisionId, profileId, animal, color, nothing else. Enum names as text.
+        assertEquals(
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("profile.look"),
+                    "decisionId" to JsonPrimitive("d1"),
+                    "profileId" to JsonPrimitive("p1"),
+                    "animal" to JsonPrimitive("TIGER"),
+                    "color" to JsonPrimitive("BLUE"),
+                ),
+            ),
+            lastBody(),
+        )
+        assertEquals(ChangeEntry(30, "d1", Change.ProfileLookSet("p1", KidAnimal.TIGER, KidColor.BLUE)), answer.change)
     }
 
     @Test
@@ -406,6 +438,24 @@ class SyncApiTest {
         assertEquals(42L, answer.cursor)
         // An older server sends no grants field: still a valid answer.
         assertEquals(emptyList<RewardGrantDto>(), answer.grants)
+    }
+
+    @Test
+    fun bootstrapReadsTheKidLook_nullOrMissingIsNoLook() = runTest {
+        backend.enqueue(
+            """{"profiles":[{"id":"p1","nickname":"Na","grade":2,"animal":"CAT","color":"PURPLE"},
+              {"id":"p2","nickname":"Bin","grade":4,"animal":null,"color":null}],"lessons":[],"items":[],"cursor":1}""",
+        )
+
+        val answer = (api.bootstrap() as AppResult.Ok).value
+
+        assertEquals(
+            listOf(
+                BootstrapProfile("p1", "Na", 2, KidAnimal.CAT, KidColor.PURPLE),
+                BootstrapProfile("p2", "Bin", 4, null, null),
+            ),
+            answer.profiles,
+        )
     }
 
     @Test

@@ -196,6 +196,21 @@ describe("every page renders with the mock data", () => {
     expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
   });
 
+  it("the mock shows one child with a friend (CONTRACT.md §20) on the overview and on the kid page", async () => {
+    installMock();
+    renderAt("/");
+    const card = await screen.findByRole("heading", { name: "Bé lớp 2" });
+    expect(card.textContent).toBe("🐯 Bé lớp 2");
+    expect(screen.getByRole("heading", { name: "Bé lớp 4" }).textContent).toBe("Bé lớp 4");
+  });
+
+  it("the kid page title shows the friend next to the nickname", async () => {
+    installMock();
+    renderAt("/kids/p1");
+    const title = await screen.findByRole("heading", { level: 1, name: "Bé lớp 2" });
+    expect(title.textContent).toBe("🐯 Bé lớp 2");
+  });
+
   it("history pages with 'Xem thêm'", async () => {
     installMock();
     renderAt("/kids/p1");

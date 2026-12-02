@@ -6,6 +6,7 @@ import com.dong.homeworkbuddy.core.ai.QuestionType
 import com.dong.homeworkbuddy.core.ai.ReadResult
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.data.entities.KidLook
 import com.dong.homeworkbuddy.feature.character.StreakCelebration
 import java.io.File
 import java.time.Instant
@@ -16,7 +17,13 @@ import java.time.Instant
 // - ui: the screens (read CheckUiState, call CheckActions)
 // Change this file only on purpose: all three parts depend on it.
 
-data class KidProfile(val id: String, val nickname: String, val grade: Int)
+data class KidProfile(
+    val id: String,
+    val nickname: String,
+    val grade: Int,
+    /** The child's friend and color. Null until the child picks them (server/CONTRACT.md §20). */
+    val look: KidLook? = null,
+)
 
 enum class PhotoKind { TASK, ANSWER, FIX }
 

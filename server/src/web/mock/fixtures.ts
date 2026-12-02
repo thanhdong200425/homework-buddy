@@ -10,6 +10,7 @@ import type {
   DeviceInfo,
   HelpDetail,
   LessonDetail,
+  ProfileList,
   ReviewSessionDetail,
   RewardDto,
   RewardGrantRow,
@@ -58,7 +59,7 @@ export const EXPIRED_PHOTO_URL = "/api/web/photos/mock-expired";
 export interface MockDb {
   loggedIn: boolean;
   email: string;
-  profiles: { id: string; nickname: string; grade: number }[];
+  profiles: z.infer<typeof ProfileList>["profiles"];
   devices: Device[];
   sessions: Record<string, Session[]>;
   checkSessions: Record<string, CheckDetail>;
@@ -194,13 +195,14 @@ function variant(
 export function createMockDb(now: number = Date.now()): MockDb {
   const today = vnToday(new Date(now));
   const todayEpoch = Date.parse(`${today}T00:00:00Z`) / 86_400_000;
-  const profiles = [
-    { id: "p1", nickname: "Bé lớp 2", grade: 2 },
-    { id: "p2", nickname: "Bé lớp 4", grade: 4 },
+  // p1 has picked a friend on the tablet (CONTRACT.md §20); p2 has not yet.
+  const profiles: MockDb["profiles"] = [
+    { id: "p1", nickname: "Bé lớp 2", grade: 2, animal: "TIGER", color: "ORANGE" },
+    { id: "p2", nickname: "Bé lớp 4", grade: 4, animal: null, color: null },
   ];
 
   const lessonSummary = (id: string, profileIndex: 0 | 1, extra: Partial<LessonDetailValue["lesson"]>): LessonDetailValue["lesson"] => {
-    const profile = profiles[profileIndex] ?? { id: "p1", nickname: "Bé lớp 2", grade: 2 };
+    const profile = profiles[profileIndex] ?? { id: "p1", nickname: "Bé lớp 2", grade: 2, animal: null, color: null };
     return {
       id,
       profileId: profile.id,

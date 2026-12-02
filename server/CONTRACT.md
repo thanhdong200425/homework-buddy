@@ -809,3 +809,52 @@ knows single easy words.
 1. Deploy the Worker. 2. Install the new tablet app. 3. Then approve English lessons.
 An older tablet shows the markup as raw text and cannot send `CHOICE`.
 On 14/12: set `ENGLISH_FOCUS = SKILLS` in `wrangler.jsonc` and deploy.
+## 20. Kid look: zodiac friend + color (2026-12-02)
+
+### 20.1 Product rules
+
+- Each child picks one **friend** from the 12 Vietnamese zodiac animals and one **color** from 6.
+  - The Vietnamese zodiac has the cat (Mão), not the rabbit.
+- Where the child picks: a "Đổi bạn" button on KidMenu. The picker opens by itself when the child
+  opens KidMenu and has no friend yet.
+- The friend and the color show on the welcome screen (ProfileChooser) and on KidMenu.
+- Web: **view only**. It shows the friend next to the child's nickname. The web never sends `profile.look`.
+- A child with no friend yet: the tablet shows the first letter of the nickname (as before v19).
+
+### 20.2 Data
+
+- `animal`: `RAT | OX | TIGER | CAT | DRAGON | SNAKE | HORSE | GOAT | MONKEY | ROOSTER | DOG | PIG`, or null.
+- `color`: `BLUE | GREEN | ORANGE | PINK | PURPLE | YELLOW`, or null.
+- Both are null together, or both are set (the decision always sends both).
+- Postgres: `profiles.animal text NULL`, `profiles.color text NULL`. Migration `drizzle/0005_kid_look.sql`.
+- Tablet Room: `profiles.animal TEXT NULL`, `profiles.color TEXT NULL` (version 9). The profiles sync
+  trigger does not change: row sync stays insert-only, and new rows have null look.
+- `BootstrapProfile` gets `animal` and `color` (nullable, default null).
+
+### 20.3 Decision `profile.look` (tablet only)
+
+| Kind | Condition | Writes | Change |
+|---|---|---|---|
+| profile.look | tablet only; profile exists (no first-wins: last one wins) | animal, color, updated_at | `PROFILE_LOOK_SET` `{profileId, animal, color}` |
+
+- `{kind: "profile.look", decisionId, profileId, animal, color}`. Unknown animal or color → 400.
+- From the web route → 400 (like `reward.use`, the web cannot send it).
+- Why a separate kind (not more fields on `profile.update`): the parent's nickname edit on the web must not
+  reset the child's choice, and the child's choice must not reset a nickname edit.
+- `profile.update` and `PROFILE_UPDATED` do not change.
+- Web API: the profile objects the dashboard reads get `animal` and `color` (nullable).
+
+### 20.4 Tablet
+
+- KidMenu → "Đổi bạn" → picker → "Xong!" sends `profile.look` online (like `reward.use`).
+  - 200 → apply the change to Room, go back to KidMenu.
+  - No answer → "Chưa lưu được. Em nhờ anh/chị kiểm tra Wi-Fi nhé." The picker stays open.
+  - A retry of the same choice reuses its decisionId. Any other choice gets a new decisionId.
+  - Only the last failed choice keeps its id. Why: A fails (the server may have it), B is saved, then A
+    again. With the old id the server would answer "A" and keep B, and the next pull would bring B back.
+- Pull applies `PROFILE_LOOK_SET` to Room (`UPDATE profiles SET animal, color`).
+
+### 20.5 Rollout
+
+1. `npm run db:migrate` (0005). 2. Deploy the Worker. 3. Install the new tablet app.
+An older tablet never sends `profile.look`, so it never gets a `PROFILE_LOOK_SET` row before the update.

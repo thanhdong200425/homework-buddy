@@ -81,6 +81,8 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         profileId: profile.id,
         nickname: profile.nickname,
         grade: profile.grade,
+        animal: profile.animal,
+        color: profile.color,
         streakDays: db.stats[profile.id]?.streakDays ?? 0,
         doneToday: sessions.some((s) => s.completedAt !== null && vnDay(new Date(s.completedAt)) === today),
         lastSessionAt: last,

@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homework Buddy · Vòng 2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
+<style>
+  :root { --page:#F3F1ED; --ink:#1F2430; --soft:#5B6273; --line:#E4DFD6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--page); color:var(--ink); font-family:Nunito,system-ui,sans-serif; line-height:1.45; }
+  header,.wrap,footer { max-width:1280px; margin:0 auto; padding-left:24px; padding-right:24px; }
+  header { padding-top:40px; }
+  h1 { font-size:34px; margin:0 0 6px; font-weight:900; }
+  header p { margin:4px 0; color:var(--soft); font-size:17px; }
+  .wrap { padding-top:16px; padding-bottom:40px; display:grid; gap:36px; }
+  section.dir { background:#fff; border-radius:28px; padding:28px; box-shadow:0 2px 0 var(--line),0 12px 40px rgba(30,30,40,.06); }
+  .dir-head { display:flex; gap:14px; align-items:center; margin-bottom:4px; }
+  .tag { font-weight:900; font-size:16px; width:36px; height:36px; display:grid; place-items:center; border-radius:50%; color:#fff; }
+  .dir h2 { margin:0; font-size:28px; font-weight:900; }
+  .lead { color:var(--soft); font-size:17px; margin:4px 0 18px; max-width:900px; }
+  .grid { display:grid; grid-template-columns:2fr 1fr; gap:22px; align-items:start; }
+  @media (max-width:900px){ .grid { grid-template-columns:1fr; } }
+  .side { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:900px){ .side { grid-template-columns:1fr 1fr; } }
+  .cap { font-size:13px; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); margin:0 0 8px; }
+
+  .home { border-radius:22px; padding:20px 0 14px; display:grid; place-items:center; gap:8px; background:linear-gradient(160deg,#6B7F95,#2E3A4C); }
+  .icon { width:104px; height:104px; border-radius:50%; overflow:hidden; box-shadow:0 6px 18px rgba(0,0,0,.3); }
+  .icon svg,.sicon svg { width:100%; height:100%; display:block; }
+  .home .lbl { color:#fff; font-weight:800; font-size:14px; }
+  .splash { aspect-ratio:1316/823; border-radius:16px; display:grid; place-items:center; position:relative; overflow:hidden; }
+  .sicon { width:30%; aspect-ratio:1; margin-bottom:6%; }
+  .splash .brand { position:absolute; bottom:6%; font-size:12px; font-weight:900; }
+  .side .full { grid-column:1/-1; }
+
+  .frame { aspect-ratio:1316/823; border-radius:22px; position:relative; overflow:hidden; container-type:inline-size; isolation:isolate; }
+  .notes { margin:0; padding:0; list-style:none; display:grid; gap:8px; }
+  .notes li { font-size:15.5px; padding-left:20px; position:relative; }
+  .notes li::before { content:"•"; position:absolute; left:5px; font-weight:900; }
+  .pm { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  .pm span { font-size:14px; border-radius:999px; padding:4px 12px; font-weight:800; }
+  .plus { background:#E3F6EA; color:#11643A; } .minus { background:#FCE9E3; color:#8A2B12; }
+
+  /* ---- shared pieces inside frames (container units) ---- */
+  .t1 { font-weight:900; font-size:4.2cqw; margin:0; text-align:center; line-height:1.2; }
+  .t2 { font-weight:800; font-size:1.9cqw; margin:.5cqw 0 0; text-align:center; }
+  .abs { position:absolute; }
+  .pill { display:inline-flex; align-items:center; gap:.6cqw; border-radius:999px; font-weight:900; }
+  .tap { cursor:pointer; transition:transform .45s cubic-bezier(.34,1.7,.5,1); }
+  .tap:hover { transform:translateY(-.8cqw) scale(1.03); }
+  .tap:active { transform:scale(.94); transition-duration:.12s; }
+
+  /* menu mock */
+  .m-back { left:2.4cqw; top:2.2cqw; font-size:1.6cqw; padding:.8cqw 1.8cqw; }
+  .m-owl { left:4cqw; top:16%; width:24cqw; display:grid; justify-items:center; gap:1.2cqw; }
+  .m-streak { font-size:1.8cqw; padding:1cqw 2cqw; }
+  .m-main { left:31cqw; right:3cqw; top:18%; }
+  .m-hi { font-weight:900; font-size:3.4cqw; text-align:center; margin:0 0 3cqw; }
+  .m-cards { display:grid; grid-template-columns:repeat(3,1fr); gap:1.8cqw; }
+  .m-card { border-radius:3cqw; height:24cqw; display:grid; place-items:center; align-content:center; gap:.6cqw; text-align:center; padding:1.4cqw; }
+  .m-card .e { font-size:6cqw; line-height:1; }
+  .m-card .h { font-weight:900; font-size:2.1cqw; line-height:1.25; }
+  .m-card .n { font-weight:700; font-size:1.4cqw; opacity:.7; }
+
+  @keyframes bob { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-5%)} }
+  @keyframes bobT { 0%,100%{transform:translateY(0) rotate(-3deg)} 50%{transform:translateY(-6%) rotate(3deg)} }
+  @keyframes drift { from{transform:translateX(-30cqw)} to{transform:translateX(130cqw)} }
+  @keyframes spin { to{transform:rotate(360deg)} }
+  @keyframes tw { 0%,100%{opacity:.2;transform:scale(.7)} 50%{opacity:1;transform:scale(1)} }
+  @keyframes pop { 0%{transform:scale(.5);opacity:0} 65%{transform:scale(1.12);opacity:1} 100%{transform:scale(1)} }
+  @keyframes sway { 0%,100%{transform:rotate(-4deg)} 50%{transform:rotate(4deg)} }
+  .bob{animation:bob 2.8s ease-in-out infinite} .bobT{animation:bobT 3.2s ease-in-out infinite}
+  .pop{animation:pop .9s cubic-bezier(.34,1.56,.64,1) both}
+  .sway{animation:sway 3s ease-in-out infinite; transform-origin:50% 100%}
+  @media (prefers-reduced-motion:reduce){ *{animation:none!important} }
+
+  /* avatar picker */
+  .av-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:1.6cqw; }
+  .av { aspect-ratio:1; border-radius:50%; display:grid; place-items:center; position:relative; }
+  .av svg { width:86%; height:86%; }
+  .av.sel { outline:.6cqw solid #FFB020; outline-offset:.4cqw; }
+  .av.sel::after { content:"✓"; position:absolute; right:-.4cqw; top:-.4cqw; width:3.2cqw; height:3.2cqw; border-radius:50%; background:#FFB020; color:#fff; font-weight:900; font-size:2cqw; display:grid; place-items:center; }
+  .sw { width:4.4cqw; height:4.4cqw; border-radius:50%; }
+  .sw.sel { outline:.5cqw solid #1F2430; outline-offset:.35cqw; }
+
+  footer { padding-bottom:56px; color:var(--soft); font-size:15.5px; }
+  footer h3 { color:var(--ink); font-size:21px; margin:0 0 8px; }
+  footer ul { margin:0 0 20px; padding-left:20px; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+  <radialGradient id="gBody" cx=".4" cy=".3" r=".8"><stop offset="0" stop-color="#D9A06A"/><stop offset="1" stop-color="#B57A44"/></radialGradient>
+  <radialGradient id="gShine" cx=".35" cy=".3" r=".7"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+
+  <!-- The app's owl (colors from OwlDrawing.kt): tan body, cream face, navy cap with gold tassel -->
+  <symbol id="owl" viewBox="0 0 100 100">
+    <ellipse cx="50" cy="95" rx="22" ry="3.5" fill="#000" opacity=".12"/>
+    <ellipse cx="22" cy="64" rx="9" ry="17" fill="#A36A3A" transform="rotate(18 22 64)"/>
+    <ellipse cx="78" cy="64" rx="9" ry="17" fill="#A36A3A" transform="rotate(-18 78 64)"/>
+    <ellipse cx="50" cy="60" rx="30" ry="33" fill="url(#gBody)"/>
+    <ellipse cx="50" cy="72" rx="18" ry="18" fill="#F8E8CC"/>
+    <path d="M43 68 l3 3 3-3 M51 68 l3 3 3-3 M47 76 l3 3 3-3" stroke="#E3C59B" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <circle cx="38" cy="48" r="13.5" fill="#F7E4C3"/><circle cx="62" cy="48" r="13.5" fill="#F7E4C3"/>
+    <circle cx="38" cy="48" r="10" fill="#fff"/><circle cx="62" cy="48" r="10" fill="#fff"/>
+    <circle cx="40" cy="49" r="6.5" fill="#2B1F18"/><circle cx="60" cy="49" r="6.5" fill="#2B1F18"/>
+    <circle cx="42.2" cy="46.6" r="2.4" fill="#fff"/><circle cx="62.2" cy="46.6" r="2.4" fill="#fff"/>
+    <circle cx="38.5" cy="51.5" r="1" fill="#fff"/><circle cx="58.5" cy="51.5" r="1" fill="#fff"/>
+    <path d="M46 57 Q50 55 54 57 L50 64 Z" fill="#F7A532"/>
+    <ellipse cx="29" cy="60" rx="4.5" ry="2.6" fill="#F59A8F" opacity=".75"/><ellipse cx="71" cy="60" rx="4.5" ry="2.6" fill="#F59A8F" opacity=".75"/>
+    <ellipse cx="42" cy="93" rx="5" ry="2.6" fill="#F29B38"/><ellipse cx="58" cy="93" rx="5" ry="2.6" fill="#F29B38"/>
+    <!-- cap -->
+    <path d="M30 31 Q50 22 70 31 L70 36 Q50 30 30 36 Z" fill="#2E3550"/>
+    <path d="M50 12 L82 24 L50 34 L18 24 Z" fill="#3B4466"/>
+    <path d="M50 12 L82 24 L50 34 L18 24 Z" fill="none" stroke="#232940" stroke-width="1.5" stroke-linejoin="round"/>
+    <circle cx="50" cy="23" r="2.2" fill="#F6B92B"/>
+    <path d="M50 23 Q70 25 74 36" stroke="#F6B92B" stroke-width="2" fill="none"/>
+    <path d="M71 36 L77 36 L76 43 L72 43 Z" fill="#F6B92B"/>
+    <ellipse cx="50" cy="55" rx="30" ry="33" fill="url(#gShine)"/>
+  </symbol>
+
+  <!-- Owl head only, for the launcher icon (fills the safe zone better) -->
+  <symbol id="owlHead" viewBox="0 0 100 100">
+    <ellipse cx="50" cy="62" rx="34" ry="30" fill="url(#gBody)"/>
+    <circle cx="36" cy="60" r="15" fill="#F7E4C3"/><circle cx="64" cy="60" r="15" fill="#F7E4C3"/>
+    <circle cx="36" cy="60" r="11.5" fill="#fff"/><circle cx="64" cy="60" r="11.5" fill="#fff"/>
+    <circle cx="38" cy="61" r="7.5" fill="#2B1F18"/><circle cx="62" cy="61" r="7.5" fill="#2B1F18"/>
+    <circle cx="40.6" cy="58.3" r="2.8" fill="#fff"/><circle cx="64.6" cy="58.3" r="2.8" fill="#fff"/>
+    <path d="M45 71 Q50 69 55 71 L50 79 Z" fill="#F7A532"/>
+    <ellipse cx="24" cy="74" rx="5" ry="3" fill="#F59A8F" opacity=".8"/><ellipse cx="76" cy="74" rx="5" ry="3" fill="#F59A8F" opacity=".8"/>
+    <path d="M26 40 Q50 30 74 40 L74 46 Q50 38 26 46 Z" fill="#2E3550"/>
+    <path d="M50 16 L88 30 L50 43 L12 30 Z" fill="#3B4466" stroke="#232940" stroke-width="1.5" stroke-linejoin="round"/>
+    <circle cx="50" cy="29" r="2.6" fill="#F6B92B"/>
+    <path d="M50 29 Q74 31 79 44" stroke="#F6B92B" stroke-width="2.4" fill="none"/>
+    <path d="M76 44 L83 44 L82 52 L77 52 Z" fill="#F6B92B"/>
+    <ellipse cx="50" cy="56" rx="34" ry="30" fill="url(#gShine)"/>
+  </symbol>
+
+  <symbol id="cloud" viewBox="0 0 120 60">
+    <path d="M20 50 Q4 50 6 37 Q8 25 22 27 Q24 10 44 12 Q56 0 72 10 Q90 4 96 22 Q116 22 114 38 Q112 50 98 50 Z" fill="#fff"/>
+  </symbol>
+  <symbol id="spark" viewBox="0 0 20 20"><path d="M10 0 Q12 8 20 10 Q12 12 10 20 Q8 12 0 10 Q8 8 10 0 Z" fill="currentColor"/></symbol>
+
+  <!-- Animal friends (kid avatars) -->
+  <symbol id="a-cat" viewBox="0 0 100 100">
+    <path d="M20 44 L24 14 L44 30 Z M80 44 L76 14 L56 30 Z" fill="#F59E0B"/><path d="M25 36 L27 22 L37 31 Z M75 36 L73 22 L63 31 Z" fill="#FFC2A1"/>
+    <ellipse cx="50" cy="58" rx="33" ry="30" fill="#F7A531"/>
+    <path d="M50 30 l-4 8 h8 Z M40 30 l-2 6 h5Z M60 30 l2 6 h-5Z" fill="#E08A15"/>
+    <ellipse cx="50" cy="69" rx="15" ry="11" fill="#FFF1DC"/>
+    <circle cx="37" cy="55" r="5.5" fill="#2B1F18"/><circle cx="63" cy="55" r="5.5" fill="#2B1F18"/>
+    <circle cx="38.8" cy="53.2" r="2" fill="#fff"/><circle cx="64.8" cy="53.2" r="2" fill="#fff"/>
+    <path d="M47 64 h6 l-3 3.5 Z" fill="#E76F8A"/><path d="M44 70 q3 3 6 0 q3 3 6 0" stroke="#2B1F18" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+    <ellipse cx="27" cy="66" rx="4.5" ry="2.6" fill="#FF8FA3" opacity=".7"/><ellipse cx="73" cy="66" rx="4.5" ry="2.6" fill="#FF8FA3" opacity=".7"/>
+  </symbol>
+  <symbol id="a-bunny" viewBox="0 0 100 100">
+    <ellipse cx="37" cy="22" rx="9" ry="21" fill="#fff" transform="rotate(-8 37 22)"/><ellipse cx="63" cy="22" rx="9" ry="21" fill="#fff" transform="rotate(8 63 22)"/>
+    <ellipse cx="37" cy="24" rx="4.5" ry="15" fill="#FFB8CB" transform="rotate(-8 37 24)"/><ellipse cx="63" cy="24" rx="4.5" ry="15" fill="#FFB8CB" transform="rotate(8 63 24)"/>
+    <ellipse cx="50" cy="62" rx="32" ry="28" fill="#fff"/>
+    <circle cx="39" cy="58" r="5.5" fill="#2B1F18"/><circle cx="61" cy="58" r="5.5" fill="#2B1F18"/>
+    <circle cx="40.8" cy="56.2" r="2" fill="#fff"/><circle cx="62.8" cy="56.2" r="2" fill="#fff"/>
+    <ellipse cx="30" cy="69" rx="5" ry="3" fill="#FFB8CB"/><ellipse cx="70" cy="69" rx="5" ry="3" fill="#FFB8CB"/>
+    <path d="M47 66 h6 l-3 3 Z" fill="#E76F8A"/><path d="M50 69 v3 M46 73 q4 3 8 0" stroke="#2B1F18" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="a-dino" viewBox="0 0 100 100">
+    <path d="M34 26 L40 14 L46 24 L52 11 L58 24 L64 15 L68 28" fill="#FFB547"/>
+    <ellipse cx="50" cy="58" rx="34" ry="32" fill="#5CCB7A"/>
+    <ellipse cx="50" cy="70" rx="22" ry="14" fill="#B8F0C6"/>
+    <circle cx="37" cy="50" r="6" fill="#fff"/><circle cx="63" cy="50" r="6" fill="#fff"/>
+    <circle cx="38" cy="51" r="4" fill="#1F2B24"/><circle cx="62" cy="51" r="4" fill="#1F2B24"/>
+    <circle cx="39.3" cy="49.5" r="1.5" fill="#fff"/><circle cx="63.3" cy="49.5" r="1.5" fill="#fff"/>
+    <path d="M38 68 Q50 80 62 68" stroke="#1F5C35" stroke-width="2.6" fill="#fff" stroke-linejoin="round"/>
+    <path d="M43 69 l2 3 2-3 M53 69 l2 3 2-3" stroke="#1F5C35" stroke-width="1.2" fill="none"/>
+    <circle cx="44" cy="62" r="1.4" fill="#1F5C35"/><circle cx="56" cy="62" r="1.4" fill="#1F5C35"/>
+    <circle cx="74" cy="44" r="3" fill="#3FA85E"/><circle cx="26" cy="72" r="2.5" fill="#3FA85E"/>
+  </symbol>
+  <symbol id="a-panda" viewBox="0 0 100 100">
+    <circle cx="24" cy="30" r="11" fill="#2B2B33"/><circle cx="76" cy="30" r="11" fill="#2B2B33"/>
+    <ellipse cx="50" cy="58" rx="34" ry="31" fill="#fff"/>
+    <ellipse cx="37" cy="55" rx="8" ry="10" fill="#2B2B33" transform="rotate(-25 37 55)"/><ellipse cx="63" cy="55" rx="8" ry="10" fill="#2B2B33" transform="rotate(25 63 55)"/>
+    <circle cx="38" cy="54" r="3.5" fill="#fff"/><circle cx="62" cy="54" r="3.5" fill="#fff"/>
+    <circle cx="38.6" cy="54.6" r="2" fill="#2B1F18"/><circle cx="61.4" cy="54.6" r="2" fill="#2B1F18"/>
+    <ellipse cx="50" cy="67" rx="5" ry="3.4" fill="#2B2B33"/><path d="M45 73 q5 4 10 0" stroke="#2B2B33" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <ellipse cx="27" cy="68" rx="5" ry="3" fill="#FFB8CB" opacity=".8"/><ellipse cx="73" cy="68" rx="5" ry="3" fill="#FFB8CB" opacity=".8"/>
+  </symbol>
+  <symbol id="a-fox" viewBox="0 0 100 100">
+    <path d="M16 46 L22 10 L44 32 Z M84 46 L78 10 L56 32 Z" fill="#F26B2E"/><path d="M23 36 L25 19 L37 32 Z M77 36 L75 19 L63 32 Z" fill="#2B1F18"/>
+    <path d="M16 46 Q18 28 50 28 Q82 28 84 46 Q84 74 50 90 Q16 74 16 46 Z" fill="#F57F3A"/>
+    <path d="M18 52 Q34 56 50 74 Q66 56 82 52 Q80 76 50 90 Q20 76 18 52 Z" fill="#FFF3E6"/>
+    <circle cx="37" cy="52" r="5" fill="#2B1F18"/><circle cx="63" cy="52" r="5" fill="#2B1F18"/>
+    <circle cx="38.6" cy="50.4" r="1.8" fill="#fff"/><circle cx="64.6" cy="50.4" r="1.8" fill="#fff"/>
+    <ellipse cx="50" cy="73" rx="4.5" ry="3.2" fill="#2B1F18"/>
+  </symbol>
+  <symbol id="a-peng" viewBox="0 0 100 100">
+    <ellipse cx="50" cy="56" rx="34" ry="34" fill="#2F3A5C"/>
+    <path d="M50 34 Q30 34 26 54 Q26 82 50 86 Q74 82 74 54 Q70 34 50 34 Z" fill="#fff"/>
+    <circle cx="40" cy="54" r="5.5" fill="#2B1F18"/><circle cx="60" cy="54" r="5.5" fill="#2B1F18"/>
+    <circle cx="41.8" cy="52.2" r="2" fill="#fff"/><circle cx="61.8" cy="52.2" r="2" fill="#fff"/>
+    <path d="M43 62 Q50 58 57 62 L50 70 Z" fill="#FFA62B"/>
+    <ellipse cx="31" cy="66" rx="5" ry="3" fill="#FF9DB0" opacity=".8"/><ellipse cx="69" cy="66" rx="5" ry="3" fill="#FF9DB0" opacity=".8"/>
+    <path d="M38 22 Q50 14 62 22" stroke="#FFB020" stroke-width="5" fill="none" stroke-linecap="round"/>
+  </symbol>
+</defs>
+</svg>
+
+<header>
+  <h1>Homework Buddy · Vòng 2: vui hơn, "game" hơn</h1>
+  <p>Cả 3 hướng đều giữ <b>bạn Cú</b> đang có trong app (nâu, đội mũ tốt nghiệp). Các bé đã quen bạn ấy, nên icon và splash cũng là bạn Cú.</p>
+  <p>Mỗi hướng có: icon · splash · welcome · <b>nền app</b> (màn menu của bé). Di chuột / bấm vào thẻ của bé để xem hiệu ứng nhún.</p>
+</header>
+
+<div class="wrap">
+
+<!-- =================== A · ĐẢO BAY =================== -->
+<section class="dir">
+  <div class="dir-head"><span class="tag" style="background:#3FA0FF">A</span><h2>Đảo bay trên mây</h2></div>
+  <p class="lead">Bầu trời ban ngày, mây trôi chậm. Mỗi bé đứng trên một hòn đảo nhỏ bay lơ lửng, cùng bạn thú em đã chọn. Bạn Cú bay ở trên chào các em. Tươi sáng, vui, không quá chói.</p>
+  <div class="grid">
+    <div>
+      <p class="cap">Welcome</p>
+      <div class="frame" style="background:linear-gradient(180deg,#6CC1FF 0%,#A9DBFF 50%,#FFE3CC 100%)">
+        <div class="abs" style="right:8cqw;top:6cqw;width:9cqw;height:9cqw;border-radius:50%;background:radial-gradient(circle,#FFF6C8 0 45%,rgba(255,240,180,.0) 70%)"></div>
+        <svg class="abs" style="top:8%;width:16cqw;height:8cqw;opacity:.9;animation:drift 38s linear infinite"><use href="#cloud"/></svg>
+        <svg class="abs" style="top:30%;width:11cqw;height:5.5cqw;opacity:.75;animation:drift 52s linear infinite -20s"><use href="#cloud"/></svg>
+        <svg class="abs" style="top:62%;width:20cqw;height:10cqw;opacity:.7;animation:drift 64s linear infinite -40s"><use href="#cloud"/></svg>
+        <div class="abs" style="left:0;right:0;top:4.5cqw;display:flex;justify-content:center;align-items:center;gap:1.6cqw">
+          <svg class="bobT" style="width:10cqw;height:10cqw"><use href="#owl"/></svg>
+          <div style="background:#fff;border-radius:3cqw;padding:1.2cqw 2.6cqw;box-shadow:0 .5cqw 0 #CFE6FA">
+            <p class="t1" style="font-size:3.6cqw;text-align:left">Chào các em! Ai học trước nào?</p>
+          </div>
+        </div>
+        <div class="abs" style="left:0;right:0;bottom:7%;display:flex;justify-content:center;gap:9cqw">
+          <!-- island 1 -->
+          <div class="tap" style="width:26cqw;text-align:center">
+            <div class="bob" style="animation-duration:3.2s">
+              <div style="width:14cqw;height:14cqw;margin:0 auto -2.2cqw;position:relative;z-index:2;border-radius:50%;background:#FFE7A8;box-shadow:0 .6cqw 0 #F2C766"><svg style="width:100%;height:100%"><use href="#a-cat"/></svg></div>
+              <svg viewBox="0 0 260 120" style="width:100%;display:block">
+                <path d="M10 40 Q130 10 250 40 Q240 70 200 80 Q170 118 130 118 Q90 118 60 80 Q20 70 10 40 Z" fill="#C98B5B"/>
+                <path d="M60 80 Q90 118 130 118 Q170 118 200 80 Q160 92 130 92 Q100 92 60 80Z" fill="#A86E42"/>
+                <ellipse cx="130" cy="38" rx="122" ry="24" fill="#7BD389"/><ellipse cx="130" cy="33" rx="112" ry="17" fill="#95E3A1"/>
+                <circle cx="40" cy="30" r="6" fill="#FF9DB0"/><circle cx="222" cy="32" r="6" fill="#FFD25E"/>
+              </svg>
+              <div class="pill" style="margin-top:-1cqw;background:#fff;padding:.8cqw 2.2cqw;font-size:2.6cqw;box-shadow:0 .5cqw 0 #D6E6F5">Bé Na <span style="font-size:1.6cqw;color:#5B6273">· Lớp 2</span></div>
+              <div><span class="pill" style="margin-top:.8cqw;background:#FF7A45;color:#fff;padding:.4cqw 1.4cqw;font-size:1.6cqw">🔥 5 ngày</span></div>
+            </div>
+          </div>
+          <!-- island 2 -->
+          <div class="tap" style="width:26cqw;text-align:center">
+            <div class="bob" style="animation-duration:3.6s;animation-delay:-1.2s">
+              <div style="width:14cqw;height:14cqw;margin:0 auto -2.2cqw;position:relative;z-index:2;border-radius:50%;background:#C9F2D3;box-shadow:0 .6cqw 0 #8ED7A2"><svg style="width:100%;height:100%"><use href="#a-dino"/></svg></div>
+              <svg viewBox="0 0 260 120" style="width:100%;display:block">
+                <path d="M10 40 Q130 10 250 40 Q240 70 200 80 Q170 118 130 118 Q90 118 60 80 Q20 70 10 40 Z" fill="#C98B5B"/>
+                <path d="M60 80 Q90 118 130 118 Q170 118 200 80 Q160 92 130 92 Q100 92 60 80Z" fill="#A86E42"/>
+                <ellipse cx="130" cy="38" rx="122" ry="24" fill="#7BD389"/><ellipse cx="130" cy="33" rx="112" ry="17" fill="#95E3A1"/>
+                <circle cx="36" cy="32" r="6" fill="#FFD25E"/><circle cx="226" cy="30" r="6" fill="#B79CFF"/>
+              </svg>
+              <div class="pill" style="margin-top:-1cqw;background:#fff;padding:.8cqw 2.2cqw;font-size:2.6cqw;box-shadow:0 .5cqw 0 #D6E6F5">Bé Bin <span style="font-size:1.6cqw;color:#5B6273">· Lớp 4</span></div>
+              <div><span class="pill" style="margin-top:.8cqw;background:#FF7A45;color:#fff;padding:.4cqw 1.4cqw;font-size:1.6cqw">🔥 12 ngày</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p class="cap" style="margin-top:18px">Nền app (màn menu của bé)</p>
+      <div class="frame" style="background:linear-gradient(180deg,#9AD3FF 0%,#D6EEFF 38%,#FFF8EF 75%)">
+        <svg class="abs" style="top:4%;width:14cqw;height:7cqw;opacity:.85;animation:drift 50s linear infinite -10s"><use href="#cloud"/></svg>
+        <svg class="abs" style="top:14%;width:9cqw;height:4.5cqw;opacity:.7;animation:drift 70s linear infinite -45s"><use href="#cloud"/></svg>
+        <div class="abs pill m-back" style="background:#fff;box-shadow:0 .4cqw 0 #CFE0EE">← Quay lại</div>
+        <div class="abs m-owl">
+          <svg class="bob" style="width:19cqw;height:19cqw"><use href="#owl"/></svg>
+          <div class="pill m-streak" style="background:#fff;box-shadow:0 .4cqw 0 #F3D4C4;color:#E2551C">🔥 Chuỗi 5 ngày</div>
+        </div>
+        <div class="abs m-main">
+          <p class="m-hi">Chào Na! Em muốn làm gì? <span style="font-size:2.6cqw">🔊</span></p>
+          <div class="m-cards">
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .7cqw 0 #BFD9FF"><div class="e">📝</div><div class="h">Kiểm tra bài tập</div><div class="n">Chụp bài em đã làm</div></div>
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .7cqw 0 #C7EFD1"><div class="e">🔁</div><div class="h">Ôn tập</div><div class="n">3 câu đang chờ</div></div>
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .7cqw 0 #FFE0A6"><div class="e">📚</div><div class="h">Thêm bài mới</div><div class="n">Chụp bài trong sách</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="side">
+      <div><p class="cap">App icon</p>
+        <div class="home"><div class="icon"><svg viewBox="0 0 100 100"><defs><linearGradient id="skyA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5BB8FF"/><stop offset="1" stop-color="#A9DBFF"/></linearGradient></defs><rect width="100" height="100" fill="url(#skyA)"/><use href="#cloud" x="-6" y="66" width="60" height="30"/><use href="#cloud" x="50" y="70" width="58" height="29"/><use href="#owlHead" x="14" y="8" width="72" height="72"/></svg></div><div class="lbl">Homework Buddy</div></div>
+      </div>
+      <div><p class="cap">Splash</p>
+        <div class="splash" style="background:#6CC1FF"><div class="sicon pop"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#A9DBFF"/><use href="#owlHead" x="10" y="6" width="80" height="80"/></svg></div><div class="brand" style="color:#fff">Homework Buddy</div></div>
+      </div>
+      <div class="full">
+        <ul class="notes">
+          <li><b>Nền app:</b> trời xanh ở trên, nhạt dần thành kem ở dưới. Thẻ nội dung vẫn trắng đặc, dễ đọc.</li>
+          <li><b>Mây trôi rất chậm</b> (40–70 giây một vòng), không làm các em mất tập trung.</li>
+          <li><b>Đảo nhún lò xo</b> khi bấm, bạn thú nhảy lên một cái.</li>
+          <li><b>Màn chụp bài</b> giữ nền trơn (không mây), để camera và ảnh bài rõ.</li>
+        </ul>
+        <div class="pm"><span class="plus">+ Vui, sáng, hợp cả 2 bé</span><span class="plus">+ Hợp màu xanh của theme hiện tại</span><span class="minus">− Mây động cần đo pin/hiệu năng</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- =================== B · SÂN KHẤU GAME =================== -->
+<section class="dir">
+  <div class="dir-head"><span class="tag" style="background:#6A4CFF">B</span><h2>Sân khấu game – "Chọn nhân vật"</h2></div>
+  <p class="lead">Giống màn chọn nhân vật trong game: nền tím có tia sáng xoay chậm, các bạn thú đứng trên bục phát sáng, tên em trên tấm bảng "chunky". Bạn Cú làm người dẫn chương trình. Bé lớp 4 sẽ thấy "ngầu".</p>
+  <div class="grid">
+    <div>
+      <p class="cap">Welcome</p>
+      <div class="frame" style="background:radial-gradient(70% 80% at 50% 45%,#7C5CFF 0%,#4B33C9 55%,#2C1F86 100%);color:#fff">
+        <div class="abs" style="left:50%;top:45%;width:160cqw;height:160cqw;margin:-80cqw 0 0 -80cqw;background:repeating-conic-gradient(rgba(255,255,255,.07) 0 8deg,transparent 8deg 20deg);animation:spin 60s linear infinite;z-index:-1"></div>
+        <svg class="abs" style="left:10%;top:18%;width:2.2cqw;height:2.2cqw;color:#FFD54A;animation:tw 2s infinite"><use href="#spark"/></svg>
+        <svg class="abs" style="right:12%;top:12%;width:1.8cqw;height:1.8cqw;color:#7FF0D2;animation:tw 2.6s infinite .5s"><use href="#spark"/></svg>
+        <svg class="abs" style="right:28%;top:40%;width:1.4cqw;height:1.4cqw;color:#FF9BD2;animation:tw 1.8s infinite 1s"><use href="#spark"/></svg>
+        <svg class="abs" style="left:30%;top:8%;width:1.4cqw;height:1.4cqw;color:#fff;animation:tw 2.2s infinite .2s"><use href="#spark"/></svg>
+        <div class="abs" style="left:0;right:0;top:4cqw">
+          <p class="t1" style="font-size:4.6cqw;text-shadow:0 .5cqw 0 #2A1C7A">Ai vào học nào? ⚡</p>
+          <p class="t2" style="color:#D9D0FF">Chạm vào nhân vật của em</p>
+        </div>
+        <div class="abs" style="left:0;right:0;bottom:6%;display:flex;justify-content:center;gap:10cqw">
+          <div class="tap" style="width:24cqw;text-align:center">
+            <div class="bob" style="width:16cqw;height:16cqw;margin:0 auto -1.6cqw;position:relative;z-index:2"><svg style="width:100%;height:100%"><use href="#a-fox"/></svg></div>
+            <div style="height:5cqw;margin:0 1cqw;border-radius:50%;background:radial-gradient(ellipse at 50% 40%,#9FFFE6 0%,#3FD9B4 45%,#1FA68A 100%);box-shadow:0 0 4cqw #3FD9B4,0 1cqw 0 #157A66"></div>
+            <div style="margin-top:2cqw;background:#FFD54A;color:#3A2600;border-radius:2.4cqw;padding:1cqw 0;font-weight:900;font-size:2.8cqw;box-shadow:0 .8cqw 0 #D99A00">Bé Na</div>
+            <div style="margin-top:1.2cqw;font-weight:900;font-size:1.7cqw;color:#D9D0FF">Lớp 2 · 🔥 5</div>
+          </div>
+          <div class="tap" style="width:24cqw;text-align:center">
+            <div class="bob" style="width:16cqw;height:16cqw;margin:0 auto -1.6cqw;position:relative;z-index:2;animation-delay:-1.3s"><svg style="width:100%;height:100%"><use href="#a-peng"/></svg></div>
+            <div style="height:5cqw;margin:0 1cqw;border-radius:50%;background:radial-gradient(ellipse at 50% 40%,#FFC2E6 0%,#FF6FBE 45%,#C93F8E 100%);box-shadow:0 0 4cqw #FF6FBE,0 1cqw 0 #8E2463"></div>
+            <div style="margin-top:2cqw;background:#FFD54A;color:#3A2600;border-radius:2.4cqw;padding:1cqw 0;font-weight:900;font-size:2.8cqw;box-shadow:0 .8cqw 0 #D99A00">Bé Bin</div>
+            <div style="margin-top:1.2cqw;font-weight:900;font-size:1.7cqw;color:#D9D0FF">Lớp 4 · 🔥 12</div>
+          </div>
+        </div>
+        <svg class="abs bobT" style="left:3cqw;bottom:3cqw;width:13cqw;height:13cqw"><use href="#owl"/></svg>
+      </div>
+
+      <p class="cap" style="margin-top:18px">Nền app (màn menu của bé)</p>
+      <div class="frame" style="background:radial-gradient(90% 90% at 20% 20%,#5E45E6 0%,#3B28A8 60%,#2A1D80 100%);color:#fff">
+        <div class="abs" style="left:15%;top:35%;width:140cqw;height:140cqw;margin:-70cqw 0 0 -70cqw;background:repeating-conic-gradient(rgba(255,255,255,.04) 0 8deg,transparent 8deg 20deg);z-index:-1"></div>
+        <div class="abs pill m-back" style="background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25)">← Quay lại</div>
+        <div class="abs m-owl">
+          <svg class="bob" style="width:19cqw;height:19cqw"><use href="#owl"/></svg>
+          <div class="pill m-streak" style="background:#FF7A45;box-shadow:0 .4cqw 0 #C24E1E">🔥 Chuỗi 5 ngày</div>
+        </div>
+        <div class="abs m-main">
+          <p class="m-hi">Chào Na! Em muốn làm gì? <span style="font-size:2.6cqw">🔊</span></p>
+          <div class="m-cards" style="color:#1F2430">
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .8cqw 0 #3FD9B4"><div class="e">📝</div><div class="h">Kiểm tra bài tập</div><div class="n">Chụp bài em đã làm</div></div>
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .8cqw 0 #FFD54A"><div class="e">🔁</div><div class="h">Ôn tập</div><div class="n">3 câu đang chờ</div></div>
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .8cqw 0 #FF6FBE"><div class="e">📚</div><div class="h">Thêm bài mới</div><div class="n">Chụp bài trong sách</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="side">
+      <div><p class="cap">App icon</p>
+        <div class="home"><div class="icon"><svg viewBox="0 0 100 100"><defs><radialGradient id="purB" cx=".5" cy=".5" r=".7"><stop offset="0" stop-color="#8A6BFF"/><stop offset="1" stop-color="#3B28A8"/></radialGradient></defs><rect width="100" height="100" fill="url(#purB)"/><g fill="#fff" opacity=".1"><path d="M50 50 L40 0 H60Z M50 50 L100 40 V60Z M50 50 L60 100 H40Z M50 50 L0 60 V40Z M50 50 L88 0 H100 V8Z M50 50 L100 92 V100 H88Z M50 50 L12 100 H0 V92Z M50 50 L0 8 V0 H12Z"/></g><use href="#owlHead" x="12" y="10" width="76" height="76"/></svg></div><div class="lbl">Homework Buddy</div></div>
+      </div>
+      <div><p class="cap">Splash</p>
+        <div class="splash" style="background:#4B33C9"><div class="sicon pop"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#7C5CFF"/><use href="#owlHead" x="10" y="6" width="80" height="80"/></svg></div><div class="brand" style="color:#fff">Homework Buddy</div></div>
+      </div>
+      <div class="full">
+        <ul class="notes">
+          <li><b>Nền app:</b> tím đậm có tia sáng rất mờ. Thẻ trắng có viền dưới màu (giống nút game).</li>
+          <li><b>Bục phát sáng</b> mỗi bé một màu. Bấm vào: bạn thú nhảy lên, bục sáng hơn.</li>
+          <li><b>Hợp dark mode</b> luôn, gần gu "dark + playful" của bạn.</li>
+          <li><b>Màn chụp bài, chấm bài:</b> nên đổi sang nền sáng, để chữ và ảnh bài dễ đọc.</li>
+        </ul>
+        <div class="pm"><span class="plus">+ "Ngầu" nhất, giống game</span><span class="plus">+ Bé lớp 4 sẽ thích</span><span class="minus">− Màu mạnh, khác hẳn theme kem hiện tại</span><span class="minus">− Trái với ui-taste "nền không quá đậm màu"</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- =================== C · KHU RỪNG =================== -->
+<section class="dir">
+  <div class="dir-head"><span class="tag" style="background:#34A853">C</span><h2>Khu rừng của bạn Cú</h2></div>
+  <p class="lead">Đồi xanh, cây tròn, bạn Cú ngồi trên cành cây. Các bạn thú ló đầu ra từ sau tấm bảng gỗ có tên em. Gần gũi, ấm áp, giống truyện tranh thiếu nhi.</p>
+  <div class="grid">
+    <div>
+      <p class="cap">Welcome</p>
+      <div class="frame" style="background:linear-gradient(180deg,#CDEEFF 0%,#EAF8FF 45%,#F6FFF0 100%)">
+        <svg class="abs" viewBox="0 0 1316 823" preserveAspectRatio="none" style="inset:0;width:100%;height:100%;z-index:-1">
+          <path d="M0 560 Q200 470 420 540 T860 520 T1316 500 V823 H0Z" fill="#B7E6A5"/>
+          <path d="M0 640 Q260 560 520 630 T1000 610 T1316 620 V823 H0Z" fill="#8CD67E"/>
+          <path d="M0 730 Q300 670 640 720 T1316 700 V823 H0Z" fill="#6CC26A"/>
+          <g><rect x="1140" y="300" width="26" height="260" rx="10" fill="#9A6B45"/><circle cx="1153" cy="290" r="95" fill="#5DBB6B"/><circle cx="1100" cy="330" r="60" fill="#4FAE5E"/><circle cx="1210" cy="320" r="62" fill="#6FCB7B"/></g>
+          <g><rect x="110" y="300" width="30" height="300" rx="12" fill="#9A6B45"/><rect x="130" y="360" width="140" height="18" rx="9" fill="#9A6B45"/><circle cx="125" cy="270" r="110" fill="#5DBB6B"/><circle cx="60" cy="320" r="62" fill="#4FAE5E"/><circle cx="200" cy="250" r="70" fill="#6FCB7B"/></g>
+          <g fill="#FFD25E"><circle cx="330" cy="700" r="9"/><circle cx="980" cy="690" r="9"/></g><g fill="#FF9DB0"><circle cx="560" cy="760" r="9"/><circle cx="1240" cy="740" r="9"/></g>
+        </svg>
+        <svg class="abs bobT" style="left:13cqw;top:14.5cqw;width:11cqw;height:11cqw"><use href="#owl"/></svg>
+        <div class="abs" style="left:26cqw;top:8cqw;background:#fff;border-radius:3cqw 3cqw 3cqw .6cqw;padding:1.2cqw 2.4cqw;box-shadow:0 .5cqw 0 #D5EBD0">
+          <p class="t1" style="font-size:3.4cqw;text-align:left">Chào các em! Ai đến rồi nhỉ?</p>
+        </div>
+        <div class="abs" style="left:0;right:0;bottom:5%;display:flex;justify-content:center;gap:8cqw;padding-left:6cqw">
+          <div class="tap" style="width:24cqw;text-align:center">
+            <div class="sway" style="width:13cqw;height:13cqw;margin:0 auto -4cqw;position:relative;z-index:1"><svg style="width:100%;height:100%"><use href="#a-panda"/></svg></div>
+            <div style="position:relative;z-index:2;background:linear-gradient(180deg,#D9A26C,#C48A55);border-radius:2.4cqw;padding:1.6cqw 0 1.3cqw;box-shadow:0 .8cqw 0 #8E5E35;color:#3B230F">
+              <div style="font-weight:900;font-size:3cqw">Bé Na</div>
+              <div style="font-weight:800;font-size:1.6cqw;opacity:.8">Lớp 2 · 🔥 5 ngày</div>
+            </div>
+            <div style="display:flex;justify-content:space-around;padding:0 5cqw"><span style="width:1.6cqw;height:4cqw;background:#8E5E35;border-radius:0 0 .6cqw .6cqw"></span><span style="width:1.6cqw;height:4cqw;background:#8E5E35;border-radius:0 0 .6cqw .6cqw"></span></div>
+          </div>
+          <div class="tap" style="width:24cqw;text-align:center">
+            <div class="sway" style="width:13cqw;height:13cqw;margin:0 auto -4cqw;position:relative;z-index:1;animation-delay:-1.4s"><svg style="width:100%;height:100%"><use href="#a-bunny"/></svg></div>
+            <div style="position:relative;z-index:2;background:linear-gradient(180deg,#D9A26C,#C48A55);border-radius:2.4cqw;padding:1.6cqw 0 1.3cqw;box-shadow:0 .8cqw 0 #8E5E35;color:#3B230F">
+              <div style="font-weight:900;font-size:3cqw">Bé Bin</div>
+              <div style="font-weight:800;font-size:1.6cqw;opacity:.8">Lớp 4 · 🔥 12 ngày</div>
+            </div>
+            <div style="display:flex;justify-content:space-around;padding:0 5cqw"><span style="width:1.6cqw;height:4cqw;background:#8E5E35;border-radius:0 0 .6cqw .6cqw"></span><span style="width:1.6cqw;height:4cqw;background:#8E5E35;border-radius:0 0 .6cqw .6cqw"></span></div>
+          </div>
+        </div>
+      </div>
+
+      <p class="cap" style="margin-top:18px">Nền app (màn menu của bé)</p>
+      <div class="frame" style="background:linear-gradient(180deg,#E3F5FF 0%,#F7FCF2 60%)">
+        <svg class="abs" viewBox="0 0 1316 823" preserveAspectRatio="none" style="inset:0;width:100%;height:100%;z-index:-1">
+          <path d="M0 700 Q260 640 520 690 T1000 680 T1316 670 V823 H0Z" fill="#CDEFC0"/>
+          <path d="M0 770 Q300 720 640 760 T1316 745 V823 H0Z" fill="#A9E09A"/>
+        </svg>
+        <div class="abs pill m-back" style="background:#fff;box-shadow:0 .4cqw 0 #D5EBD0">← Quay lại</div>
+        <div class="abs m-owl">
+          <svg class="bob" style="width:19cqw;height:19cqw"><use href="#owl"/></svg>
+          <div class="pill m-streak" style="background:#fff;box-shadow:0 .4cqw 0 #E8D2B8;color:#E2551C">🔥 Chuỗi 5 ngày</div>
+        </div>
+        <div class="abs m-main">
+          <p class="m-hi">Chào Na! Em muốn làm gì? <span style="font-size:2.6cqw">🔊</span></p>
+          <div class="m-cards">
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .7cqw 0 #BFD9FF"><div class="e">📝</div><div class="h">Kiểm tra bài tập</div><div class="n">Chụp bài em đã làm</div></div>
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .7cqw 0 #B9E5B0"><div class="e">🔁</div><div class="h">Ôn tập</div><div class="n">3 câu đang chờ</div></div>
+            <div class="m-card tap" style="background:#fff;box-shadow:0 .7cqw 0 #F2D3A8"><div class="e">📚</div><div class="h">Thêm bài mới</div><div class="n">Chụp bài trong sách</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="side">
+      <div><p class="cap">App icon</p>
+        <div class="home"><div class="icon"><svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#8CD67E"/><circle cx="50" cy="118" r="62" fill="#5DBB6B"/><circle cx="18" cy="18" r="10" fill="#B7E6A5"/><circle cx="84" cy="22" r="7" fill="#B7E6A5"/><use href="#owlHead" x="13" y="10" width="74" height="74"/></svg></div><div class="lbl">Homework Buddy</div></div>
+      </div>
+      <div><p class="cap">Splash</p>
+        <div class="splash" style="background:#8CD67E"><div class="sicon pop"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#B7E6A5"/><use href="#owlHead" x="10" y="6" width="80" height="80"/></svg></div><div class="brand" style="color:#24572C">Homework Buddy</div></div>
+      </div>
+      <div class="full">
+        <ul class="notes">
+          <li><b>Nền app:</b> trời xanh nhạt + đồi cỏ thấp ở dưới. Phần giữa trống cho nội dung.</li>
+          <li><b>Bạn thú đung đưa</b> nhẹ sau tấm bảng gỗ. Bấm vào: bạn thú nhảy ra chào.</li>
+          <li><b>Có thể đổi theo giờ:</b> sáng (trời xanh), tối (trời cam tím, có đom đóm).</li>
+          <li><b>Màn chụp bài:</b> chỉ giữ đồi cỏ rất thấp, hoặc nền trơn.</li>
+        </ul>
+        <div class="pm"><span class="plus">+ Ấm áp, giống truyện tranh</span><span class="plus">+ Bạn Cú "có nhà" — hợp với nhân vật</span><span class="minus">− Ít "ngầu" hơn B cho bé lớp 4</span><span class="minus">− Nền xanh lá: ui-taste từng chê nền xanh nhạt</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- =================== AVATAR PICKER =================== -->
+<section class="dir">
+  <div class="dir-head"><span class="tag" style="background:#FFB020">★</span><h2>Bé tự chọn bạn đồng hành (dùng cho cả 3 hướng)</h2></div>
+  <p class="lead">Lần đầu vào (hoặc giữ lâu vào ảnh của mình), bé chọn một bạn thú và một màu. Bạn thú này hiện ở màn welcome và góc màn hình menu.</p>
+  <div class="grid">
+    <div>
+      <div class="frame" style="background:linear-gradient(180deg,#9AD3FF 0%,#FFF8EF 70%)">
+        <div class="abs" style="inset:5% 8%;background:#fff;border-radius:4cqw;box-shadow:0 1cqw 3cqw rgba(30,60,100,.15);padding:3cqw 4cqw">
+          <div style="display:flex;align-items:center;gap:2cqw;margin-bottom:2.4cqw">
+            <svg class="bobT" style="width:8cqw;height:8cqw"><use href="#owl"/></svg>
+            <div><p class="t1" style="text-align:left;font-size:3.4cqw">Em thích bạn nào nhất?</p><p class="t2" style="text-align:left;color:#5B6273;font-size:1.7cqw">Bạn ấy sẽ đi học cùng em mỗi ngày</p></div>
+          </div>
+          <div class="av-grid">
+            <div class="av tap" style="background:#FFE7A8"><svg><use href="#a-cat"/></svg></div>
+            <div class="av tap" style="background:#FFE1EA"><svg><use href="#a-bunny"/></svg></div>
+            <div class="av tap sel" style="background:#C9F2D3"><svg><use href="#a-dino"/></svg></div>
+            <div class="av tap" style="background:#E8E8EE"><svg><use href="#a-panda"/></svg></div>
+            <div class="av tap" style="background:#FFDCC8"><svg><use href="#a-fox"/></svg></div>
+            <div class="av tap" style="background:#D6E4FF"><svg><use href="#a-peng"/></svg></div>
+          </div>
+          <div style="display:flex;align-items:center;gap:2cqw;margin-top:3cqw">
+            <span style="font-weight:900;font-size:2cqw">Màu của em:</span>
+            <span class="sw tap" style="background:#3FA0FF"></span><span class="sw tap sel" style="background:#34C77B"></span><span class="sw tap" style="background:#FF7A45"></span><span class="sw tap" style="background:#FF6FBE"></span><span class="sw tap" style="background:#8A6BFF"></span><span class="sw tap" style="background:#FFC23D"></span>
+            <span class="pill tap" style="margin-left:auto;background:#34C77B;color:#fff;font-size:2.4cqw;padding:1.2cqw 4cqw;box-shadow:0 .7cqw 0 #1F9A57">Xong! ✓</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <ul class="notes">
+        <li><b>6 bạn thú:</b> mèo, thỏ, khủng long, gấu trúc, cáo, cánh cụt. Thêm sau được.</li>
+        <li><b>Chọn bằng hình,</b> không cần đọc. Bạn Cú đọc câu hỏi bằng 🔊.</li>
+        <li><b>Cần đổi dữ liệu:</b> thêm <code>avatar</code> + <code>color</code> vào hồ sơ bé. Hồ sơ có sync lên server, nên phải sửa <code>server/CONTRACT.md</code> và bảng trên server.</li>
+        <li><b>Trên web,</b> anh/chị có thể xem (hoặc đổi) bạn thú của em.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+</div>
+
+<footer>
+  <h3>Dùng chung cho cả 3 hướng</h3>
+  <ul>
+    <li>Icon theo chuẩn adaptive icon (2 lớp: nền + bạn Cú), có bản 1 màu (monochrome) cho Android 13+.</li>
+    <li>Splash theo SplashScreen API của Android 12+: bạn Cú nảy nhẹ khoảng 0,5 giây rồi vào app.</li>
+    <li>Nền vẽ bằng code (Compose Canvas), giống cách vẽ bạn Cú. Không cần file ảnh lớn.</li>
+    <li>Tôn trọng cài đặt "Tắt hiệu ứng" của máy: mây, tia sáng, bạn thú đứng yên.</li>
+  </ul>
+</footer>
+</body>
+</html>

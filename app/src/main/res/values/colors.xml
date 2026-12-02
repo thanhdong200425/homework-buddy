@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The same sky colors as ui/theme/Sky.kt. -->
+    <color name="splash_sky">#FF6CC1FF</color>
+    <color name="sky_soft">#FFFFF9F0</color>
+</resources>

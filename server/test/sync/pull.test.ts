@@ -175,6 +175,21 @@ describe("GET /sync/pull", () => {
     ]);
   });
 
+  it("profile.look (CONTRACT.md §20): the tablet that chose skips its own PROFILE_LOOK_SET; another tablet gets it", async () => {
+    const look = await applyDecision(
+      testDeps(db, env),
+      { kind: "profile.look", decisionId: uuid(85), profileId: "p1", animal: "MONKEY", color: "ORANGE" },
+      DEVICE_ID,
+    );
+    expect(look.kind).toBe("applied");
+    expect((await pullOk(0)).changes).toEqual([]);
+    const other = mountForTest(syncRoutes, "/api/device", { db, device: { id: "other-device", name: "Tab 2" }, now: () => NOW });
+    const res = await other.request("/api/device/sync/pull?after=0", { method: "GET" }, env, fakeCtx().ctx);
+    expect(PullAnswer.parse(await res.json()).changes.map((c) => c.change)).toEqual([
+      { kind: "PROFILE_LOOK_SET", profileId: "p1", animal: "MONKEY", color: "ORANGE" },
+    ]);
+  });
+
   describe("review queue (CONTRACT.md §17)", () => {
     async function seedItems() {
       await db.insert(s.lessons).values({

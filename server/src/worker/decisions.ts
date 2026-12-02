@@ -1,5 +1,5 @@
 // OWNER: server-sync. Every decision (web and tablet) goes through applyDecision (CONTRACT.md §7):
-// the parent's decisions, and reward.use from the child on the tablet (§15).
+// the parent's decisions, and reward.use (§15) and profile.look (§20) from the child on the tablet.
 // - Idempotent: a decisionId that is already in change_feed gets the same answer again.
 // - First wins: one conditional UPDATE per kind. 0 rows → already_decided with the winning change.
 // - The change_feed row is written in the same transaction as the change. After the commit, the KV
@@ -138,6 +138,8 @@ export async function applyDecision(deps: Deps, decision: Decision, source: stri
       return decideHelp(deps, d, source);
     case "profile.update":
       return updateProfile(deps, d, source);
+    case "profile.look":
+      return setProfileLook(deps, d, source);
     case "pin.set":
       return setPin(deps, d, source);
     case "reward.use":
@@ -584,6 +586,7 @@ function graded(answer: string, math: MathItem | null, correct: boolean, message
 // ---------------------------------------------------------------------------------------------
 
 type ProfileDecision = Extract<Decision, { kind: "profile.update" }>;
+type ProfileLookDecision = Extract<Decision, { kind: "profile.look" }>;
 type PinDecision = Extract<Decision, { kind: "pin.set" }>;
 
 /** No first-wins: the last edit wins. */
@@ -597,6 +600,27 @@ async function updateProfile(deps: Deps, d: ProfileDecision, source: string): Pr
       .returning({ id: profiles.id });
     if (!row) return null;
     const change: Change = { kind: "PROFILE_UPDATED", profileId: d.profileId, nickname: d.nickname, grade: d.grade };
+    return writeFeed(tx, { decisionId: d.decisionId, targetId: d.profileId, source, change, now });
+  });
+  if (!entry) return { kind: "not_found" };
+  await publishHead(deps.env, entry.seq);
+  return applied(entry);
+}
+
+/**
+ * The child's friend and color (CONTRACT.md §20). No first-wins: the last choice wins.
+ * It writes only animal + color, so it never resets a nickname edit from the web.
+ */
+async function setProfileLook(deps: Deps, d: ProfileLookDecision, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const entry = await deps.db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(profiles)
+      .set({ animal: d.animal, color: d.color, updatedAt: now })
+      .where(eq(profiles.id, d.profileId))
+      .returning({ id: profiles.id });
+    if (!row) return null;
+    const change: Change = { kind: "PROFILE_LOOK_SET", profileId: d.profileId, animal: d.animal, color: d.color };
     return writeFeed(tx, { decisionId: d.decisionId, targetId: d.profileId, source, change, now });
   });
   if (!entry) return { kind: "not_found" };
@@ -716,7 +740,7 @@ export async function writeFeed(
     .onConflictDoNothing({ target: changeFeed.decisionId })
     .returning({ seq: changeFeed.seq });
   if (row) return { seq: row.seq, decisionId: f.decisionId, change: f.change };
-  // The same decisionId was written at the same moment by a retry (profile.update / pin.set only).
+  // The same decisionId was written at the same moment by a retry (profile.update / profile.look / pin.set only).
   const existing = await feedEntry(tx, f.decisionId);
   if (!existing) throw new Error("change_feed insert failed");
   return existing;

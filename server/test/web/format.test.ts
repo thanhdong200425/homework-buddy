@@ -6,6 +6,7 @@ import {
   formatUsdPrecise,
   formatVnd,
   formatWhen,
+  friendEmoji,
   groupThousands,
   mathLine,
   originText,
@@ -16,6 +17,13 @@ import {
 } from "../../src/web/format";
 
 describe("format helpers", () => {
+  it("friendEmoji: one emoji per zodiac friend (CONTRACT.md §20), null when the child has no friend yet", () => {
+    expect(friendEmoji("TIGER")).toBe("🐯");
+    expect(friendEmoji("CAT")).toBe("🐱");
+    expect(friendEmoji("PIG")).toBe("🐷");
+    expect(friendEmoji(null)).toBeNull();
+  });
+
   it("shows times in Vietnam time (UTC+7)", () => {
     const now = new Date("2026-11-12T10:00:00.000Z");
     expect(formatTimeDate("2026-11-12T02:05:00.000Z", now)).toBe("09:05 12/11");

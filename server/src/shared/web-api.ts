@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import {
+  Animal,
   AnswerSource,
   AppEventKind,
   AttemptSource,
@@ -12,6 +13,7 @@ import {
   HelpReason,
   HelpStatus,
   ImageQuality,
+  KidColor,
   LessonStatus,
   MathItem,
   Outcome,
@@ -46,6 +48,12 @@ export const KidCard = z.object({
   profileId: z.string(),
   nickname: z.string(),
   grade: z.number().int(),
+  /**
+   * The child's friend and color, picked on the tablet (CONTRACT.md §20). Both null = no friend yet.
+   * Missing (an older answer) = null.
+   */
+  animal: Animal.nullable().default(null),
+  color: KidColor.nullable().default(null),
   streakDays: z.number().int(),
   doneToday: z.boolean(),
   lastSessionAt: Iso.nullable(),
@@ -444,7 +452,16 @@ export const WebHelpExplain = z.object({
 
 /** GET /api/web/profiles */
 export const ProfileList = z.object({
-  profiles: z.array(z.object({ id: z.string(), nickname: z.string(), grade: z.number().int() })),
+  profiles: z.array(
+    z.object({
+      id: z.string(),
+      nickname: z.string(),
+      grade: z.number().int(),
+      /** CONTRACT.md §20: view only on the web. Both null = no friend yet. Missing = null. */
+      animal: Animal.nullable().default(null),
+      color: KidColor.nullable().default(null),
+    }),
+  ),
 });
 /** PATCH /api/web/profiles/:id → DecisionAnswer */
 export const WebProfileUpdate = z.object({

@@ -15,6 +15,8 @@ const OVERVIEW = {
       profileId: "p1",
       nickname: "Bé lớp 2",
       grade: 2,
+      animal: "TIGER",
+      color: "ORANGE",
       streakDays: 5,
       doneToday: true,
       lastSessionAt: minutesAgo(30),
@@ -25,6 +27,8 @@ const OVERVIEW = {
       profileId: "p2",
       nickname: "Bé lớp 4",
       grade: 4,
+      animal: null,
+      color: null,
       streakDays: 0,
       doneToday: false,
       lastSessionAt: null,
@@ -52,7 +56,11 @@ describe("overview page", () => {
     expect(first.getByRole("link", { name: "1 câu cần anh/chị" }).getAttribute("href")).toBe("/help");
     expect(first.getByRole("link", { name: /Bé lớp 2/ }).getAttribute("href")).toBe("/kids/p1");
 
+    // CONTRACT.md §20: the friend next to the nickname; the heading name stays the nickname.
+    expect(first.getByRole("heading", { name: "Bé lớp 2" }).textContent).toBe("🐯 Bé lớp 2");
+
     const second = within(screen.getByRole("article", { name: "Bé lớp 4" }));
+    expect(second.getByRole("heading", { name: "Bé lớp 4" }).textContent).toBe("Bé lớp 4"); // no friend yet: nothing
     expect(second.getByText("Hôm nay chưa học")).toBeTruthy();
     expect(second.getByText("Chưa có buổi học nào")).toBeTruthy();
     expect(second.getByText("Chưa có chuỗi ngày học")).toBeTruthy();

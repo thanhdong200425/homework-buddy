@@ -256,6 +256,24 @@ describe("POST /sync/push", () => {
     expect(row).toMatchObject({ nickname: "Bin", grade: 2 });
   });
 
+  it("profiles from Room v9 (animal + color keys, CONTRACT.md §20): new row inserted with no look; a pushed look never changes a row", async () => {
+    const first = [U("profiles", room.profile("p1", { nickname: "Bin", grade: 2, animal: null, color: null }), 1)];
+    expect(await acked(first)).toEqual(keys(first));
+    const [row] = await db.select().from(s.profiles);
+    expect(row).toMatchObject({ id: "p1", nickname: "Bin", grade: 2, animal: null, color: null });
+
+    // Only the profile.look decision sets the look: a row push with a look is acked and ignored.
+    const later = [U("profiles", room.profile("p1", { nickname: "Bin", grade: 2, animal: "TIGER", color: "BLUE" }), 2)];
+    expect(await acked(later)).toEqual(keys(later));
+    const newRow = [U("profiles", room.profile("p2", { nickname: "Na", grade: 4, animal: "CAT", color: "PINK" }), 3)];
+    expect(await acked(newRow)).toEqual(keys(newRow));
+    const rows = await db.select().from(s.profiles).orderBy(s.profiles.id);
+    expect(rows.map((r) => [r.id, r.animal, r.color])).toEqual([
+      ["p1", null, null],
+      ["p2", null, null],
+    ]);
+  });
+
   it("lesson_pages: page_order is the tablet rowid, insert only, deletes ignored", async () => {
     await acked([U("lesson_pages", room.page("lp2", "l1", 12), 1), U("lesson_pages", room.page("lp1", "l1", 11), 2)]);
     await acked([U("lesson_pages", room.page("lp1", "l1", 99), 3), D("lesson_pages", "lp2", 4)]);

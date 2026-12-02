@@ -43,6 +43,7 @@ import com.dong.homeworkbuddy.feature.help.HelpRepository
 import com.dong.homeworkbuddy.feature.help.ParentDataSource
 import com.dong.homeworkbuddy.feature.help.RoomHelpRepository
 import com.dong.homeworkbuddy.feature.help.RoomParentDataSource
+import com.dong.homeworkbuddy.feature.look.LookViewModel
 import com.dong.homeworkbuddy.feature.parent.ParentSync
 import com.dong.homeworkbuddy.feature.parent.ParentViewModel
 import com.dong.homeworkbuddy.feature.parent.PinStore
@@ -180,6 +181,14 @@ class AppContainer(private val context: Context) {
     fun rewardsViewModel(profileId: String) = RewardsViewModel(
         profileId = profileId,
         repo = rewardRepository,
+        decisions = syncApi,
+        changes = pullApplier,
+    )
+
+    /** "Xong!" sends the profile.look decision first (CONTRACT.md §20). The answer is applied like a pull. */
+    fun lookViewModel(profileId: String) = LookViewModel(
+        profileId = profileId,
+        loadProfile = { lessonRepository.profile(it) },
         decisions = syncApi,
         changes = pullApplier,
     )

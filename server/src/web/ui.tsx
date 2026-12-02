@@ -7,6 +7,8 @@ import { Link } from "react-router";
 import { api } from "./api";
 import type { ApiError } from "./api";
 import type { Loaded } from "./hooks";
+import type { Animal } from "../shared/api";
+import { friendEmoji } from "./format";
 
 // ---------- Errors ----------
 
@@ -125,6 +127,20 @@ export function Info({ label, children }: { label: string; children: ReactNode }
       <dt>{label}</dt>
       <dd>{children}</dd>
     </div>
+  );
+}
+
+/**
+ * The child's friend next to the nickname (CONTRACT.md §20, view only). Nothing when the child has no
+ * friend yet. aria-hidden: the nickname alone stays the name of the heading.
+ */
+export function Friend({ animal }: { animal: Animal | null }) {
+  const emoji = friendEmoji(animal);
+  if (emoji === null) return null;
+  return (
+    <span className="kid-friend" aria-hidden="true">
+      {emoji}{" "}
+    </span>
   );
 }
 

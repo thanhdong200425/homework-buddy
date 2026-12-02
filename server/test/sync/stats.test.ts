@@ -265,8 +265,8 @@ describe("session list and overview", () => {
   it("overview numbers per child", async () => {
     const rows = await overviewRows(db);
     expect(rows).toEqual([
-      { id: "p1", nickname: "Bin", grade: 2, last_session_at: vn("2026-11-11T20:00:00").toISOString(), pending_lessons: 1, open_help: 2 },
-      { id: "p2", nickname: "Na", grade: 4, last_session_at: vn("2026-11-10T09:00:00").toISOString(), pending_lessons: 0, open_help: 0 },
+      { id: "p1", nickname: "Bin", grade: 2, animal: null, color: null, last_session_at: vn("2026-11-11T20:00:00").toISOString(), pending_lessons: 1, open_help: 2 },
+      { id: "p2", nickname: "Na", grade: 4, animal: null, color: null, last_session_at: vn("2026-11-10T09:00:00").toISOString(), pending_lessons: 0, open_help: 0 },
     ]);
   });
 

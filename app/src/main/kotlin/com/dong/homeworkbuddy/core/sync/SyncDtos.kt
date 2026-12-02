@@ -5,6 +5,8 @@ package com.dong.homeworkbuddy.core.sync
 import com.dong.homeworkbuddy.core.ai.MathItem
 import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.data.entities.KidAnimal
+import com.dong.homeworkbuddy.core.data.entities.KidColor
 import com.dong.homeworkbuddy.feature.check.Outcome
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -181,6 +183,11 @@ sealed interface Change {
     @SerialName("PROFILE_UPDATED")
     data class ProfileUpdated(val profileId: String, val nickname: String, val grade: Int) : Change
 
+    /** The child picked a friend and a color (server/CONTRACT.md §20). */
+    @Serializable
+    @SerialName("PROFILE_LOOK_SET")
+    data class ProfileLookSet(val profileId: String, val animal: KidAnimal, val color: KidColor) : Change
+
     /** [salt] and [hash] are null after this tablet pulled past it once. */
     @Serializable
     @SerialName("PIN_SET")
@@ -308,6 +315,16 @@ sealed interface Decision {
         val grade: Int,
     ) : Decision
 
+    /** The child picked a friend and a color. Tablet only; the last one wins (server/CONTRACT.md §20). */
+    @Serializable
+    @SerialName("profile.look")
+    data class ProfileLook(
+        override val decisionId: String,
+        val profileId: String,
+        val animal: KidAnimal,
+        val color: KidColor,
+    ) : Decision
+
     /** The child uses an earned reward. First use wins (server/CONTRACT.md §15). */
     @Serializable
     @SerialName("reward.use")
@@ -332,7 +349,14 @@ data class AlreadyDecidedBody(val code: String, val message: String, val winner:
 // ---------- Bootstrap ----------
 
 @Serializable
-data class BootstrapProfile(val id: String, val nickname: String, val grade: Int)
+data class BootstrapProfile(
+    val id: String,
+    val nickname: String,
+    val grade: Int,
+    /** Null when the child has no look yet, or the server is older than §20. */
+    val animal: KidAnimal? = null,
+    val color: KidColor? = null,
+)
 
 /** A READY lesson. */
 @Serializable

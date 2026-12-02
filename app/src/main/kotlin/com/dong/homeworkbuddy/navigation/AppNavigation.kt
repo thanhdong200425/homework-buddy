@@ -1,11 +1,13 @@
 package com.dong.homeworkbuddy.navigation
 
 import android.util.Log
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -13,8 +15,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
@@ -32,6 +36,8 @@ import com.dong.homeworkbuddy.feature.profile.KidMenuScreen
 import com.dong.homeworkbuddy.feature.profile.ProfileChooserScreen
 import com.dong.homeworkbuddy.feature.review.ReviewAvailability
 import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
+import com.dong.homeworkbuddy.ui.theme.SkyBackground
+import com.dong.homeworkbuddy.ui.theme.SkyStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -77,6 +83,10 @@ data class AddLesson(val profileId: String) : NavKey
 @Serializable
 data class Rewards(val profileId: String) : NavKey
 
+/** The friend picker (server/CONTRACT.md §20). Opened from KidMenu. */
+@Serializable
+data class LookPicker(val profileId: String) : NavKey
+
 /** Parent mode (PIN, help requests, profiles, AI log). Opened by holding the title on Home. */
 @Serializable
 data object ParentMode : NavKey
@@ -114,6 +124,7 @@ data object AiTest : NavKey
  * @param review builds ReviewViewModel and calls ReviewScreen. `subject` null = all subjects.
  * @param addLesson builds AddLessonViewModel and calls AddLessonScreen.
  * @param rewards builds RewardsViewModel and calls RewardsScreen.
+ * @param lookPicker builds LookViewModel and calls LookPickerScreen. Calls onExit after a saved choice too.
  * @param parentMode builds ParentViewModel and calls ParentModeScreen.
  */
 @Composable
@@ -134,6 +145,7 @@ fun AppNavigation(
     review: @Composable (profileId: String, subject: Subject?, onExit: () -> Unit) -> Unit,
     addLesson: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     rewards: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
+    lookPicker: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     parentMode: @Composable (onClose: () -> Unit) -> Unit,
     aiTest: @Composable (onBack: () -> Unit) -> Unit,
 ) {
@@ -167,8 +179,21 @@ fun AppNavigation(
     // markRewardsSeen has saved it and KidMenu has loaded again. Lives as long as AppNavigation, so the
     // popup does not show the same rewards again when KidMenu comes back on top with the old cached info.
     val closedRewardPopups = remember { mutableStateMapOf<String, Set<String>>() }
+    // Children whose picker already opened by itself (no friend yet). Only once per app run, so Back from the
+    // picker does not open it again at once.
+    // rememberSaveable: the back stack is saved too, so after Android kills and restores the app the picker
+    // must not open a second time.
+    var autoOpenedLook by rememberSaveable { mutableStateOf(emptySet<String>()) }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    // The sky behind every child screen (docs/design/icon-splash-welcome-ideas-v2.html, direction A).
+    // The screens themselves have no background. Parent mode draws its own solid background.
+    val skyStyle = when (backStack.lastOrNull()) {
+        Home -> SkyStyle.FULL
+        is KidMenu, is LookPicker -> SkyStyle.MENU
+        else -> SkyStyle.SOFT
+    }
+    Crossfade(skyStyle, label = "sky") { SkyBackground(it) }
+    Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
         NavDisplay(
             backStack = backStack,
             modifier = Modifier.safeDrawingPadding(),
@@ -194,8 +219,16 @@ fun AppNavigation(
                             )
                         }
                     }
+                    // The streak pill of each child. A child whose streak fails to load shows no pill.
+                    val homeStreaks by produceState(initialValue = streaks.toMap(), profiles) {
+                        val loaded = profiles.orEmpty().mapNotNull { profile ->
+                            loadBonusOrNull("streak", currentLoadStreak, profile.id)?.let { profile.id to it }
+                        }
+                        value = loaded.toMap()
+                    }
                     ProfileChooserScreen(
                         profiles = profiles,
+                        streaks = homeStreaks,
                         waitingForServer = waitingForServer && profiles == null,
                         onPick = { profile ->
                             if (!picking && backStack.lastOrNull() == Home) {
@@ -310,6 +343,14 @@ fun AppNavigation(
                             })
                         }
                     }
+                    // No friend yet: the picker opens by itself, once per app run (CONTRACT.md §20.1).
+                    LaunchedEffect(profile, onTop) {
+                        val current = profile
+                        if (onTop && current != null && current.look == null && key.profileId !in autoOpenedLook) {
+                            autoOpenedLook = autoOpenedLook + key.profileId
+                            backStack.add(LookPicker(key.profileId))
+                        }
+                    }
                     val closed = closedRewardPopups[key.profileId].orEmpty()
                     val rewards = loadedRewards?.withoutClosed(closed)
                     // Each choice checks that KidMenu is still on top, so a double tap opens only one screen.
@@ -347,7 +388,15 @@ fun AppNavigation(
                             scope.launch { markRewardsSeenQuietly(currentMarkRewardsSeen, shown) }
                         },
                         onBack = { if (backStack.lastOrNull() == key) backStack.removeLastOrNull() },
+                        onChangeLook = {
+                            if (backStack.lastOrNull() == key) backStack.add(LookPicker(key.profileId))
+                        },
                     )
+                }
+                entry<LookPicker> { key ->
+                    lookPicker(key.profileId) {
+                        if (backStack.lastOrNull() == key) backStack.removeLastOrNull()
+                    }
                 }
                 entry<AiNotice> { key ->
                     AiNoticeScreen(

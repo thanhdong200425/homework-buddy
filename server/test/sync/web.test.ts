@@ -157,6 +157,8 @@ describe("web GET routes answer the web-api.ts shapes", () => {
         profileId: "p1",
         nickname: "Bin",
         grade: 2,
+        animal: null,
+        color: null,
         streakDays: 1,
         doneToday: true,
         lastSessionAt: "2026-11-12T02:00:00.000Z",
@@ -182,7 +184,7 @@ describe("web GET routes answer the web-api.ts shapes", () => {
     expect(events.events).toEqual([
       { id: "e1", profileId: "p1", kind: "NETWORK", detail: "SocketTimeoutException", appVersion: "2.0.0", at: "2026-11-12T02:00:00.000Z" },
     ]);
-    expect(await getAs("/profiles", ProfileList)).toEqual({ profiles: [{ id: "p1", nickname: "Bin", grade: 2 }] });
+    expect(await getAs("/profiles", ProfileList)).toEqual({ profiles: [{ id: "p1", nickname: "Bin", grade: 2, animal: null, color: null }] });
     expect(await getAs("/devices", DeviceList)).toEqual({ devices: [deviceInfo] });
   });
 

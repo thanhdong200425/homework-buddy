@@ -129,6 +129,8 @@ class FakeDecisionSender(private val now: () -> Instant) : DecisionSender {
             is Decision.ProfileUpdate -> Change.ProfileUpdated(decision.profileId, decision.nickname, decision.grade)
 
             is Decision.RewardUse -> Change.RewardUsed(decision.grantId, at)
+
+            is Decision.ProfileLook -> Change.ProfileLookSet(decision.profileId, decision.animal, decision.color)
         }
     }
 
@@ -186,7 +188,9 @@ class FakeChangeSink(
 
             is Change.ProfileUpdated -> check.updateProfile(KidProfile(change.profileId, change.nickname, change.grade))
 
+            // Parent mode does not show the child's look. LookViewModelTest has its own sink.
             // Parent mode does not show rewards. RewardsViewModelTest has its own sink.
+            is Change.ProfileLookSet,
             is Change.PinSet,
             is Change.RewardEarned,
             is Change.RewardUsed,

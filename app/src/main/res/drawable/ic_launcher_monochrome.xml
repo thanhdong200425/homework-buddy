@@ -1,0 +1,31 @@
+<!-- Made by tools/art/make_art.py. Do not edit by hand. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.68" android:scaleY="0.68" android:translateX="20" android:translateY="15.5">
+        <path
+            android:pathData="M16,62 a34,30 0 1,0 68,0 a34,30 0 1,0 -68,0 Z M24.5,60 a11.5,11.5 0 1,0 23,0 a11.5,11.5 0 1,0 -23,0 Z M52.5,60 a11.5,11.5 0 1,0 23,0 a11.5,11.5 0 1,0 -23,0 Z"
+            android:fillColor="#000000"
+            android:fillType="evenOdd" />
+        <path
+            android:pathData="M31.5,61 a6.5,6.5 0 1,0 13,0 a6.5,6.5 0 1,0 -13,0 Z"
+            android:fillColor="#000000" />
+        <path
+            android:pathData="M55.5,61 a6.5,6.5 0 1,0 13,0 a6.5,6.5 0 1,0 -13,0 Z"
+            android:fillColor="#000000" />
+        <path
+            android:pathData="M50 16 L88 30 L50 43 L12 30 Z"
+            android:fillColor="#000000" />
+        <path
+            android:pathData="M50 29 Q74 31 79 44"
+            android:strokeColor="#000000"
+            android:strokeWidth="2.4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M76 44 L83 44 L82 52 L77 52 Z"
+            android:fillColor="#000000" />
+    </group>
+</vector>

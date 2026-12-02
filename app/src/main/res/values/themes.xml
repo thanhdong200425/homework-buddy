@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window theme. Compose draws everything else (HomeworkBuddyTheme). -->
+    <style name="Theme.HomeworkBuddy" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/sky_soft</item>
+    </style>
+</resources>

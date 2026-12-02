@@ -1,5 +1,5 @@
 import { eq, sql } from "drizzle-orm";
-import { AlreadyDecidedBody, type Decision, DecisionAnswer, ErrorBody } from "../../src/shared/api";
+import { AlreadyDecidedBody, Decision, DecisionAnswer, ErrorBody } from "../../src/shared/api";
 import { runGrade } from "../../src/worker/ai/tasks";
 import type { Db } from "../../src/worker/db/client";
 import * as s from "../../src/worker/db/schema";
@@ -719,5 +719,92 @@ describe("reward.use (tablet only, CONTRACT.md §15)", () => {
     vi.mocked(messageFor).mockResolvedValueOnce(null);
     await appliedEntry(use(70), DEVICE_ID);
     expect(queueNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("profile.look (tablet only, CONTRACT.md §20)", () => {
+  const tablet = () => mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });
+  const web = () => mountForTest(webRoutes, "/api/web", { db, session: { email: "owner@example.com" }, now: () => NOW });
+  const post = (body: unknown) => tablet().request("/api/device/decisions", jsonInit("POST", body), env, fakeCtx().ctx);
+  const look = (n: number, animal = "TIGER", color = "BLUE", profileId = "p1") => ({
+    kind: "profile.look",
+    decisionId: uuid(n),
+    profileId,
+    animal,
+    color,
+  });
+  const profileRow = async () => (await db.select().from(s.profiles).where(eq(s.profiles.id, "p1")))[0];
+
+  it("writes animal, color, updated_at and a PROFILE_LOOK_SET feed row, then KV head", async () => {
+    const res = await post(look(90));
+    expect(res.status).toBe(200);
+    const answer = DecisionAnswer.parse(await res.json());
+    expect(answer.applied).toBe(true);
+    expect(answer.change?.change).toEqual({ kind: "PROFILE_LOOK_SET", profileId: "p1", animal: "TIGER", color: "BLUE" });
+    expect(await profileRow()).toMatchObject({ nickname: "Bin", grade: 2, animal: "TIGER", color: "BLUE", updatedAt: NOW });
+    const [feed] = await db.select().from(s.changeFeed);
+    expect(feed).toMatchObject({ kind: "PROFILE_LOOK_SET", targetId: "p1", source: DEVICE_ID, decisionId: uuid(90) });
+    expect(env.HB_KV.data.get("head")).toBe(String(answer.change?.seq));
+  });
+
+  it("the last choice wins; the same decisionId again answers the same and writes nothing", async () => {
+    const first = DecisionAnswer.parse(await (await post(look(91, "CAT", "PINK"))).json());
+    const last = DecisionAnswer.parse(await (await post(look(92, "DRAGON", "GREEN"))).json());
+    expect(last.change?.change).toEqual({ kind: "PROFILE_LOOK_SET", profileId: "p1", animal: "DRAGON", color: "GREEN" });
+    expect(await profileRow()).toMatchObject({ animal: "DRAGON", color: "GREEN" });
+
+    const again = await post(look(91, "CAT", "PINK"));
+    expect(again.status).toBe(200);
+    expect(DecisionAnswer.parse(await again.json())).toEqual(first);
+    expect(await profileRow()).toMatchObject({ animal: "DRAGON", color: "GREEN" });
+    expect(await feedCount()).toBe(2);
+  });
+
+  it("profile.look and profile.update never reset each other", async () => {
+    await appliedEntry(look(93) as Decision, DEVICE_ID);
+    await appliedEntry({ kind: "profile.update", decisionId: uuid(94), profileId: "p1", nickname: "Bông", grade: 3 });
+    expect(await profileRow()).toMatchObject({ nickname: "Bông", grade: 3, animal: "TIGER", color: "BLUE" });
+    await appliedEntry(look(95, "PIG", "YELLOW") as Decision, DEVICE_ID);
+    expect(await profileRow()).toMatchObject({ nickname: "Bông", grade: 3, animal: "PIG", color: "YELLOW" });
+  });
+
+  it("an unknown profile is not_found (404), and nothing is written", async () => {
+    expect(await decide(look(96, "OX", "BLUE", "nope") as Decision, DEVICE_ID)).toEqual({ kind: "not_found" });
+    const res = await post(look(97, "OX", "BLUE", "nope"));
+    expect(res.status).toBe(404);
+    expect(ErrorBody.parse(await res.json()).code).toBe("NOT_FOUND");
+    expect(await feedCount()).toBe(0);
+    expect(env.HB_KV.data.size).toBe(0);
+  });
+
+  it("an unknown animal or color, or a missing one, is 400 (zod), and nothing is written", async () => {
+    const bad = [
+      look(98, "RABBIT", "BLUE"), // the Vietnamese zodiac has the cat, not the rabbit
+      look(99, "tiger", "BLUE"),
+      look(100, "TIGER", "RED"),
+      { kind: "profile.look", decisionId: uuid(101), profileId: "p1", animal: "TIGER" },
+      { kind: "profile.look", decisionId: uuid(102), profileId: "p1", animal: null, color: null },
+    ];
+    for (const body of bad) {
+      expect(Decision.safeParse(body).success, JSON.stringify(body)).toBe(false);
+      const res = await post(body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(ErrorBody.parse(await res.json()).code).toBe("INVALID_BODY");
+    }
+    expect(await profileRow()).toMatchObject({ animal: null, color: null });
+    expect(await feedCount()).toBe(0);
+  });
+
+  it("the web cannot send it: PATCH /profiles/:id with a profile.look body is 400, extra look keys are ignored", async () => {
+    const res = await web().request("/api/web/profiles/p1", jsonInit("PATCH", look(103)), env, fakeCtx().ctx);
+    expect(res.status).toBe(400);
+    expect(ErrorBody.parse(await res.json()).code).toBe("INVALID_BODY");
+    expect(await feedCount()).toBe(0);
+
+    // A nickname edit with look keys: only the nickname changes (the web is view only for the look).
+    const edit = { decisionId: uuid(104), nickname: "Bông", grade: 3, animal: "TIGER", color: "BLUE" };
+    const ok = await web().request("/api/web/profiles/p1", jsonInit("PATCH", edit), env, fakeCtx().ctx);
+    expect(DecisionAnswer.parse(await ok.json()).change?.change).toEqual({ kind: "PROFILE_UPDATED", profileId: "p1", nickname: "Bông", grade: 3 });
+    expect(await profileRow()).toMatchObject({ nickname: "Bông", animal: null, color: null });
   });
 });

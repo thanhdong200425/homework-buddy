@@ -11,4 +11,7 @@ data class ProfileEntity(
     val nickname: String,
     // School grade: 2 or 4 for now.
     val grade: Int,
+    // The child's friend and color (server/CONTRACT.md §20). Null until the child picks them.
+    val animal: KidAnimal? = null,
+    val color: KidColor? = null,
 )

@@ -184,6 +184,18 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+/**
+ * v9 (server/CONTRACT.md §20): the child's friend and color.
+ * - Two nullable columns on profiles (ADD COLUMN, no table rebuild).
+ * - The profiles trigger does not change: it queues only new rows, and existing rows keep null.
+ */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE profiles ADD COLUMN animal TEXT")
+        connection.execSQL("ALTER TABLE profiles ADD COLUMN color TEXT")
+    }
+}
+
 private fun reviewItemsTable() = SYNC_TABLES.single { it.name == "review_items" }
 
 /** The 5 v2 sync tables. The SQL is the same as in 4.json. */
@@ -241,4 +253,5 @@ internal val ALL_MIGRATIONS =
         MIGRATION_5_6,
         MIGRATION_6_7,
         MIGRATION_7_8,
+        MIGRATION_8_9,
     )

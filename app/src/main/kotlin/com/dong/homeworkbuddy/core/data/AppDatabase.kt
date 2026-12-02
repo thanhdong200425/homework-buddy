@@ -67,6 +67,7 @@ import java.util.UUID
  * - Version 8 (review variants, server/CONTRACT.md §18) adds review_variants (no sync trigger), the
  *   columns everWrong / bonusDate / retiredByParent, attempt and explain variant ids, and the variants
  *   restore marker. The review_items trigger also fires on everWrong and bonusDate ([MIGRATION_7_8]).
+ * - Version 9 (kid look, server/CONTRACT.md §20) adds profiles.animal and profiles.color ([MIGRATION_8_9]).
  * - Each new version needs a real migration in Migrations.kt and a test in MigrationTest.
  */
 @Database(
@@ -91,7 +92,7 @@ import java.util.UUID
         RewardGrantEntity::class,
         ReviewVariantEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 @ColumnTypeConverters(Converters::class)

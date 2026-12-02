@@ -63,6 +63,12 @@ export const AttemptSource = z.enum(["PHOTO", "KEYPAD"]);
 /** CHOICE: the child tapped one option of a `{chon:...}` English card (CONTRACT.md §19). */
 export const AnswerSource = z.enum(["VOICE", "TYPED", "DONT_KNOW", "CHOICE"]);
 export const AppEventKind = z.enum(["CRASH", "NETWORK", "PHOTO_SAVE", "AI_CLIENT", "OTHER"]);
+/** The child's friend: one of the 12 Vietnamese zodiac animals (CAT, not rabbit). CONTRACT.md §20. */
+export const Animal = z.enum(["RAT", "OX", "TIGER", "CAT", "DRAGON", "SNAKE", "HORSE", "GOAT", "MONKEY", "ROOSTER", "DOG", "PIG"]);
+export type Animal = z.infer<typeof Animal>;
+/** The child's color (CONTRACT.md §20). */
+export const KidColor = z.enum(["BLUE", "GREEN", "ORANGE", "PINK", "PURPLE", "YELLOW"]);
+export type KidColor = z.infer<typeof KidColor>;
 /** REVIEW_VARIANTS: made by the Worker cron, never by the tablet (CONTRACT.md §18). */
 export const AiKind = z.enum([
   "READ",
@@ -303,6 +309,17 @@ export const Decision = z.discriminatedUnion("kind", [
     nickname: z.string().min(1).max(20),
     grade: Grade,
   }),
+  /**
+   * Tablet only (CONTRACT.md §20): the child picks a friend and a color. Last one wins.
+   * A separate kind, so a nickname edit on the web and the child's choice never reset each other.
+   */
+  z.object({
+    kind: z.literal("profile.look"),
+    decisionId: DecisionId,
+    profileId: z.string(),
+    animal: Animal,
+    color: KidColor,
+  }),
   /** Web only. Same algorithm as PinHasher.kt: PBKDF2WithHmacSHA256, 16-byte salt, 32-byte key. */
   z.object({
     kind: z.literal("pin.set"),
@@ -445,6 +462,8 @@ export const Change = z.discriminatedUnion("kind", [
     questionPatch: QuestionPatch.nullable(),
   }),
   z.object({ kind: z.literal("PROFILE_UPDATED"), profileId: z.string(), nickname: z.string(), grade: Grade }),
+  /** The child picked a friend and a color (the profile.look decision, CONTRACT.md §20). */
+  z.object({ kind: z.literal("PROFILE_LOOK_SET"), profileId: z.string(), animal: Animal, color: KidColor }),
   /** salt/hash are removed from the feed after the tablet pulled past it (they become null). */
   z.object({
     kind: z.literal("PIN_SET"),
@@ -558,8 +577,22 @@ export const PullAnswer = z.object({
 });
 export type PullAnswer = z.infer<typeof PullAnswer>;
 
+/**
+ * A profile in the bootstrap answer. animal and color are both null (no friend yet) or both set
+ * (CONTRACT.md §20).
+ */
+export const BootstrapProfile = z.object({
+  id: z.string(),
+  nickname: z.string(),
+  grade: Grade,
+  /** Missing from an older server: read it as null. */
+  animal: Animal.nullable().default(null),
+  color: KidColor.nullable().default(null),
+});
+export type BootstrapProfile = z.infer<typeof BootstrapProfile>;
+
 export const BootstrapAnswer = z.object({
-  profiles: z.array(z.object({ id: z.string(), nickname: z.string(), grade: Grade })),
+  profiles: z.array(BootstrapProfile),
   /** READY lessons only. */
   lessons: z.array(
     z.object({

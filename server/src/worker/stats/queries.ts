@@ -153,6 +153,8 @@ export interface OverviewRow {
   id: string;
   nickname: string;
   grade: number;
+  animal: string | null;
+  color: string | null;
   last_session_at: string | null;
   pending_lessons: number;
   open_help: number;
@@ -163,7 +165,7 @@ export async function overviewRows(db: Db): Promise<OverviewRow[]> {
   return rowsOf<OverviewRow>(
     db,
     sql`
-      SELECT p.id, p.nickname, p.grade,
+      SELECT p.id, p.nickname, p.grade, p.animal, p.color,
         ${iso(sql`GREATEST(
           (SELECT max(c.started_at) FROM check_sessions c WHERE c.profile_id = p.id),
           (SELECT max(r.started_at) FROM review_sessions r WHERE r.profile_id = p.id))`)} AS last_session_at,

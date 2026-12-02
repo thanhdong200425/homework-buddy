@@ -11,9 +11,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -27,6 +29,9 @@ import com.dong.homeworkbuddy.feature.check.CheckFlowViewModel
 import com.dong.homeworkbuddy.feature.check.CheckStep
 import com.dong.homeworkbuddy.feature.debug.AiTestScreen
 import com.dong.homeworkbuddy.feature.debug.AiTestViewModel
+import com.dong.homeworkbuddy.feature.look.LookEvent
+import com.dong.homeworkbuddy.feature.look.LookPickerScreen
+import com.dong.homeworkbuddy.feature.look.LookViewModel
 import com.dong.homeworkbuddy.feature.parent.ParentModeScreen
 import com.dong.homeworkbuddy.feature.parent.ParentViewModel
 import com.dong.homeworkbuddy.feature.review.AddLessonScreen
@@ -100,6 +105,7 @@ class MainActivity : ComponentActivity() {
                     review = { profileId, subject, onExit -> ReviewRoute(container, profileId, subject, onExit) },
                     addLesson = { profileId, onExit -> AddLessonRoute(container, profileId, onExit) },
                     rewards = { profileId, onExit -> RewardsRoute(container, profileId, onExit) },
+                    lookPicker = { profileId, onExit -> LookRoute(container, profileId, onExit) },
                     aiTest = { onBack ->
                         val vm: AiTestViewModel = viewModel { AiTestViewModel(container) }
                         AiTestScreen(viewModel = vm, onBack = onBack)
@@ -201,6 +207,22 @@ private fun RewardsRoute(container: AppContainer, profileId: String, onExit: () 
     val vm: RewardsViewModel = viewModel(key = "rewards-$profileId") { container.rewardsViewModel(profileId) }
     val state by vm.uiState.collectAsStateWithLifecycle()
     RewardsScreen(state = state, actions = vm, onBack = onExit)
+}
+
+/** Builds the ViewModel of the friend picker and shows it. Closes after a saved choice. */
+@Composable
+private fun LookRoute(container: AppContainer, profileId: String, onExit: () -> Unit) {
+    val vm: LookViewModel = viewModel(key = "look-$profileId") { container.lookViewModel(profileId) }
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    val currentOnExit by rememberUpdatedState(onExit)
+    LaunchedEffect(vm) {
+        vm.events.collect { event ->
+            when (event) {
+                LookEvent.Saved -> currentOnExit()
+            }
+        }
+    }
+    LookPickerScreen(state = state, actions = vm, onBack = onExit)
 }
 
 /** How long Home waits before it asks the server again for the profiles (first start only). */

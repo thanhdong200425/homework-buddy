@@ -39,11 +39,17 @@ const source = {
 // Mirrors of tablet tables
 // ---------------------------------------------------------------------------------------------
 
-/** Tablet table `profiles`. Row sync only inserts; edits go through the `profile.update` decision. */
+/**
+ * Tablet table `profiles`. Row sync only inserts; edits go through the `profile.update` decision.
+ * animal + color: the child's friend and color (CONTRACT.md §20). Both null (no friend yet) or both set.
+ * Only the `profile.look` decision writes them; row sync never does.
+ */
 export const profiles = pgTable("profiles", {
   id: text("id").primaryKey(),
   nickname: text("nickname").notNull(),
   grade: integer("grade").notNull(),
+  animal: text("animal"), // RAT | OX | TIGER | CAT | DRAGON | SNAKE | HORSE | GOAT | MONKEY | ROOSTER | DOG | PIG
+  color: text("color"), // BLUE | GREEN | ORANGE | PINK | PURPLE | YELLOW
   updatedAt: ts("updated_at").notNull().defaultNow(),
   ...source,
 });
@@ -401,7 +407,8 @@ export const changeFeed = pgTable(
   {
     seq: bigserial("seq", { mode: "number" }).primaryKey(),
     decisionId: uuid("decision_id").notNull(),
-    // LESSON_DECIDED | HELP_RESOLVED | PROFILE_UPDATED | PIN_SET | REWARD_EARNED | REWARD_USED | REVIEW_ITEM_MANAGED
+    // LESSON_DECIDED | HELP_RESOLVED | PROFILE_UPDATED | PROFILE_LOOK_SET | PIN_SET | REWARD_EARNED | REWARD_USED
+    // | REVIEW_ITEM_MANAGED | REVIEW_VARIANTS_CHANGED
     kind: text("kind").notNull(),
     targetId: text("target_id").notNull(),
     // "web", a device id, or "server" (REWARD_EARNED: made by the server after a push)

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ splash screen: the owl bounces in on the sky color, then the app starts. -->
+    <style name="Theme.HomeworkBuddy" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/sky_soft</item>
+        <item name="android:windowSplashScreenBackground">@color/splash_sky</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_owl_animated</item>
+        <item name="android:windowSplashScreenAnimationDuration">600</item>
+    </style>
+</resources>

@@ -6,7 +6,7 @@ import { api } from "../api";
 import type { DeviceInfo, KidCard, Overview } from "../../shared/web-api";
 import { formatAgo, formatWhen } from "../format";
 import { useLoad } from "../hooks";
-import { Empty, LoadView, PageTitle, Section } from "../ui";
+import { Empty, Friend, LoadView, PageTitle, Section } from "../ui";
 
 type KidCardValue = z.infer<typeof KidCard>;
 type DeviceValue = z.infer<typeof DeviceInfo>;
@@ -59,7 +59,10 @@ function KidCardView({ kid }: { kid: KidCardValue }) {
     <article className="card kid-card" aria-label={kid.nickname}>
       <Link to={`/kids/${encodeURIComponent(kid.profileId)}`} className="kid-card-head">
         <div>
-          <h2>{kid.nickname}</h2>
+          <h2>
+            <Friend animal={kid.animal} />
+            {kid.nickname}
+          </h2>
           <span className="muted">Lớp {kid.grade}</span>
         </div>
         <span className="chevron" aria-hidden="true">

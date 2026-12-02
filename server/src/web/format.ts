@@ -4,6 +4,7 @@
 
 import type { z } from "zod";
 import type {
+  Animal,
   AnswerSource,
   AppEventKind,
   AttemptSource,
@@ -341,6 +342,27 @@ export function photoLabels<T extends { kind: z.infer<typeof PhotoKind> }>(photo
     return (totals.get(photo.kind) ?? 0) > 1 ? `${name} ${n}` : name;
   });
 }
+
+/** The emoji of the child's friend (CONTRACT.md §20). null = no friend yet: show nothing. */
+export function friendEmoji(animal: Animal | null): string | null {
+  if (animal === null) return null;
+  return FRIEND_EMOJI[animal];
+}
+
+const FRIEND_EMOJI: Record<Animal, string> = {
+  RAT: "🐭",
+  OX: "🐮",
+  TIGER: "🐯",
+  CAT: "🐱",
+  DRAGON: "🐲",
+  SNAKE: "🐍",
+  HORSE: "🐴",
+  GOAT: "🐐",
+  MONKEY: "🐵",
+  ROOSTER: "🐔",
+  DOG: "🐶",
+  PIG: "🐷",
+};
 
 export function originText(origin: z.infer<typeof ReviewOrigin>): string {
   switch (origin) {

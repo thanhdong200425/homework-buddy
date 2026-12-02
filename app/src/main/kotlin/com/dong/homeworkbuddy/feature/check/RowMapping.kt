@@ -3,6 +3,7 @@ package com.dong.homeworkbuddy.feature.check
 import com.dong.homeworkbuddy.core.ai.MathItem
 import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
 import com.dong.homeworkbuddy.core.data.entities.QuestionEntity
+import com.dong.homeworkbuddy.core.data.entities.kidLookOf
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -12,7 +13,8 @@ import kotlinx.serialization.json.Json
 
 private val stringList = ListSerializer(String.serializer())
 
-internal fun ProfileEntity.toKidProfile() = KidProfile(id = id, nickname = nickname, grade = grade)
+internal fun ProfileEntity.toKidProfile() =
+    KidProfile(id = id, nickname = nickname, grade = grade, look = kidLookOf(animal, color))
 
 /** Lists and MathItem become JSON text with [json]. */
 internal fun CheckQuestion.toEntity(json: Json) = QuestionEntity(

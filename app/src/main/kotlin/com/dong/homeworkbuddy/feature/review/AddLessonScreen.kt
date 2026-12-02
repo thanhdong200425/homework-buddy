@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -93,7 +94,8 @@ fun AddLessonScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbar) },
-        containerColor = MaterialTheme.colorScheme.background,
+        // The sky behind the child screens comes from AppNavigation.
+        containerColor = Color.Transparent,
     ) { padding ->
         // The small owl (M4): next to the title on the camera step, in the top-start corner on the others.
         val mood = moodFor(state)

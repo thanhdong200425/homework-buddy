@@ -158,7 +158,8 @@ fun CheckFlowScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbar) },
-        containerColor = MaterialTheme.colorScheme.background,
+        // The sky behind the child screens comes from AppNavigation.
+        containerColor = Color.Transparent,
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             StepContent(state, actions, speaker, onExit)

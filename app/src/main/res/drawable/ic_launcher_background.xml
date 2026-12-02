@@ -1,0 +1,27 @@
+<!-- Made by tools/art/make_art.py. Do not edit by hand. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0 h108 v108 h-108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="54" android:startY="0"
+                android:endX="54" android:endY="108">
+                <item android:offset="0" android:color="#5BB8FF" />
+                <item android:offset="1" android:color="#A9DBFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group android:scaleX="0.5" android:scaleY="0.5" android:translateX="2" android:translateY="68">
+        <path
+            android:pathData="M20 50 Q4 50 6 37 Q8 25 22 27 Q24 10 44 12 Q56 0 72 10 Q90 4 96 22 Q116 22 114 38 Q112 50 98 50 Z"
+            android:fillColor="#FFFFFF" />
+    </group>
+    <group android:scaleX="0.46" android:scaleY="0.46" android:translateX="54" android:translateY="71">
+        <path
+            android:pathData="M20 50 Q4 50 6 37 Q8 25 22 27 Q24 10 44 12 Q56 0 72 10 Q90 4 96 22 Q116 22 114 38 Q112 50 98 50 Z"
+            android:fillColor="#FFFFFF" />
+    </group>
+</vector>

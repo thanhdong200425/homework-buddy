@@ -584,6 +584,35 @@ class MigrationTest {
         }
     }
 
+    @Test
+    fun migrate8To9_addsTheLookColumns_keepsProfiles_andTheProfileTrigger() = runBlocking {
+        val triggerSql = "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync_%' ORDER BY name"
+        val triggersBefore = helper.createDatabase(8).use { connection ->
+            // The sync_state row and the triggers (8.json has none). Only the profiles trigger matters here.
+            insertVersion7State(connection)
+            insertVersion1Rows(connection)
+            connection.execSQL("DELETE FROM sync_outbox")
+            connection.rows(triggerSql)
+        }
+
+        // Runs MIGRATION_8_9 and compares the tables with 9.json.
+        helper.runMigrationsAndValidate(9, listOf(MIGRATION_8_9)).use { connection ->
+            assertEquals(
+                listOf(listOf("p1", "Mèo", null, null)),
+                connection.rows("SELECT id, nickname, animal, color FROM profiles"),
+            )
+            assertEquals(triggersBefore, connection.rows(triggerSql))
+            // The profiles trigger still queues only new rows: a look update queues nothing.
+            connection.execSQL("UPDATE profiles SET animal = 'CAT', color = 'PINK' WHERE id = 'p1'")
+            assertEquals(emptyList<List<Any?>>(), connection.rows("SELECT rowId FROM sync_outbox"))
+            connection.execSQL("INSERT INTO profiles (id, nickname, grade) VALUES ('p2', 'Bin', 4)")
+            assertEquals(
+                listOf(listOf("p2")),
+                connection.rows("SELECT rowId FROM sync_outbox WHERE tableName = 'profiles'"),
+            )
+        }
+    }
+
     /** A real version 7 install: the sync_state row and the v7 triggers (7.json has none). */
     private fun insertVersion7State(connection: SQLiteConnection) {
         connection.execSQL(

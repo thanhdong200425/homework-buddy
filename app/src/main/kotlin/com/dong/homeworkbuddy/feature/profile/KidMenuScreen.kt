@@ -1,5 +1,6 @@
 package com.dong.homeworkbuddy.feature.profile
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,10 +10,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -45,17 +49,21 @@ import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
 import com.dong.homeworkbuddy.feature.reward.RewardTexts
 import com.dong.homeworkbuddy.feature.reward.rewardPopupLine
 import com.dong.homeworkbuddy.feature.reward.rewardsButtonText
+import com.dong.homeworkbuddy.ui.ChunkyBox
+import com.dong.homeworkbuddy.ui.KidAvatar
 import com.dong.homeworkbuddy.ui.OwlSize
 import com.dong.homeworkbuddy.ui.STREAK_WEEKEND_NOTE
 import com.dong.homeworkbuddy.ui.SpeakButton
 import com.dong.homeworkbuddy.ui.Speaker
 import com.dong.homeworkbuddy.ui.rememberSpeaker
+import com.dong.homeworkbuddy.ui.shades
 import com.dong.homeworkbuddy.ui.streakLines
 import com.dong.homeworkbuddy.ui.streakSpeech
 import com.dong.homeworkbuddy.ui.theme.HomeworkBuddyTheme
 import com.dong.homeworkbuddy.ui.theme.KidButton
 import com.dong.homeworkbuddy.ui.theme.KidButtonStyle
 import com.dong.homeworkbuddy.ui.theme.KidSize
+import com.dong.homeworkbuddy.ui.theme.Sky
 import com.dong.homeworkbuddy.ui.theme.TABLET_PREVIEW
 import java.time.LocalDate
 
@@ -89,6 +97,7 @@ private val OWL_WITH_REWARDS = 216.dp
  * @param onRewards opens the rewards screen.
  * @param onNewRewardsSeen the child closed the popup ([Xem phần thưởng] or [Đóng]): mark them as seen.
  * @param onBack back to the profile chooser.
+ * @param onChangeLook opens the friend picker ("Đổi bạn", server/CONTRACT.md §20).
  */
 @Composable
 fun KidMenuScreen(
@@ -105,16 +114,21 @@ fun KidMenuScreen(
     modifier: Modifier = Modifier,
     englishAvailability: ReviewAvailability? = null,
     onEnglishReview: () -> Unit = {},
+    onChangeLook: () -> Unit = {},
 ) {
     val speaker = rememberSpeaker()
     val greeting = if (profile == null) "Em muốn làm gì?" else "Chào ${profile.nickname}! Em muốn làm gì?"
     Column(modifier.fillMaxSize().padding(KidSize.ScreenPadding)) {
-        KidButton(
-            text = "Quay lại",
-            onClick = onBack,
-            style = KidButtonStyle.Text,
-            icon = Icons.AutoMirrored.Filled.ArrowBack,
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            KidButton(
+                text = "Quay lại",
+                onClick = onBack,
+                style = KidButtonStyle.Text,
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+            )
+            Spacer(Modifier.weight(1f))
+            if (profile != null) ChangeLookButton(profile, onChangeLook)
+        }
         // The rest is centered in the space below "Quay lại", so it never covers that button.
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(32.dp)) {
@@ -143,7 +157,7 @@ fun KidMenuScreen(
                             emoji = "📝",
                             title = "Kiểm tra bài tập",
                             note = "Chụp bài em đã làm",
-                            color = Color(0xFFDCE7FF),
+                            color = Color(0xFFBFD9FF),
                             onClick = onCheck,
                             modifier = Modifier.weight(1f),
                         )
@@ -155,7 +169,7 @@ fun KidMenuScreen(
                             emoji = "📚",
                             title = "Thêm bài mới",
                             note = "Chụp bài học trong sách",
-                            color = Color(0xFFFFEBC2),
+                            color = Color(0xFFFFE0A6),
                             onClick = onAddLesson,
                             modifier = Modifier.weight(1f),
                         )
@@ -281,7 +295,7 @@ private fun ReviewCard(availability: ReviewAvailability?, onReview: () -> Unit, 
             count == 0 -> NOTHING_DUE_TEXT
             else -> "Hôm nay có $count câu"
         },
-        color = Color(0xFFD5F5DF),
+        color = Color(0xFFB5E6C2),
         onClick = onReview,
         enabled = allSkipped || (count != null && count > 0),
         loading = count == null,
@@ -307,11 +321,38 @@ private fun EnglishReviewCard(count: Int, onClick: () -> Unit, modifier: Modifie
         emoji = "🇬🇧",
         title = "Ôn Tiếng Anh",
         note = if (count == 0) NOTHING_DUE_TEXT else "Hôm nay có $count câu",
-        color = Color(0xFFE3DEFF),
+        color = Color(0xFFD3C9FF), // the chunky edge under the white card, as strong as the other cards
         onClick = onClick,
         modifier = modifier,
     )
 }
+
+/** The child's friend and "Đổi bạn" (or "Chọn bạn" before the first pick), top right. */
+@Composable
+private fun ChangeLookButton(profile: KidProfile, onClick: () -> Unit) {
+    ChunkyBox(
+        onClick = onClick,
+        color = Color.White,
+        edge = profile.look?.color?.shades?.edge ?: Sky.CardEdge,
+        shape = CircleShape,
+        modifier = Modifier.semantics(mergeDescendants = true) {},
+    ) {
+        Row(
+            Modifier.padding(start = 8.dp, end = 28.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            KidAvatar(profile.look, profile.nickname, 64.dp)
+            Text(
+                if (profile.look == null) "Chọn bạn" else "Đổi bạn",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}
+
+/** The darker bottom edge under the white menu cards. */
+private val CARD_EDGE = 8.dp
 
 @Composable
 private fun MenuCard(
@@ -324,36 +365,45 @@ private fun MenuCard(
     enabled: Boolean = true,
     loading: Boolean = false,
 ) {
-    Card(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.height(360.dp),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(
-            containerColor = color,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp, disabledElevation = 0.dp),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp).alpha(if (enabled || loading) 1f else 0.7f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+    // White card on the sky, with [color] as a chunky edge under it (docs/design, direction A).
+    Box(modifier.height(360.dp).padding(bottom = CARD_EDGE)) {
+        if (enabled) {
+            Box(
+                Modifier.matchParentSize().offset(y = CARD_EDGE).clip(MaterialTheme.shapes.extraLarge)
+                    .background(color),
+            )
+        }
+        Card(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.fillMaxSize(),
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(
+                containerColor = Color.White,
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, disabledElevation = 0.dp),
         ) {
-            Text(emoji, fontSize = 96.sp)
-            Spacer(Modifier.height(16.dp))
-            Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(8.dp))
-            if (loading) {
-                CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 4.dp)
-            } else if (note != null) {
-                Text(
-                    note,
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp).alpha(if (enabled || loading) 1f else 0.7f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(emoji, fontSize = 96.sp)
+                Spacer(Modifier.height(16.dp))
+                Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                if (loading) {
+                    CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 4.dp)
+                } else if (note != null) {
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }

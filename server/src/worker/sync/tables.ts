@@ -73,6 +73,8 @@ const stringList = z.array(z.string());
 // ---------- One schema per table ----------
 
 export const ROW_SCHEMAS = {
+  // Room v9 also pushes animal + color (CONTRACT.md §20). They are dropped here: row sync only inserts
+  // new profiles (look null), and only the profile.look decision sets the look.
   profiles: z.object({ id, nickname: text, grade: int32 }),
 
   check_sessions: z.object({ id, profileId: id, startedAt: millis, completedAt: millisOrNull }),

@@ -77,3 +77,10 @@ Then run the app on the `Galaxy_Tab_S10_FE` emulator, and on the real tablet at 
 - Tests: JUnit4, kotlinx-coroutines-test, Turbine, MockWebServer.
 - Commits: Conventional Commits with a scope, for example `feat(check): …`.
 - Code comments and docs in simple English (B1–B2).
+
+## Finish rules
+
+- Target branch: main
+- Finish by: merge on this Mac (no PR)
+- Push: no, the user pushes
+- After merge: remove the worktree and delete the branch

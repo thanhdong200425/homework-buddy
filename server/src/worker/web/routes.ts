@@ -59,6 +59,7 @@ import {
   reviewVariants,
 } from "../db/schema";
 import { answerDecision } from "../decisions";
+import { kidLook } from "../profile-look";
 import { depsOf } from "../deps";
 import type { AppEnv } from "../env";
 import { isReviewExplain } from "../help-kind";
@@ -107,6 +108,7 @@ webRoutes.get("/overview", async (c) => {
         profileId: k.id,
         nickname: k.nickname,
         grade: k.grade,
+        ...kidLook(k.animal, k.color),
         streakDays: currentStreak(days, today),
         doneToday: days.has(today),
         lastSessionAt: k.last_session_at,
@@ -741,10 +743,12 @@ webRoutes.post("/help/:id/explain", async (c) => {
 
 webRoutes.get("/profiles", async (c) => {
   const rows = await c.var.db
-    .select({ id: profiles.id, nickname: profiles.nickname, grade: profiles.grade })
+    .select({ id: profiles.id, nickname: profiles.nickname, grade: profiles.grade, animal: profiles.animal, color: profiles.color })
     .from(profiles)
     .orderBy(asc(profiles.nickname), asc(profiles.id));
-  const answer: Out<typeof ProfileList> = { profiles: rows };
+  const answer: Out<typeof ProfileList> = {
+    profiles: rows.map((p) => ({ id: p.id, nickname: p.nickname, grade: p.grade, ...kidLook(p.animal, p.color) })),
+  };
   return c.json(answer);
 });
 
@@ -776,7 +780,13 @@ webRoutes.post("/devices/:id/revoke", async (c) => {
 // Helpers
 // ---------------------------------------------------------------------------------------------
 
-function decide(c: Context<AppEnv>, decision: Decision) {
+/**
+ * Decisions the web may send. reward.use (§15) and profile.look (§20) come from the child on the tablet:
+ * no web route builds them, and this type makes sure no route can.
+ */
+type WebDecision = Exclude<Decision, { kind: "reward.use" | "profile.look" }>;
+
+function decide(c: Context<AppEnv>, decision: WebDecision) {
   return answerDecision(c, decision, "web");
 }
 

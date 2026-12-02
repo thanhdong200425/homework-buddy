@@ -1,6 +1,7 @@
+import { eq } from "drizzle-orm";
 import { BootstrapAnswer } from "../../src/shared/api";
 import type { Db } from "../../src/worker/db/client";
-import { changeFeed, reviewItems, reviewVariants, rewardGrants, rewards } from "../../src/worker/db/schema";
+import { changeFeed, profiles, reviewItems, reviewVariants, rewardGrants, rewards } from "../../src/worker/db/schema";
 import { bootstrapRoutes, epochDay } from "../../src/worker/sync/bootstrap";
 import { fakeEnv, mountForTest } from "../helpers/fakes";
 import { addLesson, addProfile, freshDb } from "./rows";
@@ -49,6 +50,23 @@ describe("GET /api/device/bootstrap", () => {
     expect(await get(db)).toEqual({ profiles: [], lessons: [], items: [], grants: [], cursor: 0, reviewVariants: [] });
   });
 
+  it("profiles carry the child's friend and color (CONTRACT.md §20); a bad or half value is read as no friend", async () => {
+    await addProfile(db, "kid2", "Bé lớp 2", 2);
+    await addProfile(db, "kid4", "Bé lớp 4", 4);
+    await addProfile(db, "kidBad", "Bé lạ", 3);
+    await addProfile(db, "kidHalf", "Bé nửa", 3);
+    await db.update(profiles).set({ animal: "CAT", color: "PURPLE" }).where(eq(profiles.id, "kid2"));
+    await db.update(profiles).set({ animal: "RABBIT", color: "PURPLE" }).where(eq(profiles.id, "kidBad"));
+    await db.update(profiles).set({ animal: "DOG", color: null }).where(eq(profiles.id, "kidHalf"));
+
+    expect((await get(db)).profiles).toEqual([
+      { id: "kid2", nickname: "Bé lớp 2", grade: 2, animal: "CAT", color: "PURPLE" },
+      { id: "kid4", nickname: "Bé lớp 4", grade: 4, animal: null, color: null },
+      { id: "kidBad", nickname: "Bé lạ", grade: 3, animal: null, color: null },
+      { id: "kidHalf", nickname: "Bé nửa", grade: 3, animal: null, color: null },
+    ]);
+  });
+
   it("answers all profiles, READY lessons with their items, and the latest feed seq", async () => {
     await addProfile(db, "kid2", "Bé lớp 2", 2);
     await addProfile(db, "kid4", "Bé lớp 4", 4);
@@ -67,8 +85,8 @@ describe("GET /api/device/bootstrap", () => {
 
     const answer = await get(db);
     expect(answer.profiles).toEqual([
-      { id: "kid2", nickname: "Bé lớp 2", grade: 2 },
-      { id: "kid4", nickname: "Bé lớp 4", grade: 4 },
+      { id: "kid2", nickname: "Bé lớp 2", grade: 2, animal: null, color: null },
+      { id: "kid4", nickname: "Bé lớp 4", grade: 4, animal: null, color: null },
     ]);
     expect(answer.lessons).toEqual([
       {

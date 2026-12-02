@@ -9,6 +9,8 @@ import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.data.AppDatabase
+import com.dong.homeworkbuddy.core.data.entities.KidAnimal
+import com.dong.homeworkbuddy.core.data.entities.KidColor
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.check.Outcome
 import com.dong.homeworkbuddy.feature.check.QuestionStatus
@@ -323,6 +325,35 @@ class RoomSyncStoreTest {
     }
 
     @Test
+    fun profileLookSetChangesOnlyTheLook_andQueuesNothing() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.exec("DELETE FROM sync_outbox")
+
+        store.apply(
+            listOf(ChangeEntry(1, "a", Change.ProfileLookSet("p1", KidAnimal.DRAGON, KidColor.PURPLE))),
+            cursor = 1,
+        )
+
+        val row = db.profileDao().byId("p1")!!
+        assertEquals(KidAnimal.DRAGON, row.animal)
+        assertEquals(KidColor.PURPLE, row.color)
+        assertEquals(profile().nickname, row.nickname)
+        // Data from the server is never pushed back (applying = 1), and profiles are insert-only anyway.
+        assertTrue(db.outboxKeys().isEmpty())
+    }
+
+    @Test
+    fun profileLookSetForAMissingProfileChangesNothing() = runBlocking {
+        val skipped = store.apply(
+            listOf(ChangeEntry(1, "a", Change.ProfileLookSet("nobody", KidAnimal.RAT, KidColor.BLUE))),
+            cursor = 1,
+        )
+
+        assertTrue(skipped.isEmpty())
+        assertEquals(1L, store.pullCursor())
+    }
+
+    @Test
     fun failingChangeIsRolledBackAloneAndTheRestIsSaved() = runBlocking {
         db.profileDao().insertAll(listOf(profile()))
         db.lessonDao().insert(lesson(status = LessonStatus.PENDING_REVIEW))
@@ -610,6 +641,22 @@ class RoomSyncStoreTest {
             RewardGrantDto("gx", "missing", "🎁", "?", 1, 20_400, 1, null),
         ),
     )
+
+    @Test
+    fun restoreKeepsTheKidLook_aHalfLookIsNoLook() = runBlocking {
+        val answer = serverData.copy(
+            profiles = listOf(
+                BootstrapProfile("p1", "Na", 2, KidAnimal.CAT, KidColor.PINK),
+                BootstrapProfile("p2", "Bin", 4, KidAnimal.DOG, null),
+            ),
+        )
+
+        assertTrue(store.restore(answer))
+
+        val (na, bin) = db.profileDao().all()
+        assertEquals(KidAnimal.CAT to KidColor.PINK, na.animal to na.color)
+        assertEquals(null to null, bin.animal to bin.color)
+    }
 
     @Test
     fun restoreWritesProfilesLessonsItemsAndCursorWithoutOutbox() = runBlocking {

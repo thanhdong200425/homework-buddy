@@ -8,7 +8,7 @@ import type { ApiError } from "../api";
 import type { SessionSummary } from "../../shared/web-api";
 import { formatDuration, formatWhen } from "../format";
 import { useLoad } from "../hooks";
-import { Chip, Empty, ErrorBox, Loading, LoadView, PageTitle, Tabs } from "../ui";
+import { Chip, Empty, ErrorBox, Friend, Loading, LoadView, PageTitle, Tabs } from "../ui";
 import { KidReviewQueue } from "./KidReviewQueue";
 import { KidRewards } from "./KidRewards";
 
@@ -39,7 +39,16 @@ export function KidPage() {
   return (
     <>
       <PageTitle
-        title={kid?.nickname ?? "Em"}
+        title={
+          kid ? (
+            <>
+              <Friend animal={kid.animal} />
+              {kid.nickname}
+            </>
+          ) : (
+            "Em"
+          )
+        }
         subtitle={kid ? `Lớp ${kid.grade}` : undefined}
         back={{ to: "/", label: "Tổng quan" }}
       />
