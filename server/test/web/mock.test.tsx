@@ -143,6 +143,23 @@ describe("mock API", () => {
     await expect(api.helpCorrect("h6", crypto.randomUUID())).rejects.toMatchObject({ kind: "not_found" });
   });
 
+  it("variants (CONTRACT.md §18): Duyệt once, then applied = false; the queue has a bonus card and the pending line", async () => {
+    installMock();
+    const queue = await api.kidReviewQueue("p1");
+    expect(queue.items.filter((item) => item.bonus).map((item) => item.id)).toEqual(["l4-i3"]);
+    expect(queue.pendingVariants).toEqual([{ lessonId: "l4", lessonTitle: expect.any(String), subject: "TOAN", count: 1 }]);
+
+    const decisionId = crypto.randomUUID();
+    const answer = await api.decideVariant("l4-i0-v2", { decisionId, action: "APPROVE" });
+    expect(answer.change?.change).toMatchObject({ kind: "REVIEW_VARIANTS_CHANGED", itemId: "l4-i0" });
+    if (answer.change?.change.kind !== "REVIEW_VARIANTS_CHANGED") throw new Error("expected REVIEW_VARIANTS_CHANGED");
+    expect(answer.change.change.variants.map((v) => v.id)).toEqual(["l4-i0-v1", "l4-i0-v2"]);
+    expect(await api.decideVariant("l4-i0-v2", { decisionId, action: "APPROVE" })).toEqual(answer);
+    expect(await api.decideVariant("l4-i0-v2", { decisionId: crypto.randomUUID(), action: "REJECT" })).toEqual({ applied: false, change: null, message: null });
+    await expect(api.decideVariant("nope", { decisionId: crypto.randomUUID(), action: "APPROVE" })).rejects.toMatchObject({ kind: "not_found" });
+    expect((await api.kidReviewQueue("p1")).pendingVariants).toEqual([]);
+  });
+
   it("rejects a write without X-HB, like the Worker", async () => {
     installMock();
     const response = await fetch("/api/web/help/h1/correct", { method: "POST", body: "{}" });
@@ -160,7 +177,8 @@ describe("every page renders with the mock data", () => {
     ["/review-sessions/p1-rs-1", "Các lần trả lời"],
     ["/lessons", "Bài 5: Em có xinh tươi không?"],
     ["/lessons/l1", "Câu 1"],
-    ["/lessons/l4", "Câu hỏi ôn (3)"],
+    ["/lessons/l4", "Câu hỏi ôn (4)"],
+    ["/lessons/l4#variants", "Câu cùng dạng (2)"],
     ["/help", /Bé lớp 2 · Bài 2/],
     ["/help/h1", "Anh/chị chấm"],
     ["/help/h3", "Anh/chị xem"],

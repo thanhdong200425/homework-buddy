@@ -62,7 +62,17 @@ export const PhotoKind = z.enum(["TASK", "ANSWER", "FIX"]);
 export const AttemptSource = z.enum(["PHOTO", "KEYPAD"]);
 export const AnswerSource = z.enum(["VOICE", "TYPED", "DONT_KNOW"]);
 export const AppEventKind = z.enum(["CRASH", "NETWORK", "PHOTO_SAVE", "AI_CLIENT", "OTHER"]);
-export const AiKind = z.enum(["READ", "READ_SINGLE", "GRADE", "EXTRACT_LESSON", "GRADE_REVIEW", "SIMILAR_ITEM", "GENERATE_REVIEW_ITEMS"]);
+/** REVIEW_VARIANTS: made by the Worker cron, never by the tablet (CONTRACT.md §18). */
+export const AiKind = z.enum([
+  "READ",
+  "READ_SINGLE",
+  "GRADE",
+  "EXTRACT_LESSON",
+  "GRADE_REVIEW",
+  "SIMILAR_ITEM",
+  "GENERATE_REVIEW_ITEMS",
+  "REVIEW_VARIANTS",
+]);
 
 // ---------------------------------------------------------------------------------------------
 // AI results (identical to the Kotlin data classes in core/ai/Schemas.kt and LessonSchemas.kt)
@@ -304,6 +314,16 @@ export const Decision = z.discriminatedUnion("kind", [
     itemId: z.string(),
     action: z.enum(["SKIP_NEXT", "RETIRE"]),
   }),
+  /**
+   * Web only (CONTRACT.md §18): approve or reject a PENDING variant. A variant that is not PENDING
+   * any more changes nothing (applied = false).
+   */
+  z.object({
+    kind: z.literal("variant.decide"),
+    decisionId: DecisionId,
+    variantId: z.string(),
+    action: z.enum(["APPROVE", "REJECT"]),
+  }),
 ]);
 export type Decision = z.infer<typeof Decision>;
 
@@ -326,6 +346,8 @@ export const ReviewQueueState = z.object({
   retired: z.boolean(),
   skipRevision: z.number().int().nonnegative(),
   skippedRevision: z.number().int().nonnegative(),
+  /** true = retired from the web (review.manage RETIRE): never a bonus card (CONTRACT.md §18). Missing = false. */
+  retiredByParent: z.boolean().optional(),
 });
 export type ReviewQueueState = z.infer<typeof ReviewQueueState>;
 
@@ -352,8 +374,27 @@ export const ReviewItemDto = z.object({
    */
   similarOf: z.string().nullable().optional(),
   queue: ReviewQueueState.optional(),
+  /** CONTRACT.md §18: the child got this item wrong at least once. Missing = false. */
+  everWrong: z.boolean().optional(),
+  /** CONTRACT.md §18: the Vietnam date (epoch day) of the bonus card answer, null = never a bonus card. */
+  bonusDate: z.number().int().nullable().optional(),
 });
 export type ReviewItemDto = z.infer<typeof ReviewItemDto>;
+
+/**
+ * A READY variant of a review item (CONTRACT.md §18). Only READY variants reach the tablet.
+ * position = 1, 2, 3, ... in creation order.
+ */
+export const ReviewVariantDto = z.object({
+  id: z.string(),
+  itemId: z.string(),
+  position: z.number().int(),
+  question: z.string(),
+  answer: z.string(),
+  hint: z.string(),
+  criteria: z.string(),
+});
+export type ReviewVariantDto = z.infer<typeof ReviewVariantDto>;
 
 /**
  * An earned reward as the tablet stores it (CONTRACT.md §15). emoji/title/streakDays are a copy
@@ -415,6 +456,11 @@ export const Change = z.discriminatedUnion("kind", [
     usedAt: z.number().int(),
   }),
   z.object({ kind: z.literal("REVIEW_ITEM_MANAGED"), queue: ReviewQueueState }),
+  /**
+   * The READY variants of one item changed (CONTRACT.md §18). variants = all READY variants of the item,
+   * by position: the tablet replaces its list. Pull sends it only with `variants=1|restore`.
+   */
+  z.object({ kind: z.literal("REVIEW_VARIANTS_CHANGED"), itemId: z.string(), variants: z.array(ReviewVariantDto) }),
 ]);
 export type Change = z.infer<typeof Change>;
 
@@ -431,6 +477,7 @@ export const DecisionAnswer = z.object({
    * false = nothing changed, no change_feed row. Only for:
    * - help.regrade when the AI still cannot grade: the request stays OPEN.
    * - review.manage when the item is already retired, or a skip is already pending (CONTRACT.md §17).
+   * - variant.decide when the variant is not PENDING any more (CONTRACT.md §18).
    */
   applied: z.boolean(),
   /** The applied change (null when applied = false). */
@@ -500,6 +547,8 @@ export const PullAnswer = z.object({
   cursor: z.number().int(),
   /** One-time snapshot for tablets upgrading from a version that did not receive queue changes. */
   reviewQueue: z.array(ReviewQueueState).optional(),
+  /** `variants=restore` only: all READY variants of READY lessons (CONTRACT.md §18). */
+  reviewVariants: z.array(ReviewVariantDto).optional(),
 });
 export type PullAnswer = z.infer<typeof PullAnswer>;
 
@@ -524,6 +573,8 @@ export const BootstrapAnswer = z.object({
   grants: z.array(RewardGrantDto),
   /** The latest change_feed seq. The tablet saves it as its pull cursor. */
   cursor: z.number().int(),
+  /** All READY variants of READY lessons (CONTRACT.md §18). Missing from an older server. */
+  reviewVariants: z.array(ReviewVariantDto).optional(),
 });
 export type BootstrapAnswer = z.infer<typeof BootstrapAnswer>;
 

@@ -197,8 +197,8 @@ describe("GET /sync/pull", () => {
       return PullAnswer.parse(await res.json());
     };
     const SNAPSHOT = [
-      { itemId: "retired", retired: true, skipRevision: 0, skippedRevision: 0 },
-      { itemId: "skipped", retired: false, skipRevision: 2, skippedRevision: 1 },
+      { itemId: "retired", retired: true, skipRevision: 0, skippedRevision: 0, retiredByParent: false },
+      { itemId: "skipped", retired: false, skipRevision: 2, skippedRevision: 1, retiredByParent: false },
     ];
 
     it("restore on the KV fast path: no change rows, but the snapshot of retired and skipped items", async () => {
@@ -240,7 +240,7 @@ describe("GET /sync/pull", () => {
       expect(old.cursor).toBeGreaterThan(0);
       const upgraded = await pullWith(0, "reviewQueue=1");
       expect(upgraded.changes.map((c) => c.change)).toEqual([
-        { kind: "REVIEW_ITEM_MANAGED", queue: { itemId: "plain", retired: false, skipRevision: 1, skippedRevision: 0 } },
+        { kind: "REVIEW_ITEM_MANAGED", queue: { itemId: "plain", retired: false, skipRevision: 1, skippedRevision: 0, retiredByParent: false } },
       ]);
     });
   });

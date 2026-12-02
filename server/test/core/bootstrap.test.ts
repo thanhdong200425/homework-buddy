@@ -1,6 +1,6 @@
 import { BootstrapAnswer } from "../../src/shared/api";
 import type { Db } from "../../src/worker/db/client";
-import { changeFeed, reviewItems, rewardGrants, rewards } from "../../src/worker/db/schema";
+import { changeFeed, reviewItems, reviewVariants, rewardGrants, rewards } from "../../src/worker/db/schema";
 import { bootstrapRoutes, epochDay } from "../../src/worker/sync/bootstrap";
 import { fakeEnv, mountForTest } from "../helpers/fakes";
 import { addLesson, addProfile, freshDb } from "./rows";
@@ -46,7 +46,7 @@ describe("GET /api/device/bootstrap", () => {
   });
 
   it("answers empty lists and cursor 0 for an empty server", async () => {
-    expect(await get(db)).toEqual({ profiles: [], lessons: [], items: [], grants: [], cursor: 0 });
+    expect(await get(db)).toEqual({ profiles: [], lessons: [], items: [], grants: [], cursor: 0, reviewVariants: [] });
   });
 
   it("answers all profiles, READY lessons with their items, and the latest feed seq", async () => {
@@ -100,6 +100,8 @@ describe("GET /api/device/bootstrap", () => {
       lastResultCorrect: true,
       createdOrder: 1_700_000_000_000_001,
       similarOf: null,
+      everWrong: false,
+      bonusDate: null,
     });
     expect(answer.items[0]!.dueDate).toBeNull();
     expect(answer.cursor).toBe(2);
@@ -120,6 +122,35 @@ describe("GET /api/device/bootstrap", () => {
       ["sim", "SIMILAR", "root"],
       ["lone", "SIMILAR", null],
     ]);
+  });
+
+  it("answers READY variants of READY lessons, and the §18 item fields (CONTRACT.md §18)", async () => {
+    await addProfile(db, "kid2", "Bé lớp 2", 2);
+    await addLesson(db, "ready", { profileId: "kid2", status: "READY", reviewedAt: new Date("2026-11-11T12:00:00Z") });
+    await addLesson(db, "pending", { profileId: "kid2", status: "PENDING_REVIEW" });
+    await addItem(db, "root", "ready", { position: 0, dueDate: "2026-11-01" });
+    await db.update(reviewItems).set({ retired: true, retiredByParent: true, everWrong: true, bonusDate: "2026-11-05" });
+    const variant = (id: string, lessonId: string, position: number, status: string) => ({
+      id, itemId: "root", profileId: "kid2", lessonId, position, question: `V ${id}`, answer: "7", hint: "h", criteria: "", status,
+    });
+    await db.insert(reviewVariants).values([
+      variant("b", "ready", 2, "READY"),
+      variant("a", "ready", 1, "READY"),
+      variant("p", "ready", 3, "PENDING"),
+      variant("r", "ready", 4, "REJECTED"),
+      variant("x", "pending", 1, "READY"),
+    ]);
+
+    const answer = await get(db);
+    expect(answer.reviewVariants).toEqual([
+      { id: "a", itemId: "root", position: 1, question: "V a", answer: "7", hint: "h", criteria: "" },
+      { id: "b", itemId: "root", position: 2, question: "V b", answer: "7", hint: "h", criteria: "" },
+    ]);
+    expect(answer.items[0]).toMatchObject({
+      everWrong: true,
+      bonusDate: Date.UTC(2026, 10, 5) / 86_400_000,
+      queue: { itemId: "root", retired: true, skipRevision: 0, skippedRevision: 0, retiredByParent: true },
+    });
   });
 
   it("answers every reward grant (used and not used), oldest first, with epoch day and epoch millis", async () => {

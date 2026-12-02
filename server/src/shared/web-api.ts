@@ -90,8 +90,21 @@ export const KidReviewQueueItem = ReviewItemDto.pick({
   subject: Subject,
   /** Position in the next session, or null when waiting or skipped. */
   nextPosition: z.number().int().positive().nullable(),
+  /** true = a bonus card ("Câu ôn thêm", CONTRACT.md §18): a retired item that the child once got wrong. Missing = false. */
+  bonus: z.boolean().optional(),
 });
-export const KidReviewQueue = z.object({ items: z.array(KidReviewQueueItem) });
+/** Lessons of the child with variants that wait for the parent ("Chờ duyệt", CONTRACT.md §18). */
+export const PendingVariantLesson = z.object({
+  lessonId: z.string(),
+  lessonTitle: z.string(),
+  subject: Subject,
+  count: z.number().int().positive(),
+});
+export const KidReviewQueue = z.object({
+  items: z.array(KidReviewQueueItem),
+  /** Missing from an older server: read it as []. */
+  pendingVariants: z.array(PendingVariantLesson).optional(),
+});
 export type KidReviewQueue = z.infer<typeof KidReviewQueue>;
 
 export const PhotoRef = z.object({
@@ -256,6 +269,23 @@ export const LessonSummary = z.object({
 });
 export const LessonList = z.object({ lessons: z.array(LessonSummary) });
 
+export const ReviewVariantStatus = z.enum(["READY", "PENDING", "REJECTED"]);
+
+/** A variant of a review item as the web shows it (CONTRACT.md §18). Every status. */
+export const WebReviewVariant = z.object({
+  id: z.string(),
+  itemId: z.string(),
+  position: z.number().int(),
+  question: z.string(),
+  answer: z.string(),
+  hint: z.string(),
+  criteria: z.string(),
+  status: ReviewVariantStatus,
+  createdAt: Iso,
+  decidedAt: Iso.nullable(),
+});
+export type WebReviewVariant = z.infer<typeof WebReviewVariant>;
+
 /** GET /api/web/lessons/:id */
 export const LessonDetail = z.object({
   lesson: LessonSummary.extend({ sourceText: z.string(), reviewedAt: Iso.nullable(), decidedBy: z.string().nullable() }),
@@ -264,6 +294,8 @@ export const LessonDetail = z.object({
   draft: z.object({ imageQuality: ImageQuality, items: z.array(DraftItem) }).nullable(),
   /** Final items (READY). */
   items: z.array(ReviewItemDto),
+  /** READY lessons: the variants of every item, by item and position. Missing from an older server: []. */
+  variants: z.array(WebReviewVariant).optional(),
 });
 
 /** POST /api/web/lessons/:id/approve → DecisionAnswer, or 409 AlreadyDecidedBody */
@@ -313,6 +345,11 @@ export const WebGenerateReviewAnswer = z.object({ items: z.array(SimilarItem).ma
 export const WebManageReviewRequest = z.object({
   decisionId: DecisionId,
   action: z.enum(["SKIP_NEXT", "RETIRE"]),
+});
+/** POST /api/web/review-variants/:id → DecisionAnswer (applied = false when the variant is not PENDING), or 404. */
+export const WebVariantDecide = z.object({
+  decisionId: DecisionId,
+  action: z.enum(["APPROVE", "REJECT"]),
 });
 
 // ---------- Help requests (server-sync) ----------
@@ -379,6 +416,14 @@ export const HelpDetail = z.object({
       attempts: z.array(
         z.object({ answer: z.string(), source: AnswerSource, verdict: Verdict.nullable(), note: z.string(), at: Iso }),
       ),
+      /**
+       * CONTRACT.md §18: the variant the child saw (help_requests.review_variant_id). null = the root question,
+       * or the variant is unknown on the server. Missing from an older server.
+       */
+      variant: z
+        .object({ id: z.string(), question: z.string(), answer: z.string(), hint: z.string(), criteria: z.string() })
+        .nullable()
+        .optional(),
     })
     .nullable(),
 });

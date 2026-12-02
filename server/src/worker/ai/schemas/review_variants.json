@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "properties": {
+    "variants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "criteria": {
+            "type": "string"
+          },
+          "expression": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "answer",
+          "hint",
+          "criteria",
+          "expression"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "variants"
+  ],
+  "additionalProperties": false
+}

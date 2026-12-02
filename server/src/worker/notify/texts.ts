@@ -51,6 +51,17 @@ export function reviewExplainMessage(nickname: string, lesson: { subject: string
   return title === "" ? `${start} (${subject}).` : `${start} (${subject}, "${title}").`;
 }
 
+/**
+ * Text for new review variants that wait for the parent (CONTRACT.md §18). Worker-only.
+ * Only the count, the lesson subject and the printed lesson title. No question text.
+ */
+export function variantReviewMessage(count: number, lesson: { subject: string; title: string }): string {
+  const subject = lessonSubjectName(lesson.subject);
+  const title = shortTitle(lesson.title);
+  const where = title === "" ? `(${subject})` : `(${subject}, "${title}")`;
+  return `📝 Có ${count} câu ôn mới chờ anh/chị duyệt ${where}.`;
+}
+
 /** The Vietnamese name of a lesson subject (copy of ui/SubjectLabel.kt, the same names as the web). */
 export function lessonSubjectName(subject: string): string {
   switch (subject) {

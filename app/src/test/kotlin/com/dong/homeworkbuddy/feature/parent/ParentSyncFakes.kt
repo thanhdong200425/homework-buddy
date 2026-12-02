@@ -187,7 +187,12 @@ class FakeChangeSink(
             is Change.ProfileUpdated -> check.updateProfile(KidProfile(change.profileId, change.nickname, change.grade))
 
             // Parent mode does not show rewards. RewardsViewModelTest has its own sink.
-            is Change.PinSet, is Change.RewardEarned, is Change.RewardUsed, is Change.ReviewItemManaged -> Unit
+            is Change.PinSet,
+            is Change.RewardEarned,
+            is Change.RewardUsed,
+            is Change.ReviewItemManaged,
+            is Change.ReviewVariantsChanged,
+            -> Unit
         }
     }
 }

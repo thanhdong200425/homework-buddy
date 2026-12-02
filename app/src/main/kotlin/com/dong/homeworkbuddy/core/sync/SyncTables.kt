@@ -26,7 +26,8 @@ enum class SyncOps {
     INSERT_ONLY,
 
     /**
-     * review_items: only a local schedule, retirement or skip consumption update. The server makes the items.
+     * review_items: only a local schedule, retirement, skip consumption, everWrong or bonusDate update.
+     * The server makes the items.
      * The push still sends the whole row (RoomSyncStore), so the server can adopt v1 items.
      */
     SCHEDULE_ONLY,
@@ -41,7 +42,11 @@ enum class SyncOps {
 data class SyncTable(val name: String, val rank: Int, val ops: SyncOps = SyncOps.ALL, val skipWhen: String? = null)
 
 /** The columns of a review_items row that the tablet changes. Only an update of these queues the row. */
-val SCHEDULE_COLUMNS = listOf("box", "dueDate", "lastResultCorrect", "retired", "skippedRevision")
+val SCHEDULE_COLUMNS =
+    listOf("box", "dueDate", "lastResultCorrect", "retired", "skippedRevision", "everWrong", "bonusDate")
+
+/** The list of v7. MIGRATION_6_7 must use it: the v8 columns do not exist at that point. */
+val SCHEDULE_COLUMNS_V7 = listOf("box", "dueDate", "lastResultCorrect", "retired", "skippedRevision")
 
 /** Only the server decides about lessons; a DRAFT is still on the child's screen and is never sent. */
 private const val LESSON_IS_DRAFT = "{row}.status = 'DRAFT'"
@@ -85,8 +90,11 @@ const val LESSON_PAGES_TRIGGER = "sync_lessons_pages"
 /** Every sync trigger name. MigrationTest and SyncTriggersTest look for them in sqlite_master. */
 val ALL_TRIGGER_NAMES: List<String> = SYNC_TABLES.flatMap(::triggerNames) + LESSON_PAGES_TRIGGER
 
-/** The CREATE TRIGGER statements of [table]. IF NOT EXISTS: safe to run on a database that has them. */
-fun triggerSql(table: SyncTable): List<String> {
+/**
+ * The CREATE TRIGGER statements of [table]. IF NOT EXISTS: safe to run on a database that has them.
+ * [scheduleColumns]: only for SCHEDULE_ONLY tables. A migration passes the list of its own version.
+ */
+fun triggerSql(table: SyncTable, scheduleColumns: List<String> = SCHEDULE_COLUMNS): List<String> {
     val name = table.name
     val names = triggerNames(table).iterator()
     return buildList {
@@ -95,7 +103,7 @@ fun triggerSql(table: SyncTable): List<String> {
         }
         if (table.ops != SyncOps.INSERT_ONLY) {
             val event = if (table.ops == SyncOps.SCHEDULE_ONLY) {
-                "AFTER UPDATE OF ${SCHEDULE_COLUMNS.joinToString(", ")} ON $name"
+                "AFTER UPDATE OF ${scheduleColumns.joinToString(", ")} ON $name"
             } else {
                 "AFTER UPDATE ON $name"
             }

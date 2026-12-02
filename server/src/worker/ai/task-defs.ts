@@ -15,8 +15,18 @@ import {
   SimilarItem,
 } from "../../shared/api";
 import type { AiKind } from "../../shared/api";
-import { extractLessonText, fillPrompt, gradeReviewText, gradeText, readSingleText, readText, similarItemText, subjectForPrompt } from "./prompts";
-import type { PromptName, SimilarItemPromptInput } from "./prompts";
+import {
+  extractLessonText,
+  fillPrompt,
+  gradeReviewText,
+  gradeText,
+  readSingleText,
+  readText,
+  reviewVariantsText,
+  similarItemText,
+  subjectForPrompt,
+} from "./prompts";
+import type { PromptName, ReviewVariantsPromptInput, SimilarItemPromptInput } from "./prompts";
 import { SCHEMAS } from "./schemas";
 import type { JsonSchema } from "./schemas";
 
@@ -186,4 +196,55 @@ export const GENERATE_REVIEW_ITEMS_TASK: TaskDef<GenerateReviewInput, { items: S
     PROMPT: JSON.stringify(req.prompt),
     EXISTING: JSON.stringify(req.existingQuestions),
   }),
+};
+
+// ---------------------------------------------------------------------------------------------
+// REVIEW_VARIANTS (CONTRACT.md §18): new questions of the same kind as a review item, made by the cron.
+// ---------------------------------------------------------------------------------------------
+
+export type ReviewVariantsInput = ReviewVariantsPromptInput;
+
+/** One variant from Claude. expression = the math calculation, or "" (other subjects, or not one calculation). */
+export const VariantRaw = SimilarItem.extend({ expression: z.string() });
+export type VariantRaw = z.infer<typeof VariantRaw>;
+
+/** At most 3 variants per call (the prompt asks for 1 to 3). */
+export const MAX_VARIANTS_PER_CALL = 3;
+
+/**
+ * What Claude must return for REVIEW_VARIANTS. Like GeneratedItemsChecked:
+ * - Trim every text. Drop a variant with an empty question or answer, keep the others.
+ * - Keep only the first MAX_VARIANTS_PER_CALL variants (the JSON schema has no maxItems).
+ * - Why: one bad variant must not throw away the good ones of a paid call. Zero good variants is
+ *   still ok: generateVariants counts it as a failed try.
+ */
+export const VariantsChecked: z.ZodType<{ variants: VariantRaw[] }> = z.object({
+  variants: z.array(z.unknown()).transform((variants) =>
+    variants
+      .flatMap((variant) => {
+        const parsed = VariantRaw.safeParse(variant);
+        if (!parsed.success) return [];
+        const v = parsed.data;
+        const checked = {
+          question: v.question.trim(),
+          answer: v.answer.trim(),
+          hint: v.hint.trim(),
+          criteria: v.criteria.trim(),
+          expression: v.expression.trim(),
+        };
+        return checked.question !== "" && checked.answer !== "" ? [checked] : [];
+      })
+      .slice(0, MAX_VARIANTS_PER_CALL),
+  ),
+});
+
+// Up to 3 short items with a calculation, plus thinking (the math rule asks Claude to compute twice).
+export const REVIEW_VARIANTS_TASK: TaskDef<ReviewVariantsInput, { variants: VariantRaw[] }> = {
+  kind: "REVIEW_VARIANTS",
+  prompt: "review_variants_v1",
+  maxTokens: 6_000,
+  schema: SCHEMAS.reviewVariants,
+  result: VariantsChecked,
+  photoIds: () => [],
+  text: (t, req) => reviewVariantsText(t, req),
 };

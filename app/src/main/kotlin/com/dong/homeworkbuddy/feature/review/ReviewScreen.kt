@@ -99,8 +99,11 @@ import com.dong.homeworkbuddy.ui.theme.TABLET_PREVIEW
 private const val NOTHING_DUE_TEXT = "Lượt này chưa có câu cần ôn."
 private const val NOT_GRADED_TEXT = "Câu này mình chưa chấm được. Em xem đáp án nhé."
 
-/** Above the question of a SIMILAR card: the child answers without the book (server/CONTRACT.md §16.1). */
+/** Above the question of a SIMILAR card or a variant: the child answers without the book (§16.1, §18). */
 private const val CLOSED_BOOK_TEXT = "📕 Em gấp sách lại rồi làm nhé!"
+
+/** Above the question of a bonus card (server/CONTRACT.md §18.1): an old item that comes back once more. */
+private const val BONUS_TEXT = "⭐ Câu ôn thêm"
 private const val ASK_EXPLAIN_TEXT = "🙋 Nhờ anh/chị giải thích"
 private const val EXPLAIN_SENT_TEXT = "✅ Mình đã nhắn anh/chị rồi. Anh/chị sẽ giải thích cho em sau nhé."
 
@@ -207,8 +210,11 @@ private fun CardStep(
                     modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    if (step is ReviewStep.Ask && entry.item.origin == ReviewOrigin.SIMILAR) ClosedBookCard(speaker)
-                    QuestionCard(entry.item.question, speaker)
+                    // On every step of the card: it says what kind of card this is.
+                    if (entry.bonus) NoteCard(BONUS_TEXT, speaker)
+                    val closedBook = entry.item.origin == ReviewOrigin.SIMILAR || entry.variant != null
+                    if (step is ReviewStep.Ask && closedBook) NoteCard(CLOSED_BOOK_TEXT, speaker)
+                    QuestionCard(entry.shown.question, speaker)
                     if (ask != null && (ask.hint != null || ask.message != null)) {
                         HintCard(hint = ask.hint, message = ask.message, speaker = speaker)
                     }
@@ -338,9 +344,12 @@ private fun QuestionCard(question: String, speaker: Speaker) {
     }
 }
 
-/** "📕 Em gấp sách lại rồi làm nhé!": a similar question is answered without the book. */
+/**
+ * A short line above the question: "📕 Em gấp sách lại rồi làm nhé!" (a similar question or a variant is
+ * answered without the book) or "⭐ Câu ôn thêm" (a bonus card).
+ */
 @Composable
-private fun ClosedBookCard(speaker: Speaker) {
+private fun NoteCard(text: String, speaker: Speaker) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -351,8 +360,8 @@ private fun ClosedBookCard(speaker: Speaker) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(CLOSED_BOOK_TEXT, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            SpeakButton(CLOSED_BOOK_TEXT, speaker)
+            Text(text, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            SpeakButton(text, speaker)
         }
     }
 }
@@ -681,7 +690,7 @@ private fun FeedbackPanel(
             }
         }
     }
-    if (look.showAnswer) AnswerCard(entry.item.answer, entry.item.sourceQuote, speaker)
+    if (look.showAnswer) AnswerCard(entry.shown.answer, entry.shown.sourceQuote, speaker)
     KidButton(
         text = if (isLast) "Xem kết quả" else "Câu tiếp theo",
         onClick = onNext,
@@ -969,6 +978,29 @@ private fun AskSimilarPreview() = PreviewReview(
             ),
         ),
         step = ReviewStep.Ask("s1", hint = null, message = null),
+    ),
+)
+
+/** A bonus card that shows a variant: "⭐ Câu ôn thêm", then "📕 …", then the variant's question. */
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun AskBonusVariantPreview() = PreviewReview(
+    PREVIEW_STATE.copy(
+        entries = listOf(
+            previewEntry("b1", "Có 35 quả cam, bán đi 18 quả. Còn lại mấy quả cam?", "17 quả cam.", "").copy(
+                variant = ReviewVariant(
+                    id = "v1",
+                    itemId = "b1",
+                    position = 1,
+                    question = "Có 42 quả táo, bán đi 17 quả. Còn lại mấy quả táo?",
+                    answer = "25 quả táo.",
+                    hint = "Em lấy 42 trừ 17 nhé.",
+                    criteria = "",
+                ),
+                bonus = true,
+            ),
+        ),
+        step = ReviewStep.Ask("b1", hint = null, message = null),
     ),
 )
 

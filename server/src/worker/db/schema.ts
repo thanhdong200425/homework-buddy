@@ -132,6 +132,8 @@ export const helpRequests = pgTable(
     // REVIEW_EXPLAIN only (CONTRACT.md §16): the review item and the review session. No foreign key, like question_id.
     reviewItemId: text("review_item_id"),
     reviewSessionId: text("review_session_id"),
+    // CONTRACT.md §18: the variant the child saw, when the card showed one. No foreign key.
+    reviewVariantId: text("review_variant_id"),
     reason: text("reason").notNull(), // HelpReason
     status: text("status").notNull(), // OPEN | RESOLVED
     createdAt: ts("created_at").notNull(),
@@ -213,12 +215,44 @@ export const reviewItems = pgTable(
     retired: boolean("retired").notNull().default(false),
     skipRevision: integer("skip_revision").notNull().default(0),
     skippedRevision: integer("skipped_revision").notNull().default(0),
+    // CONTRACT.md §18. ever_wrong and bonus_date come from the tablet (merged in push.ts).
+    everWrong: boolean("ever_wrong").notNull().default(false),
+    bonusDate: date("bonus_date", { mode: "string" }), // "YYYY-MM-DD": the day of the bonus card answer
+    // Only the server writes these: review.manage RETIRE, and the variant cron (review/variants.ts).
+    retiredByParent: boolean("retired_by_parent").notNull().default(false),
+    variantGenAt: ts("variant_gen_at"),
+    variantGenFails: integer("variant_gen_fails").notNull().default(0),
     createdOrder: bigint("created_order", { mode: "number" }).notNull(),
     srcInstall: text("src_install"), // null until the tablet sends a schedule update
     srcSeq: bigint("src_seq", { mode: "number" }),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [index("review_items_lesson_idx").on(t.lessonId), index("review_items_profile_idx").on(t.profileId)],
+);
+
+/**
+ * Variants of a review item (CONTRACT.md §18). Server-only: the cron makes them, the parent approves
+ * them on the web. The tablet gets only READY variants (change feed, pull restore and bootstrap).
+ */
+export const reviewVariants = pgTable(
+  "review_variants",
+  {
+    id: text("id").primaryKey(),
+    itemId: text("item_id").notNull(), // review_items.id (the root). No foreign key, like other references.
+    profileId: text("profile_id").notNull().references(() => profiles.id, { onDelete: "cascade" }),
+    lessonId: text("lesson_id").notNull(),
+    position: integer("position").notNull(), // 1, 2, 3, ... in creation order
+    question: text("question").notNull(),
+    answer: text("answer").notNull(),
+    hint: text("hint").notNull(),
+    criteria: text("criteria").notNull(),
+    expression: text("expression").notNull().default(""), // math only; "" = not checked by code
+    status: text("status").notNull(), // READY | PENDING | REJECTED
+    createdAt: ts("created_at").notNull().defaultNow(),
+    decidedAt: ts("decided_at"),
+    decidedBy: text("decided_by"), // "web" (variant.decide)
+  },
+  (t) => [index("review_variants_item_idx").on(t.itemId)],
 );
 
 /** Tablet table `review_sessions`. */
@@ -246,6 +280,8 @@ export const reviewAttempts = pgTable(
     verdict: text("verdict"), // Verdict | null
     note: text("note").notNull(),
     at: ts("at").notNull(),
+    // CONTRACT.md §18: the variant the card showed, null = the root question.
+    variantId: text("variant_id"),
     ...source,
   },
   (t) => [index("review_attempts_session_idx").on(t.sessionId), index("review_attempts_item_idx").on(t.itemId)],

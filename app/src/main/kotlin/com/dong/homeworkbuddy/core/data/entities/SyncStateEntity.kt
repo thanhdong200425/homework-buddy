@@ -22,4 +22,6 @@ data class SyncStateEntity(
     // The highest change_feed seq this tablet has applied (GET /sync/pull?after=…).
     val pullCursor: Long,
     @ColumnInfo(defaultValue = "0") val reviewQueueRestored: Boolean = false,
+    // v8: true after the first pull that stored the full list of READY review variants (§18.2).
+    @ColumnInfo(defaultValue = "0") val reviewVariantsRestored: Boolean = false,
 )

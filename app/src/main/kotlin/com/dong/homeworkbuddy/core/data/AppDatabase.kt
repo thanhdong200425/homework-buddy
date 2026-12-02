@@ -23,6 +23,7 @@ import com.dong.homeworkbuddy.core.data.dao.QuestionDao
 import com.dong.homeworkbuddy.core.data.dao.ReviewAttemptDao
 import com.dong.homeworkbuddy.core.data.dao.ReviewItemDao
 import com.dong.homeworkbuddy.core.data.dao.ReviewSessionDao
+import com.dong.homeworkbuddy.core.data.dao.ReviewVariantDao
 import com.dong.homeworkbuddy.core.data.dao.RewardGrantDao
 import com.dong.homeworkbuddy.core.data.dao.SyncDao
 import com.dong.homeworkbuddy.core.data.dao.SyncNoticeDao
@@ -40,6 +41,7 @@ import com.dong.homeworkbuddy.core.data.entities.QuestionEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewAttemptEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewSessionEntity
+import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.data.entities.RewardGrantEntity
 import com.dong.homeworkbuddy.core.data.entities.SyncNoticeEntity
 import com.dong.homeworkbuddy.core.data.entities.SyncOutboxEntity
@@ -62,6 +64,9 @@ import java.util.UUID
  * - Version 6 (similar questions, explain requests) adds review_items.similarOf and
  *   help_requests.reviewItemId / reviewSessionId ([MIGRATION_5_6]). The triggers do not change.
  * - Version 7 adds the review queue state and the one-time restore marker ([MIGRATION_6_7]).
+ * - Version 8 (review variants, server/CONTRACT.md §18) adds review_variants (no sync trigger), the
+ *   columns everWrong / bonusDate / retiredByParent, attempt and explain variant ids, and the variants
+ *   restore marker. The review_items trigger also fires on everWrong and bonusDate ([MIGRATION_7_8]).
  * - Each new version needs a real migration in Migrations.kt and a test in MigrationTest.
  */
 @Database(
@@ -84,8 +89,9 @@ import java.util.UUID
         AppEventEntity::class,
         SyncNoticeEntity::class,
         RewardGrantEntity::class,
+        ReviewVariantEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @ColumnTypeConverters(Converters::class)
@@ -123,6 +129,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun syncNoticeDao(): SyncNoticeDao
 
     abstract fun rewardGrantDao(): RewardGrantDao
+
+    abstract fun reviewVariantDao(): ReviewVariantDao
 
     companion object {
         const val DEFAULT_NAME = "homework-buddy.db"

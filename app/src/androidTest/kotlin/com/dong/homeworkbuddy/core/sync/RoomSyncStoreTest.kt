@@ -93,7 +93,7 @@ class RoomSyncStoreTest {
             setOf(
                 "_rowid", "id", "lessonId", "profileId", "position", "question", "answer", "hint", "criteria",
                 "sourceQuote", "origin", "box", "dueDate", "lastResultCorrect", "createdOrder", "similarOf",
-                "retired", "skipRevision", "skippedRevision",
+                "retired", "skipRevision", "skippedRevision", "everWrong", "bonusDate", "retiredByParent",
             ),
             i.keys,
         )
@@ -107,6 +107,9 @@ class RoomSyncStoreTest {
         assertEquals(JsonPrimitive(2L), i["box"])
         assertEquals(JsonPrimitive(20_405L), i["dueDate"])
         assertEquals(JsonPrimitive(1L), i["lastResultCorrect"])
+        // §18.2: everWrong as 0/1, bonusDate as epoch day or null.
+        assertEquals(JsonPrimitive(0L), i["everWrong"])
+        assertEquals(JsonNull, i["bonusDate"])
     }
 
     @Test
@@ -393,6 +396,109 @@ class RoomSyncStoreTest {
         assertEquals(false, db.syncDao().state()!!.applying)
     }
 
+    // ---------- review variants (server/CONTRACT.md §18) ----------
+
+    private fun variantDto(id: String, itemId: String, position: Int) =
+        ReviewVariantDto(id, itemId, position, "Hỏi $id", "Đáp $id", "Gợi ý $id", "Tiêu chí $id")
+
+    @Test
+    fun reviewVariantsChangedReplacesOnlyThatItem_andQueuesNothing() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1"), item("i2", position = 1)))
+        db.exec("DELETE FROM sync_outbox")
+        store.apply(
+            listOf(
+                ChangeEntry(1, "a", Change.ReviewVariantsChanged("i1", listOf(variantDto("v1", "i1", 1)))),
+                ChangeEntry(2, "b", Change.ReviewVariantsChanged("i2", listOf(variantDto("w1", "i2", 1)))),
+            ),
+            cursor = 2,
+        )
+
+        // i1 now has v2 and v3 (v1 was rejected): replace, not add. i2 keeps w1.
+        val skipped = store.apply(
+            listOf(
+                ChangeEntry(
+                    3,
+                    "c",
+                    Change.ReviewVariantsChanged("i1", listOf(variantDto("v3", "i1", 3), variantDto("v2", "i1", 2))),
+                ),
+            ),
+            cursor = 3,
+        )
+
+        assertTrue(skipped.isEmpty())
+        assertEquals(listOf("v2", "v3"), db.reviewVariantDao().forItem("i1").map { it.id })
+        assertEquals("Hỏi v2", db.reviewVariantDao().byId("v2")!!.question)
+        assertEquals(listOf("w1"), db.reviewVariantDao().forItem("i2").map { it.id })
+        assertTrue(db.outboxKeys().isEmpty())
+
+        // An empty list removes every variant of the item.
+        store.apply(listOf(ChangeEntry(4, "d", Change.ReviewVariantsChanged("i1", emptyList()))), cursor = 4)
+        assertTrue(db.reviewVariantDao().forItem("i1").isEmpty())
+    }
+
+    @Test
+    fun restoreReviewVariantsReplacesAll_marksItStored_andQueuesNothing() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1")))
+        db.exec("DELETE FROM sync_outbox")
+        store.apply(
+            listOf(ChangeEntry(1, "a", Change.ReviewVariantsChanged("i1", listOf(variantDto("old", "i1", 1))))),
+            cursor = 1,
+        )
+        assertTrue(store.needsReviewVariantsRestore())
+
+        store.restoreReviewVariants(listOf(variantDto("v1", "i1", 1), variantDto("v2", "i1", 2)))
+
+        assertFalse(store.needsReviewVariantsRestore())
+        assertEquals(listOf("v1", "v2"), db.reviewVariantDao().forItem("i1").map { it.id })
+        assertNull(db.reviewVariantDao().byId("old"))
+        assertTrue(db.outboxKeys().isEmpty())
+        assertEquals(false, db.syncDao().state()!!.applying)
+    }
+
+    @Test
+    fun reviewItemManagedSetsRetiredByParent_andAnOlderChangeNeverClearsIt() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1")))
+        db.exec("DELETE FROM sync_outbox")
+
+        store.apply(
+            listOf(
+                ChangeEntry(
+                    1,
+                    "a",
+                    Change.ReviewItemManaged(ReviewQueueState("i1", true, 0, 0, retiredByParent = true)),
+                ),
+                ChangeEntry(2, "b", Change.ReviewItemManaged(ReviewQueueState("i1", true, 0, 0))),
+            ),
+            cursor = 2,
+        )
+
+        val row = db.reviewItemDao().byId("i1")!!
+        assertTrue(row.retired)
+        assertTrue(row.retiredByParent)
+        assertTrue(db.outboxKeys().isEmpty())
+    }
+
+    @Test
+    fun everWrongAndBonusDateUpdatesAreQueuedAndPushed() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1")))
+        db.exec("DELETE FROM sync_outbox")
+
+        db.reviewItemDao().markBonus("i1", LocalDate.ofEpochDay(20_410), everWrong = true)
+
+        val row = store.readBatch(100).rows.single { it.table == "review_items" }.row.jsonObject
+        assertEquals(JsonPrimitive(1L), row["everWrong"])
+        assertEquals(JsonPrimitive(20_410L), row["bonusDate"])
+        assertEquals(JsonPrimitive(0L), row["retiredByParent"])
+    }
+
     @Test
     fun emptyRestoreStillMarksTheSnapshotAsStored() = runBlocking {
         store.restoreReviewQueue(emptyList())
@@ -522,6 +628,36 @@ class RoomSyncStoreTest {
         assertEquals(77L, store.pullCursor())
         assertTrue(db.outboxKeys().isEmpty())
         assertFalse(store.restore(serverData)) // profiles are there now
+    }
+
+    @Test
+    fun restoreWritesTheVariantsAndTheNewItemColumns() = runBlocking {
+        val item = serverData.items.first { it.lessonId == "l1" }
+        val data = serverData.copy(
+            items = serverData.items.map {
+                if (it.id == item.id) {
+                    it.copy(
+                        everWrong = true,
+                        bonusDate = 20_410,
+                        queue = ReviewQueueState(it.id, true, 0, 0, retiredByParent = true),
+                    )
+                } else {
+                    it
+                }
+            },
+            reviewVariants = listOf(variantDto("v1", item.id, 1)),
+        )
+
+        assertTrue(store.restore(data))
+
+        val row = db.reviewItemDao().byId(item.id)!!
+        assertTrue(row.everWrong)
+        assertEquals(LocalDate.ofEpochDay(20_410), row.bonusDate)
+        assertTrue(row.retiredByParent)
+        assertEquals(listOf("v1"), db.reviewVariantDao().forItem(item.id).map { it.id })
+        assertTrue(db.outboxKeys().isEmpty())
+        // The marker stays: the first pull still asks for the full list once.
+        assertTrue(store.needsReviewVariantsRestore())
     }
 
     @Test

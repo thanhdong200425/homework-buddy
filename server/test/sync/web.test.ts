@@ -295,7 +295,7 @@ describe("lessons", () => {
     expect(old.changes).toEqual([]);
     expect(old.cursor).toBeGreaterThanOrEqual(skip.seq);
     expect((await pull(`after=${old.cursor}&reviewQueue=restore`)).reviewQueue).toEqual([
-      { itemId: "ri-1", skipRevision: 1, skippedRevision: 0, retired: false },
+      { itemId: "ri-1", skipRevision: 1, skippedRevision: 0, retired: false, retiredByParent: false },
     ]);
 
     const pushed = await tablet.request("/api/device/sync/push", jsonInit("POST", pushBody([
@@ -536,6 +536,7 @@ describe("explain requests (CONTRACT §16)", () => {
       subject: "TIENG_VIET",
       item: { id: "ri-1", question: "Q?", answer: "A", hint: "", criteria: "", sourceQuote: "", origin: "PARENT" },
       attempts: [{ answer: "nước", source: "TYPED", verdict: "CORRECT", note: "", at: "2026-11-12T02:01:00.000Z" }],
+      variant: null,
     });
     expect((await getAs("/help/h1", HelpDetail)).review).toBeNull();
   });
@@ -545,7 +546,9 @@ describe("explain requests (CONTRACT §16)", () => {
     const list = await getAs("/help", HelpList);
     expect(list.requests.find((r) => r.id === "hx")?.review).toEqual({ lessonTitle: null, question: null });
     const detail = await getAs("/help/hx", HelpDetail);
-    expect(detail.review).toEqual({ reviewSessionId: "rs1", lessonId: null, lessonTitle: null, subject: null, item: null, attempts: [] });
+    expect(detail.review).toEqual({
+      reviewSessionId: "rs1", lessonId: null, lessonTitle: null, subject: null, item: null, attempts: [], variant: null,
+    });
   });
 
   it("POST /help/:id/explain: WRITTEN, then 409 with the winner; IN_PERSON; empty WRITTEN → 400; wrong request → 404", async () => {

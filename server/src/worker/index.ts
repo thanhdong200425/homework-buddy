@@ -12,6 +12,7 @@ import { devicePhotoRoutes, imageRoutes, webPhotoRoutes } from "./photos";
 import { rewardWebRoutes } from "./rewards/routes";
 import { bootstrapRoutes } from "./sync/bootstrap";
 import { syncRoutes } from "./sync/routes";
+import { runVariantsCron } from "./review/variants";
 import { webRoutes } from "./web/routes";
 
 export function buildApp() {
@@ -60,9 +61,19 @@ export function buildApp() {
 
 const app = buildApp();
 
+/**
+ * Every 15 minutes. Each part reads its own KV flag first and opens Postgres only when needed.
+ * 1. Review variants (CONTRACT.md §18). Its new messages are sent in the background (waitUntil).
+ * 2. Telegram messages that could not be sent before (§10).
+ */
+export async function runCron(env: Env, ctx: ExecutionContext): Promise<void> {
+  await runVariantsCron(env, ctx);
+  await handleCron(env, ctx);
+}
+
 export default {
   fetch: app.fetch,
   scheduled: (_event: ScheduledController, env: Env, ctx: ExecutionContext) => {
-    ctx.waitUntil(handleCron(env, ctx));
+    ctx.waitUntil(runCron(env, ctx));
   },
 } satisfies ExportedHandler<Env>;

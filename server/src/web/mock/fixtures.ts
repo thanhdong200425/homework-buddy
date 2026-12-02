@@ -15,6 +15,7 @@ import type {
   RewardGrantRow,
   SessionSummary,
   Stats,
+  WebReviewVariant,
 } from "../../shared/web-api";
 import { addDays, vnToday } from "../format";
 
@@ -28,6 +29,7 @@ type HelpDetailValue = z.infer<typeof HelpDetail>;
 type AiUsageValue = z.infer<typeof AiUsageReport>;
 type AppEventsValue = z.infer<typeof AppEventList>;
 type ReviewItem = z.infer<typeof ReviewItemDto>;
+type WebReviewVariantValue = z.infer<typeof WebReviewVariant>;
 /** A reward as the server stores it (archived ones are not listed). */
 export type MockReward = z.infer<typeof RewardDto> & { archivedAt: string | null };
 /** A grant as the server stores it (with the child's profile id). */
@@ -167,8 +169,31 @@ function reviewItem(lessonId: string, profileId: string, position: number, quest
   };
 }
 
+function variant(
+  itemId: string,
+  position: number,
+  question: string,
+  answer: string,
+  status: WebReviewVariantValue["status"],
+  createdAt: string,
+): WebReviewVariantValue {
+  return {
+    id: `${itemId}-v${position}`,
+    itemId,
+    position,
+    question,
+    answer,
+    hint: "",
+    criteria: "",
+    status,
+    createdAt,
+    decidedAt: status === "PENDING" ? null : createdAt,
+  };
+}
+
 export function createMockDb(now: number = Date.now()): MockDb {
   const today = vnToday(new Date(now));
+  const todayEpoch = Date.parse(`${today}T00:00:00Z`) / 86_400_000;
   const profiles = [
     { id: "p1", nickname: "Bé lớp 2", grade: 2 },
     { id: "p2", nickname: "Bé lớp 4", grade: 4 },
@@ -270,7 +295,7 @@ export function createMockDb(now: number = Date.now()): MockDb {
         title: "Phép nhân trong phạm vi 100",
         subject: "TOAN",
         status: "READY",
-        itemCount: 3,
+        itemCount: 4,
         pageCount: 1,
         submittedAt: ago(3 * 24 * 60, now),
         reviewedAt: ago(3 * 24 * 60 - 30, now),
@@ -283,6 +308,23 @@ export function createMockDb(now: number = Date.now()): MockDb {
         reviewItem("l4", "p1", 1, "7 × 8 bằng bao nhiêu?", "56"),
         // Made with "Tạo câu tương tự" from item 2.
         { ...reviewItem("l4", "p1", 2, "6 × 7 bằng bao nhiêu?", "42"), origin: "SIMILAR", similarOf: "l4-i1" },
+        // Retired by the schedule 2 days ago, once wrong, with a READY variant: a bonus card (CONTRACT.md §18).
+        {
+          ...reviewItem("l4", "p1", 3, "8 × 4 bằng bao nhiêu?", "32"),
+          box: 3,
+          dueDate: todayEpoch - 2,
+          lastResultCorrect: true,
+          everWrong: true,
+          bonusDate: null,
+          queue: { itemId: "l4-i3", retired: true, skipRevision: 0, skippedRevision: 0, retiredByParent: false },
+        },
+      ],
+      // CONTRACT.md §18: variants made by the cron. Math variants are READY when the code checked them.
+      variants: [
+        variant("l4-i0", 1, "5 × 7 bằng bao nhiêu?", "35", "READY", ago(2 * 24 * 60, now)),
+        variant("l4-i0", 2, "Có 5 túi, mỗi túi 8 quả cam. Có tất cả bao nhiêu quả cam?", "Có 40 quả cam.", "PENDING", ago(60, now)),
+        variant("l4-i1", 1, "7 × 6 bằng bao nhiêu?", "42", "REJECTED", ago(2 * 24 * 60, now)),
+        variant("l4-i3", 1, "8 × 3 bằng bao nhiêu?", "24", "READY", ago(2 * 24 * 60, now)),
       ],
     },
     l5: {

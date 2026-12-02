@@ -102,6 +102,12 @@ data class ReviewItem(
     val similarOf: String?,
     val retired: Boolean = false,
     val skipNext: Boolean = false,
+    /** §18: true after any answer that was not FIRST_TRY. */
+    val everWrong: Boolean = false,
+    /** §18: the day it was a bonus card. Null = never. */
+    val bonusDate: LocalDate? = null,
+    /** §18: retired by the parent on the web. Never a bonus card. */
+    val retiredByParent: Boolean = false,
 ) {
     /**
      * True when the grader uses the prompt for similar questions (`GradeReviewRequest.similar`).
@@ -114,20 +120,106 @@ data class ReviewItem(
         get() = origin == ReviewOrigin.SIMILAR || (origin == ReviewOrigin.GENERATED && sourceQuote.isBlank())
 }
 
-fun ReviewItem.toCard(): ReviewCard = ReviewCard(id, box, dueDate, lastResultCorrect, createdOrder, retired)
+fun ReviewItem.toCard(): ReviewCard = ReviewCard(
+    id = id,
+    box = box,
+    dueDate = dueDate,
+    lastResultCorrect = lastResultCorrect,
+    createdOrder = createdOrder,
+    retired = retired,
+    everWrong = everWrong,
+    bonusDate = bonusDate,
+    retiredByParent = retiredByParent,
+)
 
-/** A review item with the lesson data that the grader and the screen need. */
-data class ReviewEntry(val item: ReviewItem, val lessonTitle: String, val subject: Subject, val lessonText: String)
+/**
+ * A READY variant of a review item (server/CONTRACT.md §18): a new question of the same skill and
+ * difficulty. [itemId] is the root item. [position]: 1, 2, 3 in creation order.
+ */
+data class ReviewVariant(
+    val id: String,
+    val itemId: String,
+    val position: Int,
+    val question: String,
+    val answer: String,
+    val hint: String,
+    val criteria: String,
+)
+
+/** The question the child sees on a card: the root item or its variant. The grader uses the same fields. */
+data class ShownQuestion(
+    val question: String,
+    val answer: String,
+    val hint: String,
+    val criteria: String,
+    /** "" for a variant: its text is not in the lesson. */
+    val sourceQuote: String,
+)
+
+/**
+ * A review item with the lesson data that the grader and the screen need.
+ * - [variant]: the variant shown in this session, or null for the root question. Chosen when the session
+ *   opens (ReviewScheduler.pickVariant) and fixed for the card, also for the second try after the hint.
+ * - [bonus]: a retired item that fills a short day (§18.1). Its answer never changes the schedule.
+ */
+data class ReviewEntry(
+    val item: ReviewItem,
+    val lessonTitle: String,
+    val subject: Subject,
+    val lessonText: String,
+    val variant: ReviewVariant? = null,
+    val bonus: Boolean = false,
+) {
+    /** What the screen shows and what the grader gets. */
+    val shown: ShownQuestion
+        get() = variant?.let { ShownQuestion(it.question, it.answer, it.hint, it.criteria, sourceQuote = "") }
+            ?: ShownQuestion(item.question, item.answer, item.hint, item.criteria, item.sourceQuote)
+
+    /** A variant is not quoted from the lesson, so it is graded like a similar question. */
+    val gradesAsSimilar: Boolean
+        get() = variant != null || item.gradesAsSimilar
+}
+
+/**
+ * Everything a selection needs ([ReviewRepository.pool]).
+ * - [variants]: READY variants by item id.
+ * - [shown]: by item id, the attempts that showed a variant (the pick rule of §18.1).
+ * - [answeredToday]: ids of the items with an attempt today (Vietnam date). Their number makes bonus
+ *   slots smaller, and such an item is never a bonus card today.
+ */
+data class ReviewPool(
+    val entries: List<ReviewEntry>,
+    val variants: Map<String, List<ReviewVariant>> = emptyMap(),
+    val shown: Map<String, List<ShownVariant>> = emptyMap(),
+    val answeredToday: Set<String> = emptySet(),
+)
 
 /**
  * What the "Ôn bài" button shows.
- * - [count]: available cards on that day, before the per-session limit. Skipped cards are not counted.
- * - [allSkipped]: there are due cards, but the parent skipped all of them for this session (CONTRACT.md §17).
+ * - [count]: available cards on that day, before the per-session limit: due cards (skipped cards are not
+ *   counted) plus bonus cards (§18.1).
+ * - [allSkipped]: there are due cards, but the parent skipped all of them for this session (CONTRACT.md §17),
+ *   and there is no bonus card either.
  */
 data class ReviewAvailability(val count: Int, val allSkipped: Boolean = false)
 
-/** The new schedule of one item after an answer (ReviewScheduler.next). Saved with the attempt. */
-data class ReviewSchedule(val box: Int, val dueDate: LocalDate, val lastResultCorrect: Boolean, val retired: Boolean)
+/**
+ * The new schedule of one item after an answer (ReviewScheduler.next). Saved with the attempt.
+ * [everWrong] only goes from false to true in the database.
+ */
+data class ReviewSchedule(
+    val box: Int,
+    val dueDate: LocalDate,
+    val lastResultCorrect: Boolean,
+    val retired: Boolean,
+    val everWrong: Boolean = false,
+)
+
+/**
+ * The final outcome of a bonus card (§18.1): only bonusDate and everWrong change.
+ * Box, due date, retired and lastResultCorrect stay as they are.
+ */
+data class BonusMark(val bonusDate: LocalDate, val everWrong: Boolean)
 
 /** An empty opening consumes the skips without recording a completed review session. */
 data class ReviewOpening(val sessionId: String?, val entries: List<ReviewEntry>)
@@ -213,19 +305,29 @@ interface ReviewRepository {
     /** All items of the child's READY lessons. */
     suspend fun entries(profileId: String): List<ReviewEntry>
 
+    /** [entries] plus the READY variants, the shown history and today's answered items (§18). */
+    suspend fun pool(profileId: String, today: LocalDate): ReviewPool
+
     /** For the "Ôn bài" button. The same selection as [openSession], so the button never promises more. */
     suspend fun availability(profileId: String, today: LocalDate): ReviewAvailability =
-        selectReview(entries(profileId), today).availability
+        selectReview(pool(profileId, today), today).availability
 
     /**
      * "Nhờ anh/chị giải thích": saves an OPEN help request with reason REVIEW_EXPLAIN for [itemId]
      * (reviewSessionId = [sessionId], no check session, no question).
+     * - [variantId]: the variant the child saw (§18), saved as reviewVariantId. Null = the root question.
      * - An OPEN REVIEW_EXPLAIN request for the same item already there: no new row, and Ok too.
      *   The check and the insert are one transaction.
      * - No Telegram from the tablet: the sync pushes the row, and the server sends the message.
      * - It never throws: a database error is an Error value (the class name only).
      */
-    suspend fun requestExplain(profileId: String, sessionId: String, itemId: String, at: Instant): AppResult<Unit>
+    suspend fun requestExplain(
+        profileId: String,
+        sessionId: String,
+        itemId: String,
+        at: Instant,
+        variantId: String? = null,
+    ): AppResult<Unit>
 
     /** A new session row. Returns its id. */
     suspend fun startSession(profileId: String, at: Instant): String
@@ -235,7 +337,7 @@ interface ReviewRepository {
 
     /** Room runs selection and consumption in one transaction. */
     suspend fun openSession(profileId: String, today: LocalDate, at: Instant): ReviewOpening? {
-        val selection = selectReview(entries(profileId), today)
+        val selection = selectReview(pool(profileId, today), today)
         if (selection.entries.isEmpty() && !selection.availability.allSkipped) return null
         if (selection.hasSkips) consumeSkips(profileId)
         val sessionId = if (selection.entries.isEmpty()) null else startSession(profileId, at)
@@ -245,6 +347,8 @@ interface ReviewRepository {
     /**
      * One answer of the child. [verdict] is null for DONT_KNOW or when grading failed. [note]: "" or the cannot-grade reason.
      * [schedule]: the new schedule of the item, saved in the same transaction as the attempt. Null = no change.
+     * [variantId]: the variant the child saw (§18). Null = the root question.
+     * [bonus]: a bonus card's final outcome, saved in the same transaction. It never comes with [schedule].
      * A missing session or item saves nothing.
      */
     suspend fun addAttempt(
@@ -256,6 +360,8 @@ interface ReviewRepository {
         note: String,
         at: Instant,
         schedule: ReviewSchedule? = null,
+        variantId: String? = null,
+        bonus: BonusMark? = null,
     )
 
     /** Sets completedAt. M4 counts completed sessions for the streak. */
@@ -325,8 +431,9 @@ interface AddLessonActions {
 
 /**
  * The result of one card in a session.
- * Leitner (ReviewScheduler.next): only FIRST_TRY counts as correct. AFTER_HINT and SHOWN_ANSWER count as
- * wrong (again tomorrow before the final review). NOT_GRADED and SKIPPED do not change the card.
+ * Schedule (ReviewScheduler.next, §18): only FIRST_TRY counts as correct. AFTER_HINT and SHOWN_ANSWER count
+ * as wrong (they set everWrong, and a wrong 3rd review adds one more day). NOT_GRADED and SKIPPED do not
+ * change the card.
  */
 enum class CardOutcome {
     /** Right at the first answer. */

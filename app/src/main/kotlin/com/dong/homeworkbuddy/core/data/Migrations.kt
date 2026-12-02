@@ -3,6 +3,8 @@ package com.dong.homeworkbuddy.core.data
 import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
+import com.dong.homeworkbuddy.core.sync.SCHEDULE_COLUMNS
+import com.dong.homeworkbuddy.core.sync.SCHEDULE_COLUMNS_V7
 import com.dong.homeworkbuddy.core.sync.SYNC_TABLES
 import com.dong.homeworkbuddy.core.sync.allTriggerSql
 import com.dong.homeworkbuddy.core.sync.backfillSql
@@ -134,7 +136,10 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
-/** Keeps the entire review history. Old box 3 cards get their final review on their existing due date. */
+/**
+ * Keeps the entire review history. Old box 3 cards get their final review on their existing due date.
+ * - The trigger uses the v7 column list on purpose: everWrong and bonusDate do not exist yet here.
+ */
 val MIGRATION_6_7 = object : Migration(6, 7) {
     override suspend fun migrate(connection: SQLiteConnection) {
         connection.execSQL("ALTER TABLE review_items ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
@@ -142,9 +147,44 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
         connection.execSQL("ALTER TABLE review_items ADD COLUMN skippedRevision INTEGER NOT NULL DEFAULT 0")
         connection.execSQL("ALTER TABLE sync_state ADD COLUMN reviewQueueRestored INTEGER NOT NULL DEFAULT 0")
         connection.execSQL("DROP TRIGGER IF EXISTS sync_review_items_upd")
-        triggerSql(SYNC_TABLES.single { it.name == "review_items" }).forEach(connection::execSQL)
+        triggerSql(reviewItemsTable(), SCHEDULE_COLUMNS_V7).forEach(connection::execSQL)
     }
 }
+
+/**
+ * v8 (server/CONTRACT.md §18): review variants, the 3-day schedule and bonus cards.
+ * - New table review_variants with an index on itemId. No sync trigger: the server owns it.
+ * - New columns only (ADD COLUMN, no table rebuild): review_items.everWrong / bonusDate /
+ *   retiredByParent, review_attempts.variantId, help_requests.reviewVariantId and
+ *   sync_state.reviewVariantsRestored (the next pull asks for `variants=restore`, like reviewQueue in v7).
+ * - Backfill: everWrong = 1 for items with an INCORRECT attempt. Inside the migration no trigger
+ *   fires on everWrong yet, so the backfill queues nothing (the server runs the same backfill).
+ * - Then the review_items update trigger is made again, so it also fires on everWrong and bonusDate.
+ */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `review_variants` (`id` TEXT NOT NULL, `itemId` TEXT NOT NULL, " +
+                "`position` INTEGER NOT NULL, `question` TEXT NOT NULL, `answer` TEXT NOT NULL, " +
+                "`hint` TEXT NOT NULL, `criteria` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        )
+        connection.createIndexes("review_variants", "itemId")
+        connection.execSQL("ALTER TABLE review_items ADD COLUMN everWrong INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("ALTER TABLE review_items ADD COLUMN bonusDate INTEGER")
+        connection.execSQL("ALTER TABLE review_items ADD COLUMN retiredByParent INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("ALTER TABLE review_attempts ADD COLUMN variantId TEXT")
+        connection.execSQL("ALTER TABLE help_requests ADD COLUMN reviewVariantId TEXT")
+        connection.execSQL("ALTER TABLE sync_state ADD COLUMN reviewVariantsRestored INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL(
+            "UPDATE review_items SET everWrong = 1 " +
+                "WHERE id IN (SELECT itemId FROM review_attempts WHERE verdict = 'INCORRECT')",
+        )
+        connection.execSQL("DROP TRIGGER IF EXISTS sync_review_items_upd")
+        triggerSql(reviewItemsTable(), SCHEDULE_COLUMNS).forEach(connection::execSQL)
+    }
+}
+
+private fun reviewItemsTable() = SYNC_TABLES.single { it.name == "review_items" }
 
 /** The 5 v2 sync tables. The SQL is the same as in 4.json. */
 private fun createSyncTables(connection: SQLiteConnection) {
@@ -193,4 +233,12 @@ private fun SQLiteConnection.createIndexes(table: String, vararg columns: String
 
 /** Every migration, oldest first. AppDatabase adds them all. */
 internal val ALL_MIGRATIONS =
-    arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+    arrayOf(
+        MIGRATION_1_2,
+        MIGRATION_2_3,
+        MIGRATION_3_4,
+        MIGRATION_4_5,
+        MIGRATION_5_6,
+        MIGRATION_6_7,
+        MIGRATION_7_8,
+    )

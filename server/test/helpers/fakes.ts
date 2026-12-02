@@ -10,8 +10,12 @@ export class FakeKv {
   async get(key: string): Promise<string | null> {
     return this.data.get(key) ?? null;
   }
-  async put(key: string, value: string): Promise<void> {
+  /** expirationTtl of each put that had one (the fake does not expire keys). */
+  readonly ttl = new Map<string, number>();
+  async put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> {
     this.data.set(key, value);
+    if (options?.expirationTtl !== undefined) this.ttl.set(key, options.expirationTtl);
+    else this.ttl.delete(key);
   }
   async delete(key: string): Promise<void> {
     this.data.delete(key);

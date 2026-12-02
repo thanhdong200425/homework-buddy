@@ -41,6 +41,8 @@ data class HelpRequest(
     val reviewItemId: String?,
     /** REVIEW_EXPLAIN only: the review session of the tap. Null for other reasons. */
     val reviewSessionId: String?,
+    /** REVIEW_EXPLAIN only: the variant the child saw (server/CONTRACT.md §18). Null = the root question. */
+    val reviewVariantId: String? = null,
 )
 
 /** The review card of a REVIEW_EXPLAIN request, for "Anh/chị đã xem" (server/CONTRACT.md §16). */
@@ -59,7 +61,10 @@ data class HelpRequestDetail(
     /** The newest retake photo of the question, if any. */
     val fixPhoto: File?,
     val attempts: List<AttemptRecord>,
-    /** REVIEW_EXPLAIN only: the question and answer of the review item. Null for other reasons, or when the item is gone. */
+    /**
+     * REVIEW_EXPLAIN only: the question and answer the child saw (the variant when reviewVariantId is set,
+     * else the review item). Null for other reasons, or when the item or the variant is gone.
+     */
     val review: ReviewHelpInfo?,
 )
 

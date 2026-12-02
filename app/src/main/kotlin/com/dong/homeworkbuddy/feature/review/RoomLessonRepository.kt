@@ -15,6 +15,7 @@ import com.dong.homeworkbuddy.core.data.entities.LessonPageEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewAttemptEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewSessionEntity
+import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.KidProfile
@@ -54,6 +55,7 @@ class RoomLessonRepository(
     private val itemDao = db.reviewItemDao()
     private val sessionDao = db.reviewSessionDao()
     private val attemptDao = db.reviewAttemptDao()
+    private val variantDao = db.reviewVariantDao()
 
     override suspend fun profile(id: String): KidProfile? = db.profileDao().byId(id)?.toKidProfile()
 
@@ -272,7 +274,24 @@ class RoomLessonRepository(
     }
 
     /**
+     * One read transaction, so the items, variants and attempts come from the same moment.
+     * "Today" is [today] from 00:00 to 24:00 in Vietnam time (AppClock.ZONE), never the device zone.
+     */
+    override suspend fun pool(profileId: String, today: LocalDate): ReviewPool = db.withReadTransaction {
+        val from = today.atStartOfDay(AppClock.ZONE).toInstant()
+        val to = today.plusDays(1).atStartOfDay(AppClock.ZONE).toInstant()
+        ReviewPool(
+            entries = entries(profileId),
+            variants = variantDao.forProfile(profileId).map { it.toVariant() }.groupBy { it.itemId },
+            shown = attemptDao.shownVariants(profileId)
+                .groupBy({ it.itemId }, { ShownVariant(it.variantId, it.at) }),
+            answeredToday = attemptDao.answeredItemIds(profileId, from, to).toSet(),
+        )
+    }
+
+    /**
      * A REVIEW_EXPLAIN help request (see HelpRequestDao.insertReviewExplainIfNone for the dedup).
+     * - [variantId] is saved as reviewVariantId, so the web and KidResults show the question the child saw.
      * - sessionId and questionId stay null: sessionId has a foreign key to check_sessions.
      * - Errors are values. The log has only the exception class name, never child text.
      */
@@ -281,6 +300,7 @@ class RoomLessonRepository(
         sessionId: String,
         itemId: String,
         at: Instant,
+        variantId: String?,
     ): AppResult<Unit> = try {
         db.helpRequestDao().insertReviewExplainIfNone(
             HelpRequestEntity(
@@ -298,6 +318,7 @@ class RoomLessonRepository(
                 seenByKid = false,
                 reviewItemId = itemId,
                 reviewSessionId = sessionId,
+                reviewVariantId = variantId,
             ),
         )
         AppResult.Ok(Unit)
@@ -323,7 +344,10 @@ class RoomLessonRepository(
     override suspend fun openSession(profileId: String, today: LocalDate, at: Instant): ReviewOpening? =
         db.withWriteTransaction { super<ReviewRepository>.openSession(profileId, today, at) }
 
-    /** A missing session or item changes nothing (see ReviewAttemptDao.insertIfLinksExist). */
+    /**
+     * A missing session or item changes nothing (see ReviewAttemptDao.insertIfLinksExist).
+     * The schedule (or the bonus mark) is saved in the same write transaction as the attempt.
+     */
     override suspend fun addAttempt(
         sessionId: String,
         itemId: String,
@@ -333,6 +357,8 @@ class RoomLessonRepository(
         note: String,
         at: Instant,
         schedule: ReviewSchedule?,
+        variantId: String?,
+        bonus: BonusMark?,
     ) {
         val attempt = ReviewAttemptEntity(
             id = newId(),
@@ -343,14 +369,25 @@ class RoomLessonRepository(
             verdict = verdict,
             note = note,
             at = at.millis(),
+            variantId = variantId,
         )
-        if (schedule == null) {
+        if (schedule == null && bonus == null) {
             attemptDao.insertIfLinksExist(attempt)
             return
         }
         db.withWriteTransaction {
             if (!attemptDao.insertIfLinksExist(attempt)) return@withWriteTransaction
-            updateSchedule(itemId, schedule.box, schedule.dueDate, schedule.lastResultCorrect, schedule.retired)
+            if (schedule != null) {
+                itemDao.updateSchedule(
+                    itemId,
+                    schedule.box,
+                    schedule.dueDate,
+                    schedule.lastResultCorrect,
+                    schedule.retired,
+                    schedule.everWrong,
+                )
+            }
+            if (bonus != null) itemDao.markBonus(itemId, bonus.bonusDate, bonus.everWrong)
         }
     }
 
@@ -463,6 +500,19 @@ class RoomLessonRepository(
         similarOf = similarOf,
         retired = retired,
         skipNext = skipRevision > skippedRevision,
+        everWrong = everWrong,
+        bonusDate = bonusDate,
+        retiredByParent = retiredByParent,
+    )
+
+    private fun ReviewVariantEntity.toVariant() = ReviewVariant(
+        id = id,
+        itemId = itemId,
+        position = position,
+        question = question,
+        answer = answer,
+        hint = hint,
+        criteria = criteria,
     )
 
     /** Millis only, because the database keeps millis. So a returned value equals the saved one. */

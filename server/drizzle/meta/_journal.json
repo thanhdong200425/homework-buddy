@@ -29,6 +29,13 @@
       "when": 1795013229647,
       "tag": "0003_review_queue",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796219079376,
+      "tag": "0004_review_variants",
+      "breakpoints": true
     }
   ]
 }

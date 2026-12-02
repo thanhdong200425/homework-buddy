@@ -20,6 +20,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 
 // The JSON must match server/src/shared/api.ts exactly: the zod schemas reject other shapes.
 class SyncApiTest {
@@ -220,7 +221,7 @@ class SyncApiTest {
 
         val answer = (api.pull(10) as AppResult.Ok).value
 
-        assertEquals("/api/device/sync/pull?after=10&reviewQueue=1", backend.calls.single().path)
+        assertEquals("/api/device/sync/pull?after=10&reviewQueue=1&variants=1", backend.calls.single().path)
         assertEquals(15L, answer.cursor)
         val lesson = answer.changes[0].change as Change.LessonDecided
         assertEquals(DecidedStatus.READY, lesson.status)
@@ -260,6 +261,113 @@ class SyncApiTest {
             answer.changes[0].change,
         )
         assertEquals(Change.RewardUsed("g1", 1_763_000_000_000), answer.changes[1].change)
+    }
+
+    // ---------- §18: review variants ----------
+
+    @Test
+    fun pullAsksForVariants_andRestoreModesAreSeparate() = runTest {
+        repeat(3) { backend.enqueue("""{"changes":[],"cursor":0}""") }
+
+        api.pull(0, restoreReviewQueue = true, restoreVariants = false)
+        api.pull(0, restoreReviewQueue = false, restoreVariants = true)
+        api.pull(0, restoreReviewQueue = true, restoreVariants = true)
+
+        assertEquals(
+            listOf(
+                "/api/device/sync/pull?after=0&reviewQueue=restore&variants=1",
+                "/api/device/sync/pull?after=0&reviewQueue=1&variants=restore",
+                "/api/device/sync/pull?after=0&reviewQueue=restore&variants=restore",
+            ),
+            backend.calls.map { it.path },
+        )
+    }
+
+    @Test
+    fun pullReadsReviewVariantsChanged_theRestoreList_andRetiredByParent() = runTest {
+        backend.enqueue(
+            """
+            {"changes":[
+              {"seq":21,"decisionId":"d21","change":{"kind":"REVIEW_VARIANTS_CHANGED","itemId":"i1","variants":[
+                {"id":"v1","itemId":"i1","position":1,"question":"Q1","answer":"A1","hint":"H1","criteria":"C1"},
+                {"id":"v2","itemId":"i1","position":2,"question":"Q2","answer":"A2","hint":"","criteria":""}]}},
+              {"seq":22,"decisionId":"d22","change":{"kind":"REVIEW_VARIANTS_CHANGED","itemId":"i2","variants":[]}},
+              {"seq":23,"decisionId":"d23","change":{"kind":"REVIEW_ITEM_MANAGED","queue":{"itemId":"i3",
+                "retired":true,"skipRevision":0,"skippedRevision":0,"retiredByParent":true}}},
+              {"seq":24,"decisionId":"d24","change":{"kind":"REVIEW_ITEM_MANAGED","queue":{"itemId":"i4",
+                "retired":false,"skipRevision":1,"skippedRevision":0}}}
+            ],"cursor":24,
+            "reviewVariants":[{"id":"v1","itemId":"i1","position":1,"question":"Q1","answer":"A1","hint":"H1",
+              "criteria":"C1"}]}
+            """.trimIndent(),
+        )
+
+        val answer = (api.pull(20) as AppResult.Ok).value
+
+        val v1 = ReviewVariantDto("v1", "i1", 1, "Q1", "A1", "H1", "C1")
+        assertEquals(
+            Change.ReviewVariantsChanged("i1", listOf(v1, ReviewVariantDto("v2", "i1", 2, "Q2", "A2", "", ""))),
+            answer.changes[0].change,
+        )
+        // An empty list: the item has no READY variant any more.
+        assertEquals(Change.ReviewVariantsChanged("i2", emptyList()), answer.changes[1].change)
+        assertEquals(
+            ReviewQueueState("i3", retired = true, skipRevision = 0, skippedRevision = 0, retiredByParent = true),
+            (answer.changes[2].change as Change.ReviewItemManaged).queue,
+        )
+        // An older server sends no retiredByParent: false.
+        assertFalse((answer.changes[3].change as Change.ReviewItemManaged).queue.retiredByParent)
+        assertEquals(listOf(v1), answer.reviewVariants)
+        assertNull(answer.reviewQueue)
+    }
+
+    @Test
+    fun pullWithoutTheVariantsField_hasNoRestoreList() = runTest {
+        backend.enqueue("""{"changes":[],"cursor":3}""")
+
+        assertNull((api.pull(3) as AppResult.Ok).value.reviewVariants)
+    }
+
+    @Test
+    fun reviewItemReadsEverWrongAndBonusDate_missingMeansFalseAndNull() {
+        val base = """"lessonId":"l1","profileId":"p1","position":0,"question":"Q","answer":"A","hint":"",
+            "criteria":"","sourceQuote":"","origin":"BOOK","box":3,"dueDate":20405,"lastResultCorrect":false,
+            "createdOrder":1"""
+
+        val old = SyncJson.decodeFromString(ReviewItemDto.serializer(), """{"id":"i1",$base}""")
+        val new = SyncJson.decodeFromString(
+            ReviewItemDto.serializer(),
+            """{"id":"i2",$base,"everWrong":true,"bonusDate":20410,
+              "queue":{"itemId":"i2","retired":true,"skipRevision":0,"skippedRevision":0,"retiredByParent":true}}""",
+        )
+
+        assertFalse(old.everWrong)
+        assertNull(old.bonusDate)
+        assertTrue(new.everWrong)
+        assertEquals(20_410L, new.bonusDate)
+        val entity = new.toEntity(profileId = "p1")
+        assertTrue(entity.everWrong)
+        assertEquals(LocalDate.ofEpochDay(20_410), entity.bonusDate)
+        assertTrue(entity.retiredByParent)
+        assertTrue(entity.retired)
+        val oldEntity = old.toEntity(profileId = "p1")
+        assertFalse(oldEntity.everWrong || oldEntity.retiredByParent)
+        assertNull(oldEntity.bonusDate)
+    }
+
+    @Test
+    fun bootstrapReadsTheVariants_missingIsNull() = runTest {
+        backend.enqueue(
+            """{"profiles":[],"lessons":[],"items":[],"cursor":5,"reviewVariants":[
+              {"id":"v1","itemId":"i1","position":1,"question":"Q","answer":"A","hint":"H","criteria":"C"}]}""",
+        )
+        backend.enqueue("""{"profiles":[],"lessons":[],"items":[],"cursor":5}""")
+
+        val answer = (api.bootstrap() as AppResult.Ok).value
+        val older = (api.bootstrap() as AppResult.Ok).value
+
+        assertEquals(listOf(ReviewVariantDto("v1", "i1", 1, "Q", "A", "H", "C")), answer.reviewVariants)
+        assertNull(older.reviewVariants)
     }
 
     @Test

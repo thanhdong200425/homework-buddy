@@ -2,11 +2,11 @@
 // profiles, pin, devices, ai usage. Shapes: src/shared/web-api.ts. Auth (/auth/*) and GET /photos/:id
 // belong to server-core. Every write is a decision: applyDecision with source "web".
 // The lesson generation routes save their AI calls and return proposals to the editor.
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { type Decision, type ReviewItemDto, Subject } from "../../shared/api";
-import { previewReviewQueue } from "../../shared/review-preview";
+import { BONUS_WINDOW_DAYS, previewReviewQueue } from "../../shared/review-preview";
 import {
   type AppEventList,
   type CheckSessionDetail,
@@ -16,6 +16,7 @@ import {
   type LessonList,
   type LessonSummary,
   type Overview,
+  type PendingVariantLesson,
   type ProfileList,
   type ReviewSessionDetail,
   type SessionList,
@@ -33,6 +34,8 @@ import {
   WebRejectRequest,
   type WebSimilarAnswer,
   WebSimilarRequest,
+  WebVariantDecide,
+  type WebReviewVariant,
 } from "../../shared/web-api";
 import { runSimilarItem, runTask } from "../ai/tasks";
 import { GENERATE_REVIEW_ITEMS_TASK } from "../ai/task-defs";
@@ -53,6 +56,7 @@ import {
   reviewAttempts,
   reviewItems,
   reviewSessions,
+  reviewVariants,
 } from "../db/schema";
 import { answerDecision } from "../decisions";
 import { depsOf } from "../deps";
@@ -147,21 +151,79 @@ webRoutes.get("/kids/:profileId/review-queue", async (c) => {
   const profileId = c.req.param("profileId");
   if (!(await profileExists(db, profileId))) return fail(c, "NOT_FOUND", "Unknown profile");
   const today = vnDay(c.var.now());
-  const rows = await db
-    .select({ item: reviewItems, lessonTitle: lessons.title, subject: lessons.subject })
-    .from(reviewItems)
-    .innerJoin(lessons, eq(lessons.id, reviewItems.lessonId))
-    .where(and(
-      eq(reviewItems.profileId, profileId),
-      eq(lessons.status, "READY"),
-      eq(reviewItems.retired, false),
-      or(isNull(reviewItems.dueDate), lte(reviewItems.dueDate, today)),
-    ));
-  return c.json(previewReviewQueue(rows.map(({ item, lessonTitle, subject }) => ({
+  const todayEpoch = epochDay(today);
+  const oldestBonusDue = dayOf(todayEpoch - BONUS_WINDOW_DAYS);
+  const readyVariant = sql`EXISTS (SELECT 1 FROM ${reviewVariants}
+    WHERE ${reviewVariants.itemId} = ${reviewItems.id} AND ${reviewVariants.status} = 'READY')`;
+  // An answer to this item today (Vietnam date). Such an item is never a bonus card (CONTRACT.md §18.1).
+  const answeredItemToday = sql`EXISTS (SELECT 1 FROM ${reviewAttempts}
+    WHERE ${reviewAttempts.itemId} = ${reviewItems.id}
+    AND (${reviewAttempts.at} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${today}::date)`;
+  const itemSelect = { item: reviewItems, lessonTitle: lessons.title, subject: lessons.subject };
+  const [dueRows, bonusRows, answered, pending] = await Promise.all([
+    db
+      .select(itemSelect)
+      .from(reviewItems)
+      .innerJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+      .where(and(
+        eq(reviewItems.profileId, profileId),
+        eq(lessons.status, "READY"),
+        eq(reviewItems.retired, false),
+        or(isNull(reviewItems.dueDate), lte(reviewItems.dueDate, today)),
+      )),
+    // Bonus candidates (CONTRACT.md §18). previewReviewQueue checks the same rules again.
+    db
+      .select(itemSelect)
+      .from(reviewItems)
+      .innerJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+      .where(and(
+        eq(reviewItems.profileId, profileId),
+        eq(lessons.status, "READY"),
+        eq(reviewItems.retired, true),
+        eq(reviewItems.retiredByParent, false),
+        eq(reviewItems.everWrong, true),
+        isNull(reviewItems.bonusDate),
+        isNotNull(reviewItems.dueDate),
+        gte(reviewItems.dueDate, oldestBonusDue),
+        readyVariant,
+        sql`NOT ${answeredItemToday}`,
+      )),
+    // Distinct items with a review answer today (Vietnam date), like the tablet's slot rule.
+    db
+      .select({ n: sql<number>`count(DISTINCT ${reviewAttempts.itemId})::int` })
+      .from(reviewAttempts)
+      .innerJoin(reviewSessions, eq(reviewSessions.id, reviewAttempts.sessionId))
+      .where(and(
+        eq(reviewSessions.profileId, profileId),
+        sql`(${reviewAttempts.at} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${today}::date`,
+      )),
+    // Lessons with variants that wait for the parent.
+    db
+      .select({ lessonId: lessons.id, lessonTitle: lessons.title, subject: lessons.subject, count: count() })
+      .from(reviewVariants)
+      .innerJoin(lessons, eq(lessons.id, reviewVariants.lessonId))
+      .where(and(eq(reviewVariants.profileId, profileId), eq(reviewVariants.status, "PENDING"), eq(lessons.status, "READY")))
+      .groupBy(lessons.id, lessons.title, lessons.subject)
+      .orderBy(asc(lessons.title), asc(lessons.id)),
+  ]);
+  const candidates = [
+    ...dueRows.map((r) => ({ ...r, hasReadyVariant: false })),
+    ...bonusRows.map((r) => ({ ...r, hasReadyVariant: true })),
+  ].map(({ item, lessonTitle, subject, hasReadyVariant }) => ({
     ...reviewItemDto(item),
     lessonTitle,
     subject: subject as Out<typeof Subject>,
-  })), epochDay(today)));
+    hasReadyVariant,
+    answeredToday: false, // the bonus query left out items with an answer today
+  }));
+  const preview = previewReviewQueue(candidates, todayEpoch, Number(answered[0]?.n ?? 0));
+  const pendingVariants: Out<typeof PendingVariantLesson>[] = pending.map((p) => ({
+    lessonId: p.lessonId,
+    lessonTitle: p.lessonTitle,
+    subject: p.subject as Out<typeof Subject>,
+    count: Number(p.count),
+  }));
+  return c.json({ ...preview, pendingVariants });
 });
 
 webRoutes.get("/check-sessions/:id", async (c) => {
@@ -224,10 +286,19 @@ webRoutes.get("/review-sessions/:id", async (c) => {
       .innerJoin(profiles, eq(profiles.id, reviewSessions.profileId))
       .where(eq(reviewSessions.id, id)),
     db
-      .select({ ra: reviewAttempts, question: reviewItems.question, expected: reviewItems.answer, lessonTitle: lessons.title })
+      .select({
+        ra: reviewAttempts,
+        question: reviewItems.question,
+        expected: reviewItems.answer,
+        lessonTitle: lessons.title,
+        // CONTRACT.md §18: the card showed a variant. Show what the child really saw.
+        variantQuestion: reviewVariants.question,
+        variantAnswer: reviewVariants.answer,
+      })
       .from(reviewAttempts)
       .leftJoin(reviewItems, eq(reviewItems.id, reviewAttempts.itemId))
       .leftJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+      .leftJoin(reviewVariants, eq(reviewVariants.id, reviewAttempts.variantId))
       .where(eq(reviewAttempts.sessionId, id))
       .orderBy(asc(reviewAttempts.at), asc(reviewAttempts.id)),
   ]);
@@ -244,8 +315,8 @@ webRoutes.get("/review-sessions/:id", async (c) => {
       id: r.ra.id,
       itemId: r.ra.itemId,
       lessonTitle: r.lessonTitle,
-      question: r.question,
-      expectedAnswer: r.expected,
+      question: r.variantQuestion ?? r.question,
+      expectedAnswer: r.variantAnswer ?? r.expected,
       answer: r.ra.answer,
       source: r.ra.source as Attempt["source"],
       verdict: r.ra.verdict as Attempt["verdict"],
@@ -333,11 +404,13 @@ webRoutes.get("/lessons", async (c) => {
 webRoutes.get("/lessons/:id", async (c) => {
   const db = c.var.db;
   const id = c.req.param("id");
-  const [rows, pageRows, draftRows, itemRows] = await Promise.all([
+  const [rows, pageRows, draftRows, itemRows, variantRows] = await Promise.all([
     lessonSelect(db).where(eq(lessons.id, id)),
     db.select({ id: lessonPages.id }).from(lessonPages).where(eq(lessonPages.lessonId, id)).orderBy(asc(lessonPages.pageOrder), asc(lessonPages.id)),
     db.select().from(lessonDrafts).where(eq(lessonDrafts.lessonId, id)),
     db.select().from(reviewItems).where(eq(reviewItems.lessonId, id)).orderBy(asc(reviewItems.position), asc(reviewItems.id)),
+    db.select().from(reviewVariants).where(eq(reviewVariants.lessonId, id))
+      .orderBy(asc(reviewVariants.itemId), asc(reviewVariants.position), asc(reviewVariants.id)),
   ]);
   const row = rows[0];
   if (!row) return fail(c, "NOT_FOUND", "Unknown lesson");
@@ -357,6 +430,7 @@ webRoutes.get("/lessons/:id", async (c) => {
         ? { imageQuality: draft.imageQuality as NonNullable<Detail["draft"]>["imageQuality"], items: draftItemsOf(draft.items) }
         : null,
     items: row.l.status === "READY" ? itemRows.map(reviewItemDto) : [],
+    variants: row.l.status === "READY" ? variantRows.map(webVariant) : [],
   };
   return c.json(answer);
 });
@@ -454,6 +528,13 @@ webRoutes.post("/lessons/:id/generate-review", async (c) => {
   return c.json({ items } satisfies Out<typeof WebGenerateReviewAnswer>);
 });
 
+/** "Duyệt" / "Bỏ" for a PENDING variant (CONTRACT.md §18). applied = false when it is not PENDING any more. */
+webRoutes.post("/review-variants/:id", async (c) => {
+  const body = await bodyOf(c, WebVariantDecide);
+  if (!body) return fail(c, "INVALID_BODY", "Bad variant decision");
+  return decide(c, { kind: "variant.decide", variantId: c.req.param("id"), ...body });
+});
+
 webRoutes.post("/lessons/:lessonId/review-items/:itemId", async (c) => {
   const body = await bodyOf(c, WebManageReviewRequest);
   if (!body) return fail(c, "INVALID_BODY", "Bad review item action");
@@ -482,8 +563,36 @@ function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
     lastResultCorrect: r.lastResultCorrect,
     createdOrder: r.createdOrder,
     similarOf: r.similarOf,
-    queue: { itemId: r.id, retired: r.retired, skipRevision: r.skipRevision, skippedRevision: r.skippedRevision },
+    queue: {
+      itemId: r.id,
+      retired: r.retired,
+      skipRevision: r.skipRevision,
+      skippedRevision: r.skippedRevision,
+      retiredByParent: r.retiredByParent,
+    },
+    everWrong: r.everWrong,
+    bonusDate: r.bonusDate === null ? null : epochDay(r.bonusDate),
   };
+}
+
+function webVariant(v: typeof reviewVariants.$inferSelect): WebReviewVariant {
+  return {
+    id: v.id,
+    itemId: v.itemId,
+    position: v.position,
+    question: v.question,
+    answer: v.answer,
+    hint: v.hint,
+    criteria: v.criteria,
+    status: v.status as WebReviewVariant["status"],
+    createdAt: v.createdAt.toISOString(),
+    decidedAt: isoOrNull(v.decidedAt),
+  };
+}
+
+/** Epoch day → "YYYY-MM-DD". */
+function dayOf(epoch: number): string {
+  return new Date(epoch * 86_400_000).toISOString().slice(0, 10);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -501,6 +610,8 @@ webRoutes.get("/help", async (c) => {
       type: questions.type,
       // REVIEW_EXPLAIN (§16): the review question and its lesson title.
       reviewQuestion: reviewItems.question,
+      // CONTRACT.md §18: the variant the child saw, when there was one.
+      variantQuestion: reviewVariants.question,
       lessonTitle: lessons.title,
     })
     .from(helpRequests)
@@ -508,13 +619,14 @@ webRoutes.get("/help", async (c) => {
     .leftJoin(questions, eq(questions.id, helpRequests.questionId))
     .leftJoin(reviewItems, eq(reviewItems.id, helpRequests.reviewItemId))
     .leftJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+    .leftJoin(reviewVariants, eq(reviewVariants.id, helpRequests.reviewVariantId))
     .where(eq(helpRequests.status, status.data))
     .orderBy(desc(helpRequests.createdAt), asc(helpRequests.id))
     .limit(LIST_CAP);
   const answer: Out<typeof HelpList> = {
     requests: rows.map((r) =>
       helpSummary(r.h, r.nickname, r.label !== null && r.type !== null ? { label: r.label, type: r.type } : null, {
-        question: r.reviewQuestion,
+        question: r.variantQuestion ?? r.reviewQuestion,
         lessonTitle: r.lessonTitle,
       }),
     ),
@@ -537,7 +649,8 @@ webRoutes.get("/help/:id", async (c) => {
   // REVIEW_EXPLAIN (§16): the review item and the child's answers in that session. Other requests: no query.
   const itemId = isReviewExplain(h) ? h.reviewItemId : null;
   const reviewSessionId = itemId === null ? null : h.reviewSessionId;
-  const [questionRows, attemptRows, photoRows, itemRows, reviewAttemptRows] = await Promise.all([
+  const variantId = itemId === null ? null : h.reviewVariantId;
+  const [questionRows, attemptRows, photoRows, itemRows, reviewAttemptRows, variantRows] = await Promise.all([
     h.questionId === null ? Promise.resolve([]) : db.select().from(questions).where(eq(questions.id, h.questionId)),
     h.questionId === null
       ? Promise.resolve([])
@@ -559,13 +672,15 @@ webRoutes.get("/help/:id", async (c) => {
           .from(reviewAttempts)
           .where(and(eq(reviewAttempts.sessionId, reviewSessionId), eq(reviewAttempts.itemId, itemId)))
           .orderBy(asc(reviewAttempts.at), asc(reviewAttempts.id)),
+    variantId === null ? Promise.resolve([]) : db.select().from(reviewVariants).where(eq(reviewVariants.id, variantId)),
   ]);
   const question = questionRows[0] ?? null;
   const reviewItem = itemRows[0] ?? null;
   const reviewLesson =
     reviewItem && reviewItem.title !== null && reviewItem.subject !== null ? { title: reviewItem.title, subject: reviewItem.subject } : null;
+  const variant = variantRows[0] ?? null;
   const summary = helpSummary(h, found.nickname, question, {
-    question: reviewItem?.item.question ?? null,
+    question: variant?.question ?? reviewItem?.item.question ?? null,
     lessonTitle: reviewLesson?.title ?? null,
   });
   const answer: Out<typeof HelpDetail> = {
@@ -582,7 +697,7 @@ webRoutes.get("/help/:id", async (c) => {
     question: question ? questionView(question, attemptRows, h) : null,
     photos: photoRefs(photoRows),
     mathCheck: question ? mathCheckOf(question) : null,
-    review: helpReviewOf(h, reviewItem?.item ?? null, reviewLesson, reviewAttemptRows),
+    review: helpReviewOf(h, reviewItem?.item ?? null, reviewLesson, reviewAttemptRows, variant),
   };
   return c.json(answer);
 });

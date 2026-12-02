@@ -7,6 +7,7 @@ import com.dong.homeworkbuddy.core.data.AppDatabase
 import com.dong.homeworkbuddy.core.data.entities.LessonEntity
 import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
 import com.dong.homeworkbuddy.core.data.entities.ReviewItemEntity
+import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.data.entities.RewardGrantEntity
 import com.dong.homeworkbuddy.feature.check.CheckQuestion
 import com.dong.homeworkbuddy.feature.check.QuestionStatus
@@ -100,7 +101,25 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
     }
 
     private suspend fun applyQueue(queue: ReviewQueueState) {
-        db.reviewItemDao().applyQueue(queue.itemId, queue.retired, queue.skipRevision, queue.skippedRevision)
+        db.reviewItemDao().applyQueue(
+            queue.itemId,
+            queue.retired,
+            queue.skipRevision,
+            queue.skippedRevision,
+            queue.retiredByParent,
+        )
+    }
+
+    override suspend fun needsReviewVariantsRestore(): Boolean = syncDao.state()?.reviewVariantsRestored != true
+
+    /** review_variants has no trigger, but applying = 1 keeps the rule "server data never queues". */
+    override suspend fun restoreReviewVariants(variants: List<ReviewVariantDto>) {
+        db.withWriteTransaction {
+            syncDao.setApplying(true)
+            db.reviewVariantDao().replaceAll(variants.map { it.toEntity() })
+            syncDao.markReviewVariantsRestored()
+            syncDao.setApplying(false)
+        }
     }
 
     /**
@@ -152,6 +171,11 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
             is Change.RewardUsed -> db.rewardGrantDao().markUsed(change.grantId, Instant.ofEpochMilli(change.usedAt))
 
             is Change.ReviewItemManaged -> applyQueue(change.queue)
+
+            // Only the variants of this item change. A variant for another item in the list is still
+            // saved under its own itemId (the server never sends that).
+            is Change.ReviewVariantsChanged ->
+                db.reviewVariantDao().replaceForItem(change.itemId, change.variants.map { it.toEntity() })
         }
     }
 
@@ -222,6 +246,9 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         // seenByKid = true: after a reinstall, the child must not get a popup for old rewards.
         val grants = answer.grants.filter { it.profileId in profileIds }.map { it.toEntity(seenByKid = true) }
         if (grants.isNotEmpty()) db.rewardGrantDao().insertAllIfNew(grants)
+        // §18: the READY variants. The pull still asks for `variants=restore` once (the marker stays 0),
+        // like reviewQueue: the restore list is the newest state anyway.
+        answer.reviewVariants?.let { variants -> db.reviewVariantDao().replaceAll(variants.map { it.toEntity() }) }
         syncDao.setPullCursor(answer.cursor)
         syncDao.setApplying(false)
         true
@@ -257,6 +284,7 @@ class RoomSyncStore(private val db: AppDatabase, private val json: Json) :
         is Change.RewardEarned -> "REWARD_EARNED"
         is Change.RewardUsed -> "REWARD_USED"
         is Change.ReviewItemManaged -> "REVIEW_ITEM_MANAGED"
+        is Change.ReviewVariantsChanged -> "REVIEW_VARIANTS_CHANGED"
     }
 
     private companion object {
@@ -318,6 +346,20 @@ internal fun ReviewItemDto.toEntity(profileId: String) = ReviewItemEntity(
     retired = queue?.retired ?: false,
     skipRevision = queue?.skipRevision ?: 0,
     skippedRevision = queue?.skippedRevision ?: 0,
+    everWrong = everWrong,
+    bonusDate = bonusDate?.let(LocalDate::ofEpochDay),
+    retiredByParent = queue?.retiredByParent ?: false,
+)
+
+/** A READY variant from a pull or bootstrap. */
+internal fun ReviewVariantDto.toEntity() = ReviewVariantEntity(
+    id = id,
+    itemId = itemId,
+    position = position,
+    question = question,
+    answer = answer,
+    hint = hint,
+    criteria = criteria,
 )
 
 /** A new grant from a pull or a decision answer: not used yet, and not seen by the child yet. */

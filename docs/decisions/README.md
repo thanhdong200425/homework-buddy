@@ -5,4 +5,5 @@ Product and feature decisions, moved here from Claude memory on 2026-11-27.
 - `product-and-v1.md` — product scope, AI provider research and the Haiku-only choice, v1 plan (M0–M4).
 - `v2-remote.md` — v2 remote management: Worker, Neon, R2, sync, deploy.
 - `teacher-voice.md` — teacher voice for the 🔊 buttons (Google TTS + ElevenLabs), open questions.
+- `review-variants.md` — review variants, 3-day schedule and bonus cards (2026-12-02).
 - `status-history.md` — what was built and tested, by date.

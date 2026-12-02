@@ -1,6 +1,7 @@
 // OWNER: server-core. Mounted at /api/device: GET /bootstrap (BootstrapAnswer, CONTRACT §9).
 // A fresh install asks for this before it creates the sample profiles.
-// Only profiles, READY lessons, their review items, reward grants and the feed cursor: no PIN, no history.
+// Only profiles, READY lessons, their review items and READY variants, reward grants and the feed cursor:
+// no PIN, no history.
 import { asc, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type { z } from "zod";
@@ -8,6 +9,7 @@ import type { BootstrapAnswer, ReviewItemDto, RewardGrantDto, Subject as Subject
 import type { Db } from "../db/client";
 import { changeFeed, lessons, profiles, reviewItems, rewardGrants } from "../db/schema";
 import type { AppEnv } from "../env";
+import { loadReviewVariants } from "./pull";
 
 const DAY_MS = 86_400_000;
 
@@ -17,7 +19,7 @@ bootstrapRoutes.get("/bootstrap", async (c) => c.json(await loadBootstrap(c.get(
 
 /** Everything a new install needs. Exported for tests. */
 export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
-  const [profileRows, lessonRows, itemRows, grantRows, cursorRows] = await Promise.all([
+  const [profileRows, lessonRows, itemRows, grantRows, cursorRows, variantRows] = await Promise.all([
     db
       .select({ id: profiles.id, nickname: profiles.nickname, grade: profiles.grade })
       .from(profiles)
@@ -32,6 +34,8 @@ export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
     // Every grant, used and not used (CONTRACT §15): a new install keeps the child's rewards.
     db.select().from(rewardGrants).orderBy(asc(rewardGrants.earnedAt), asc(rewardGrants.id)),
     db.select({ seq: sql<string | null>`max(${changeFeed.seq})` }).from(changeFeed),
+    // CONTRACT.md §18: READY variants only (the tablet never sees PENDING or REJECTED ones).
+    loadReviewVariants(db),
   ]);
 
   return {
@@ -50,6 +54,7 @@ export async function loadBootstrap(db: Db): Promise<BootstrapAnswer> {
     items: itemRows.map(({ item }) => toItemDto(item)),
     grants: grantRows.map(toGrantDto),
     cursor: Number(cursorRows[0]?.seq ?? 0),
+    reviewVariants: variantRows,
   };
 }
 
@@ -89,8 +94,19 @@ function toItemDto(r: ReviewItemRow): ReviewItemDto {
     // SIMILAR items: the root item of the group (CONTRACT.md §16). The tablet's review picks one card per group.
     similarOf: r.similarOf,
     ...(r.retired || r.skipRevision > 0
-      ? { queue: { itemId: r.id, retired: r.retired, skipRevision: r.skipRevision, skippedRevision: r.skippedRevision } }
+      ? {
+          queue: {
+            itemId: r.id,
+            retired: r.retired,
+            skipRevision: r.skipRevision,
+            skippedRevision: r.skippedRevision,
+            retiredByParent: r.retiredByParent,
+          },
+        }
       : {}),
+    // CONTRACT.md §18: needed for bonus cards after a new install.
+    everWrong: r.everWrong,
+    bonusDate: r.bonusDate === null ? null : epochDay(r.bonusDate),
   };
 }
 

@@ -19,8 +19,12 @@ import {
   unreadLessonMessage,
 } from "./texts";
 
-/** REWARD_USED: targetId = the grant id (one message per grant). */
-export type NotificationKind = "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD" | "REWARD_USED";
+/**
+ * REWARD_USED: targetId = the grant id (one message per grant).
+ * VARIANT_REVIEW (CONTRACT.md §18): targetId = the first new PENDING variant of the lesson in one cron run,
+ * so each run sends at most one message per lesson. The cron builds the text itself (review/variants.ts).
+ */
+export type NotificationKind = "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD" | "REWARD_USED" | "VARIANT_REVIEW";
 
 /** KV key that says "some message could not be sent". The cron reads only this when it is missing. */
 export const PENDING_FLAG = "tg_pending";
@@ -76,6 +80,8 @@ export async function messageFor(
     const reward = await rewardText(deps.db, n.targetId);
     return reward && withLink(reward.text, `${origin}/kids/${encodeURIComponent(reward.profileId)}?tab=rewards`);
   }
+  // The variant cron builds its own text (it knows the count).
+  if (n.kind === "VARIANT_REVIEW") return null;
   const text = await lessonText(deps.db, n.targetId, n.kind);
   return text && withLink(text, `${origin}/lessons/${encodeURIComponent(n.targetId)}`);
 }
@@ -183,7 +189,7 @@ function unsentFilter() {
   return and(isNull(notifications.sentAt), lt(notifications.attempts, MAX_TRIES));
 }
 
-function withLink(text: string, url: string): string {
+export function withLink(text: string, url: string): string {
   return `${text}\nMở: ${url}`;
 }
 

@@ -13,7 +13,11 @@ interface SyncRemote {
 
     suspend fun push(request: PushRequest): AppResult<PushAnswer>
 
-    suspend fun pull(after: Long, restoreReviewQueue: Boolean = false): AppResult<PullAnswer>
+    suspend fun pull(
+        after: Long,
+        restoreReviewQueue: Boolean = false,
+        restoreVariants: Boolean = false,
+    ): AppResult<PullAnswer>
 }
 
 /** POST /api/device/decisions. ParentViewModel uses it. */
@@ -41,9 +45,15 @@ class SyncApi(private val backend: Backend) :
     override suspend fun push(request: PushRequest): AppResult<PushAnswer> =
         post(PUSH, request, PushRequest.serializer(), PushAnswer.serializer())
 
-    override suspend fun pull(after: Long, restoreReviewQueue: Boolean): AppResult<PullAnswer> {
-        val mode = if (restoreReviewQueue) "restore" else "1"
-        return get("$PULL?after=$after&reviewQueue=$mode", PullAnswer.serializer())
+    /** Always `reviewQueue` and `variants` (§17, §18): without them the server leaves those changes out. */
+    override suspend fun pull(
+        after: Long,
+        restoreReviewQueue: Boolean,
+        restoreVariants: Boolean,
+    ): AppResult<PullAnswer> {
+        val queue = if (restoreReviewQueue) "restore" else "1"
+        val variants = if (restoreVariants) "restore" else "1"
+        return get("$PULL?after=$after&reviewQueue=$queue&variants=$variants", PullAnswer.serializer())
     }
 
     override suspend fun decide(decision: Decision): AppResult<DecisionAnswer> =

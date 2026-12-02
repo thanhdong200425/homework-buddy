@@ -22,6 +22,7 @@ import { decidedByText, formatTimeDate, originText, SUBJECTS, subjectLabel } fro
 import type { SubjectValue } from "../format";
 import { useDecision, useLoad } from "../hooks";
 import { ReviewItemActions } from "./ReviewItemActions";
+import { ReviewVariantList } from "./ReviewVariantList";
 import { Banner, Chip, ConfirmDialog, Empty, LoadView, PageTitle, PhotoGrid, Section, decisionErrorText } from "../ui";
 import type { BannerTone } from "../ui";
 import { lessonTitle } from "./LessonsPage";
@@ -660,6 +661,11 @@ function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void
   const sorted = [...detail.items].sort((a, b) => a.position - b.position);
   // "Tương tự câu N": the number of each item in this list.
   const numberById = new Map(sorted.map((item, index) => [item.id, index + 1]));
+  // The variants of each item (CONTRACT.md §18).
+  const variantsByItem = new Map<string, NonNullable<Detail["variants"]>>();
+  for (const variant of detail.variants ?? []) {
+    variantsByItem.set(variant.itemId, [...(variantsByItem.get(variant.itemId) ?? []), variant]);
+  }
   return (
     <>
       <PageTitle title={lessonTitle(lesson)} subtitle={`${lesson.nickname} · ${subjectLabel(lesson.subject)}`} back={{ to: "/lessons", label: "Duyệt bài" }} />
@@ -721,6 +727,7 @@ function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void
                     )}
                     {/* The key has the queue state, so a reload with a new state starts the buttons again. */}
                     <ReviewItemActions key={JSON.stringify(item.queue ?? null)} item={item} onStale={onStale} />
+                    <ReviewVariantList variants={variantsByItem.get(item.id) ?? []} onChanged={onStale} />
                   </li>
                 );
               })}

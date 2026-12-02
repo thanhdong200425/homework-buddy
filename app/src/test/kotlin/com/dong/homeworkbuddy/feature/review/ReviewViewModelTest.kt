@@ -375,8 +375,8 @@ class ReviewViewModelTest {
             FakeReviewRepository.Attempt("rs1", "a", "mau do", AnswerSource.VOICE, Verdict.CORRECT, "", clock.now()),
             repo.attempts.single(),
         )
-        // Box 1 → 2, due in 3 days.
-        assertEquals(listOf(Schedule("a", 2, today.plusDays(3), true)), repo.schedules)
+        // Box 1 → 2, due tomorrow (§18: one review per day).
+        assertEquals(listOf(Schedule("a", 2, today.plusDays(1), true)), repo.schedules)
     }
 
     @Test
@@ -426,12 +426,12 @@ class ReviewViewModelTest {
 
         assertEquals(ReviewStep.Feedback("a", CardOutcome.AFTER_HINT, "Giỏi lắm!"), vm.step)
         assertEquals(listOf(Verdict.INCORRECT, Verdict.CORRECT), repo.attempts.map { it.verdict })
-        // Right only after the hint counts as wrong for Leitner: box 1, again tomorrow.
-        assertEquals(listOf(Schedule("a", 1, today.plusDays(1), false)), repo.schedules)
+        // Right only after the hint counts as wrong: still box 2 tomorrow (§18 never resets), and everWrong.
+        assertEquals(listOf(Schedule("a", 2, today.plusDays(1), false, everWrong = true)), repo.schedules)
     }
 
     @Test
-    fun wrongTwiceOnTheFinalReviewShowsTheAnswerAndRetiresTheCard() = runTest {
+    fun wrongTwiceOnTheThirdReviewShowsTheAnswerAndAddsTheExtraDay() = runTest {
         val vm = newViewModel(entry("a", box = 3, due = today, last = true))
         ai.enqueueGrade(Verdict.INCORRECT, "Em nghĩ thêm nhé.")
         ai.enqueueGrade(Verdict.INCORRECT, "Chưa đúng.")
@@ -441,7 +441,8 @@ class ReviewViewModelTest {
 
         val text = "Không sao, mình cùng xem đáp án nhé."
         assertEquals(ReviewStep.Feedback("a", CardOutcome.SHOWN_ANSWER, text), vm.step)
-        assertEquals(listOf(Schedule("a", 3, today, false, retired = true)), repo.schedules)
+        // §18: a wrong 3rd review → box 4, due tomorrow.
+        assertEquals(listOf(Schedule("a", 4, today.plusDays(1), false, everWrong = true)), repo.schedules)
     }
 
     @Test
@@ -486,7 +487,7 @@ class ReviewViewModelTest {
         vm.onTyped("màu đỏ")
 
         assertEquals(CardOutcome.AFTER_HINT, (vm.step as ReviewStep.Feedback).outcome)
-        assertEquals(listOf(Schedule("a", 1, today.plusDays(1), false)), repo.schedules)
+        assertEquals(listOf(Schedule("a", 2, today.plusDays(1), false, everWrong = true)), repo.schedules)
     }
 
     @Test
@@ -499,7 +500,7 @@ class ReviewViewModelTest {
         assertEquals(CardOutcome.SHOWN_ANSWER, (vm.step as ReviewStep.Feedback).outcome)
         assertTrue(ai.gradeCalls.isEmpty())
         assertEquals(2, repo.attempts.size)
-        assertEquals(listOf(Schedule("a", 1, today.plusDays(1), false)), repo.schedules)
+        assertEquals(listOf(Schedule("a", 2, today.plusDays(1), false, everWrong = true)), repo.schedules)
     }
 
     @Test
@@ -655,9 +656,9 @@ class ReviewViewModelTest {
         assertEquals(listOf("rs1" to clock.now()), repo.completed)
         assertEquals(
             listOf(
-                Schedule("a", 2, today.plusDays(3), true),
-                Schedule("b", 1, today.plusDays(1), false),
-                Schedule("c", 1, today.plusDays(1), false),
+                Schedule("a", 2, today.plusDays(1), true),
+                Schedule("b", 2, today.plusDays(1), false, everWrong = true),
+                Schedule("c", 2, today.plusDays(1), false, everWrong = true),
             ),
             repo.schedules,
         )
@@ -752,6 +753,123 @@ class ReviewViewModelTest {
         return vm
     }
 
+    // ---------- Variants and bonus cards (server/CONTRACT.md §18) ----------
+
+    @Test
+    fun variantCardShowsAndGradesTheVariant_withSimilarTrue_andKeepsItForTheHintRetry() = runTest {
+        repo.variants = mapOf("a" to listOf(variant("v1", "a", position = 1)))
+        val vm = newViewModel(entry("a", box = 2, due = today, last = true))
+        assertEquals("v1", vm.uiState.value.entries.single().variant?.id)
+        ai.enqueueGrade(Verdict.INCORRECT, "Em thử lại nhé.")
+        ai.enqueueGrade(Verdict.CORRECT, "Giỏi lắm!")
+
+        vm.onTyped("7")
+
+        // The hint of the variant, not the root's hint.
+        assertEquals(ReviewStep.Ask("a", hint = "Gợi ý v1", message = "Em thử lại nhé."), vm.step)
+
+        vm.onTyped("8")
+
+        val expected = ReviewGradeInput(
+            grade = 2,
+            subject = Subject.TIENG_VIET,
+            lessonTitle = "Bài 1: Cây bàng",
+            lessonText = FakeLessonAi.SOURCE_TEXT,
+            question = "Câu hỏi v1?",
+            expectedAnswer = "Đáp án v1",
+            criteria = "Tiêu chí v1",
+            sourceQuote = "",
+            answer = "7",
+            similar = true,
+        )
+        // Both tries grade the same variant.
+        assertEquals(listOf(expected, expected.copy(answer = "8")), ai.gradeCalls)
+        assertEquals(listOf("v1", "v1"), repo.attempts.map { it.variantId })
+        assertEquals(listOf(Schedule("a", 3, today.plusDays(1), false, everWrong = true)), repo.schedules)
+        assertTrue(repo.bonusMarks.isEmpty())
+    }
+
+    @Test
+    fun newCardShowsTheRootEvenWithVariants() = runTest {
+        repo.variants = mapOf("a" to listOf(variant("v1", "a", position = 1)))
+        val vm = newViewModel(entry("a"))
+        ai.enqueueGrade(Verdict.CORRECT)
+
+        vm.onTyped("màu đỏ")
+
+        assertNull(vm.uiState.value.entries.single().variant)
+        assertEquals("Câu a?", ai.gradeCalls.single().question)
+        assertFalse(ai.gradeCalls.single().similar)
+        assertNull(repo.attempts.single().variantId)
+    }
+
+    @Test
+    fun bonusAnswerDoesNotChangeTheScheduleAndSetsBonusDate() = runTest {
+        repo.variants = mapOf("r" to listOf(variant("v1", "r", position = 1)))
+        val vm = newViewModel(retiredWrong("r"))
+        val opened = vm.uiState.value.entries.single()
+        assertTrue(opened.bonus)
+        assertEquals("v1", opened.variant?.id)
+        ai.enqueueGrade(Verdict.CORRECT)
+
+        vm.onTyped("8")
+
+        assertEquals(CardOutcome.FIRST_TRY, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(repo.schedules.isEmpty())
+        assertEquals(listOf("r" to BonusMark(today, everWrong = false)), repo.bonusMarks)
+        assertEquals("v1", repo.attempts.single().variantId)
+        assertTrue(ai.gradeCalls.single().similar)
+    }
+
+    @Test
+    fun wrongBonusAnswerSetsBonusDateAndEverWrong_notGradedSetsNothing() = runTest {
+        repo.variants = mapOf(
+            "r" to listOf(variant("v1", "r", position = 1)),
+            "s" to listOf(variant("v2", "s", position = 1)),
+        )
+        val vm = newViewModel(retiredWrong("r", order = 1), retiredWrong("s", order = 2))
+        ai.enqueueGrade(Verdict.INCORRECT)
+        ai.enqueueGrade(Verdict.INCORRECT)
+        ai.enqueueGrade(Verdict.CANNOT_GRADE, reason = "không chắc")
+
+        vm.onTyped("1")
+        vm.onTyped("2")
+        vm.onNext()
+        vm.onTyped("3")
+
+        assertEquals(CardOutcome.NOT_GRADED, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(repo.schedules.isEmpty())
+        // Only the final outcome of r: the first wrong try and the not-graded card save no mark.
+        assertEquals(listOf("r" to BonusMark(today, everWrong = true)), repo.bonusMarks)
+    }
+
+    @Test
+    fun askExplainOnAVariantStoresTheVariantId() = runTest {
+        repo.variants = mapOf("a" to listOf(variant("v1", "a", position = 1)))
+        val vm = newViewModel(entry("a", box = 2, due = today, last = true), entry("b", order = 1))
+        ai.enqueueGrade(Verdict.INCORRECT)
+        ai.enqueueGrade(Verdict.INCORRECT)
+        ai.enqueueGrade(Verdict.INCORRECT)
+        ai.enqueueGrade(Verdict.INCORRECT)
+
+        // "b" is new, so it comes first and shows the root.
+        vm.onTyped("x")
+        vm.onTyped("y")
+        vm.onAskExplain()
+        vm.onNext()
+        vm.onTyped("x")
+        vm.onTyped("y")
+        vm.onAskExplain()
+
+        assertEquals(
+            listOf(
+                FakeReviewRepository.ExplainRow("kid-2", "rs1", "b", clock.now(), variantId = null),
+                FakeReviewRepository.ExplainRow("kid-2", "rs1", "a", clock.now(), variantId = "v1"),
+            ),
+            repo.explainRows,
+        )
+    }
+
     // ---------- Helpers ----------
 
     private fun entry(
@@ -784,6 +902,22 @@ class ReviewViewModelTest {
         lessonTitle = "Bài 1: Cây bàng",
         subject = Subject.TIENG_VIET,
         lessonText = FakeLessonAi.SOURCE_TEXT,
+    )
+
+    /** A retired card that was wrong once, 3 days ago: a bonus candidate when it has a variant. */
+    private fun retiredWrong(id: String, order: Long = 0): ReviewEntry {
+        val base = entry(id, box = 3, due = today.minusDays(3), last = false, order = order)
+        return base.copy(item = base.item.copy(retired = true, everWrong = true))
+    }
+
+    private fun variant(id: String, itemId: String, position: Int) = ReviewVariant(
+        id = id,
+        itemId = itemId,
+        position = position,
+        question = "Câu hỏi $id?",
+        answer = "Đáp án $id",
+        hint = "Gợi ý $id",
+        criteria = "Tiêu chí $id",
     )
 
     private companion object {

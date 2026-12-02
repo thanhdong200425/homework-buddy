@@ -7,6 +7,7 @@ import com.dong.homeworkbuddy.core.ai.AiCallKind
 import com.dong.homeworkbuddy.core.common.AppEventKind
 import com.dong.homeworkbuddy.core.data.AppDatabase
 import com.dong.homeworkbuddy.core.data.entities.AiCallLogEntity
+import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.review.LessonStatus
 import kotlinx.coroutines.flow.first
@@ -203,9 +204,39 @@ class SyncTriggersTest {
         db.exec("UPDATE review_items SET similarOf = NULL WHERE id = 'i2'")
         assertTrue(db.outboxKeys().isEmpty())
 
+        // v8: retiredByParent is server data, not a tablet change.
+        db.exec("UPDATE review_items SET retiredByParent = 1 WHERE id = 'i2'")
+        assertTrue(db.outboxKeys().isEmpty())
+
         db.reviewItemDao().updateSchedule("i1", 2, LocalDate.of(2026, 11, 14), true)
 
         assertEquals(listOf(Triple("review_items", "i1", "U")), db.outboxKeys())
+    }
+
+    @Test
+    fun reviewItemsAreQueuedForEverWrongAndBonusDate() = runBlocking {
+        db.profileDao().insertAll(listOf(profile()))
+        db.lessonDao().insert(lesson(status = LessonStatus.READY))
+        db.reviewItemDao().insertAll(listOf(item("i1"), item("i2")))
+        db.exec("DELETE FROM sync_outbox")
+
+        db.exec("UPDATE review_items SET everWrong = 1 WHERE id = 'i1'")
+        db.exec("UPDATE review_items SET bonusDate = 20410 WHERE id = 'i2'")
+
+        assertEquals(
+            listOf(Triple("review_items", "i1", "U"), Triple("review_items", "i2", "U")),
+            db.outboxKeys().sortedBy { it.second },
+        )
+    }
+
+    @Test
+    fun reviewVariantsAreNotSynced() = runBlocking {
+        db.reviewVariantDao().replaceForItem(
+            "i1",
+            listOf(ReviewVariantEntity("v1", "i1", 1, "Hỏi", "Đáp", "", "")),
+        )
+
+        assertTrue(db.outboxKeys().isEmpty())
     }
 
     @Test

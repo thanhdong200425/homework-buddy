@@ -72,9 +72,32 @@ data class QuestionPatch(
  * The review queue state of one item (server/CONTRACT.md §17).
  * - [retired]: the item never comes in a review session again. Its history stays.
  * - A skip is pending while [skipRevision] > [skippedRevision]. The child's next session uses it.
+ * - [retiredByParent] (§18): the parent retired it on the web, so it is never a bonus card.
+ *   Missing from an older server, so the default is false.
  */
 @Serializable
-data class ReviewQueueState(val itemId: String, val retired: Boolean, val skipRevision: Int, val skippedRevision: Int)
+data class ReviewQueueState(
+    val itemId: String,
+    val retired: Boolean,
+    val skipRevision: Int,
+    val skippedRevision: Int,
+    val retiredByParent: Boolean = false,
+)
+
+/**
+ * One READY variant of a review item (server/CONTRACT.md §18.2). Only READY variants reach the tablet.
+ * [itemId] is the root review item. [position]: 1, 2, 3 in creation order.
+ */
+@Serializable
+data class ReviewVariantDto(
+    val id: String,
+    val itemId: String,
+    val position: Int,
+    val question: String,
+    val answer: String,
+    val hint: String,
+    val criteria: String,
+)
 
 /** A review item as the tablet stores it after approval (ids from the server). */
 @Serializable
@@ -100,6 +123,10 @@ data class ReviewItemDto(
      */
     val similarOf: String? = null,
     val queue: ReviewQueueState? = null,
+    /** §18: true after a wrong answer. Missing from an older server: false. */
+    val everWrong: Boolean = false,
+    /** §18: Vietnam date as epoch day of the bonus review. Null = never (also when missing). */
+    val bonusDate: Long? = null,
 )
 
 /**
@@ -186,16 +213,29 @@ sealed interface Change {
     @Serializable
     @SerialName("REVIEW_ITEM_MANAGED")
     data class ReviewItemManaged(val queue: ReviewQueueState) : Change
+
+    /**
+     * §18: [variants] are now ALL the READY variants of [itemId], by position (replace, not add).
+     * The server sends it only when the pull has `variants=1` (or `restore`).
+     */
+    @Serializable
+    @SerialName("REVIEW_VARIANTS_CHANGED")
+    data class ReviewVariantsChanged(val itemId: String, val variants: List<ReviewVariantDto>) : Change
 }
 
 @Serializable
 data class ChangeEntry(val seq: Long, val decisionId: String, val change: Change)
 
+/**
+ * [reviewQueue] and [reviewVariants] come only with `reviewQueue=restore` / `variants=restore`, on the
+ * last page. [reviewVariants] = all READY variants of READY lessons (§18.2).
+ */
 @Serializable
 data class PullAnswer(
     val changes: List<ChangeEntry>,
     val cursor: Long,
     val reviewQueue: List<ReviewQueueState>? = null,
+    val reviewVariants: List<ReviewVariantDto>? = null,
 )
 
 // ---------- Decisions ----------
@@ -320,4 +360,6 @@ data class BootstrapAnswer(
      * Last in the list, so the calls without it keep their order.
      */
     val grants: List<RewardGrantDto> = emptyList(),
+    /** §18: all READY variants. Null when an older server sends no field. */
+    val reviewVariants: List<ReviewVariantDto>? = null,
 )

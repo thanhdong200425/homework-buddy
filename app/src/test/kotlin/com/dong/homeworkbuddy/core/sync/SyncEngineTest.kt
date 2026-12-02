@@ -63,6 +63,25 @@ class SyncEngineTest {
     }
 
     @Test
+    fun variantsRestore_isAskedUntilTheServerSendsTheList_thenNeverAgain() = runTest {
+        val variant = ReviewVariantDto("v1", "ri-1", 1, "Hỏi", "Đáp", "Gợi ý", "Tiêu chí")
+        // The first answer has no list (an older server, or not the last page): ask again next time.
+        remote.pulls.addLast(AppResult.Ok(PullAnswer(emptyList(), 0)))
+
+        assertEquals(AppResult.Ok(Unit), engine.sync())
+        assertEquals(listOf(true), remote.variantRestoreFlags)
+
+        remote.pulls.addLast(AppResult.Ok(PullAnswer(emptyList(), 0, reviewVariants = listOf(variant))))
+        assertEquals(AppResult.Ok(Unit), engine.sync())
+        assertEquals(listOf(variant), changes.reviewVariants)
+        assertEquals(listOf(true, true), remote.variantRestoreFlags)
+
+        // Stored: the normal pull (variants=1) only.
+        assertEquals(AppResult.Ok(Unit), engine.sync())
+        assertEquals(listOf(true, true, false), remote.variantRestoreFlags)
+    }
+
+    @Test
     fun emptyOutboxOnlyPulls() = runTest {
         assertEquals(AppResult.Ok(Unit), engine.sync())
 
@@ -265,9 +284,13 @@ class SyncEngineTest {
         remote.pulls.addLast(AppResult.Ok(PullAnswer(emptyList(), 3)))
         // The pull "takes a while" and the child saves an attempt meanwhile.
         val pullWithChange = object : SyncRemote by remote {
-            override suspend fun pull(after: Long, restoreReviewQueue: Boolean): AppResult<PullAnswer> {
+            override suspend fun pull(
+                after: Long,
+                restoreReviewQueue: Boolean,
+                restoreVariants: Boolean,
+            ): AppResult<PullAnswer> {
                 store.change("attempts", "a1")
-                return remote.pull(after, restoreReviewQueue)
+                return remote.pull(after, restoreReviewQueue, restoreVariants)
             }
         }
         val engine =

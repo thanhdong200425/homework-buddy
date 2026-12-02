@@ -285,7 +285,8 @@ These rules let the server keep it. They never touch data that a v2 decision mad
 | profile.update | profile exists (no first-wins: last one wins) | nickname, grade, updated_at | `PROFILE_UPDATED` |
 | pin.set | none | nothing but the feed | `PIN_SET` |
 | reward.use | tablet only; `reward_grants.used_at IS NULL` | used_at, used_by = device id, decision_id; after commit one Telegram message (§10) | `REWARD_USED` |
-| review.manage | web only, review item belongs to a READY lesson | retire the item or queue one skip (§17); no change → `applied: false`, no feed row | `REVIEW_ITEM_MANAGED` |
+| review.manage | web only, review item belongs to a READY lesson | retire the item or queue one skip (§17); RETIRE also sets `retired_by_parent` (§18); no change → `applied: false`, no feed row | `REVIEW_ITEM_MANAGED` |
+| variant.decide | web only, variant `status = PENDING` | APPROVE → READY, REJECT → REJECTED, decided_at, decided_by; REJECT and `lesson.approve` set the KV flag `VARIANTS_PENDING` (§18); not PENDING → `applied: false`, no feed row; unknown variant → 404 | `REVIEW_VARIANTS_CHANGED` (all READY variants of the item) |
 
 - The question of a help request = `questions` row by `help_requests.question_id` (kid data). The
   server never changes `questions`; the patch lives in `help_requests.question_patch`.
@@ -608,10 +609,8 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
   `nextPosition` marks up to 5 items for the next session, excluding pending skips. The preview uses
   the last synchronized schedules. Tablet sessions already open keep their original questions.
   The tablet uses its usual empty review screen if all selected items were skipped.
-- The tablet schedules first-try correct answers after 3 and then 7 days. The completed review at
-  the 7-day interval retires the card on either result. Earlier misses return to box 1, due tomorrow.
-  A grading failure leaves scheduling to a later attempt. Existing box 3 cards have their final
-  review on their existing due date. Both manual and automatic retirement preserve review history.
+- The schedule rule changed in §18 (3 reviews on 3 days). A grading failure leaves scheduling to a
+  later attempt. Both manual and automatic retirement preserve review history.
 - Room v7 and Postgres migration 0003 add `retired`, `skipRevision` and `skippedRevision` (snake case
   on Postgres). The tablet outbox sends local retirement and skip consumption in a review item
   upsert. Server and tablet merge retirement and consumed revisions monotonically. Bootstrap
@@ -620,3 +619,134 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
   cursor past these changes. On upgrade, the tablet requests `reviewQueue=restore` until it has stored
   the current state. Approved lessons and the updated tablet app require Postgres migration 0003 and
   the updated Worker for this feature.
+
+## 18. Review variants, 3-day schedule, bonus cards
+
+Agreed with the user on 2026-12-02. This section wins over §16 and §17 where they differ.
+Why: the same question came back word for word for 10+ days, so the child learned the answer by heart.
+
+### 18.1 Product rules
+
+- A review item (the "root") is one kind of exercise. After its first review, the child gets a
+  **variant**: a new question of the same skill and difficulty. Math: new numbers. Other subjects:
+  the same idea asked another way.
+- **Schedule** (`ReviewScheduler.next`): `box` = which review this is.
+  - box 1, 2: any result → box + 1, due tomorrow.
+  - box 3: correct → retire. Wrong → box 4, due tomorrow.
+  - box 4: any result → retire.
+  - Correct = `FIRST_TRY` only (unchanged). Every result sets `everWrong = everWrong OR !correct`.
+  - Old cards keep their current due date. The new rule applies from their next answer.
+- **Which question a card shows** (tablet, chosen when the session opens, fixed for that card in that session):
+  - `dueDate == null` (never reviewed) → the root.
+  - Else a READY variant of the item: first the ones never shown (lowest `position` first), then the one
+    shown longest ago that is not the last shown one. Only one variant and it was the last shown → use it.
+    "Shown" = a `review_attempts` row of the item with that `variantId`.
+  - No READY variant → the root.
+- **Bonus cards** (a short day):
+  - `slots = max(0, 5 − dueCount − answeredToday)`. `dueCount` = available non-bonus cards (after pending
+    skips are removed). `answeredToday` = distinct item ids with a `review_attempts` row today (Vietnam date).
+  - Candidates: `retired AND NOT retiredByParent AND everWrong AND bonusDate IS NULL AND dueDate IS NOT NULL
+    AND dueDate >= today − 14`, at least 1 READY variant, and no `review_attempts` row of the item today
+    (Vietnam date). Order: `dueDate`, `createdOrder`, `id`.
+    - Why the last rule: a card that retires today (after a wrong answer earlier) must not come back the
+      same day as a bonus card.
+  - The first `slots` candidates come after the due cards. The 5-card session limit covers both.
+  - A bonus card always shows a variant (same pick rule). Its answer never changes box, dueDate,
+    retired or lastResultCorrect. A final outcome (not SKIPPED / NOT_GRADED) sets `bonusDate = today`
+    and `everWrong` when wrong.
+  - The KidMenu count and the web "Ôn hôm nay" tab include bonus cards. The web lists them in a group
+    "Câu ôn thêm".
+- **Variants are made by the Worker cron** (every 15 min, existing trigger):
+  - Only when the KV flag `VARIANTS_PENDING` exists. `lesson.approve` and `variant.decide REJECT` set it.
+    No item left to work on → delete the flag.
+  - First run after the deploy: the KV key `VARIANTS_SEEDED_V1` is missing → the cron sets `VARIANTS_PENDING`,
+    then `VARIANTS_SEEDED_V1` (one time). Why: items approved before this deploy also need variants.
+  - The KV key `VARIANTS_PAUSED` exists → skip the run, before Postgres is opened. A run that gets
+    `BUDGET_EXCEEDED` writes it with `expirationTtl` 3600 (1 hour). Why: the flag stays, and without the pause
+    Neon would wake every 15 minutes for the rest of the month.
+  - Per run at most 4 items: lesson READY, lesson subject not `TIENG_ANH`, item not retired, fewer than 3
+    variants that are not REJECTED, fewer than 6 variants in total, `variant_gen_at` null or older than
+    1 hour, `variant_gen_fails < 3`.
+  - AI task `REVIEW_VARIANTS` (prompt `review_variants_v1`, no images, max_tokens 6000, budget and
+    `ai_calls` like §5, deviceId null, taskId `variants:<itemId>:<variants in total>:<fails>`).
+    It asks for `3 − not-REJECTED count` variants, different from the root and from every variant (also REJECTED).
+  - Math (`TOAN`): each variant also has `expression`. `checkMathVariant(question, answer, expression)`:
+    - PENDING: expression "".
+    - DROP (not saved): the expression is invalid, or its result is not the last number in the answer.
+    - PENDING: the result matches, but the expression has no operator (one number only), or it has a number
+      that is not in the variant question. Numbers use the same rule (whole numbers, "1.250" = 1250).
+    - READY: everything else.
+    - Other subjects → PENDING.
+  - AI error → `variant_gen_fails + 1`. Always set `variant_gen_at = now`.
+  - New PENDING variants for a lesson → one Telegram message
+    `📝 Có <n> câu ôn mới chờ anh/chị duyệt (<subject>, "<title>").` + the usual `Mở: <PUBLIC_ORIGIN>/lessons/<lessonId>`
+    line. No question text.
+- **Web approval**: on a READY lesson page, each item lists its variants with "Dùng được" (READY),
+  "Chờ duyệt" (PENDING) or "Đã bỏ" (REJECTED). PENDING has "Duyệt" and "Bỏ". The kid page "Ôn hôm nay" tab shows
+  "<n> câu ôn mới chờ duyệt" with links when n > 0. No editing of variants.
+- **Explain**: a REVIEW_EXPLAIN request on a variant also stores `reviewVariantId`. The web help page and the
+  tablet KidResults show the variant's question and answer.
+- **Retire from the web** (`review.manage RETIRE`) also sets `retired_by_parent = true`. Such items are never bonus cards.
+- English (`TIENG_ANH`) gets no variants for now.
+
+### 18.2 Data
+
+| Where | Change |
+|---|---|
+| Postgres (migration `0004_review_variants.sql`) | new table `review_variants (id, item_id, profile_id, lesson_id, position, question, answer, hint, criteria, expression default '', status READY\|PENDING\|REJECTED, created_at, decided_at, decided_by)`, index on `item_id` |
+| Postgres `review_items` | + `ever_wrong bool default false`, `bonus_date date`, `retired_by_parent bool default false`, `variant_gen_at timestamptz`, `variant_gen_fails int default 0` |
+| Postgres `review_attempts` | + `variant_id text` (null) |
+| Postgres `help_requests` | + `review_variant_id text` (null) |
+| Migration data | `retired_by_parent = true` for items with a `REVIEW_ITEM_MANAGED` feed row whose queue state is retired and that came from a RETIRE decision; `ever_wrong = true` for items with an attempt `verdict = 'INCORRECT'` |
+| `api.ts` `ReviewVariantDto` | `{ id, itemId, position, question, answer, hint, criteria }` (READY variants only reach the tablet) |
+| `api.ts` `ReviewQueueState` | + `retiredByParent?: boolean` |
+| `api.ts` `ReviewItemDto` | + `everWrong?: boolean`, `bonusDate?: number \| null` (epoch day) |
+| `api.ts` `Change` | + `{ kind: "REVIEW_VARIANTS_CHANGED", itemId, variants: ReviewVariantDto[] }` = all READY variants of the item, by position (replace) |
+| `api.ts` `Decision` | + `{ kind: "variant.decide", decisionId, variantId, action: "APPROVE" \| "REJECT" }` — web only (device decisions → 400) |
+| `api.ts` `PullAnswer` | + `reviewVariants?: ReviewVariantDto[]` (all READY variants of READY lessons) |
+| `api.ts` `BootstrapAnswer` | + `reviewVariants?: ReviewVariantDto[]`; items carry `everWrong`, `bonusDate`, `queue.retiredByParent` |
+| Push `review_items` row | + `everWrong` (0/1), `bonusDate` (epoch day or null), `retiredByParent` (ignored by the server). All optional (older app) |
+| Push `review_attempts` row | + `variantId` (optional) |
+| Push `help_requests` row | + `reviewVariantId` (optional, `COALESCE` like `review_item_id`) |
+| Room v8 (`MIGRATION_7_8`) | new table `review_variants (id PK, itemId, position, question, answer, hint, criteria)` + index on `itemId`, no sync trigger (server owned); `review_items` + `everWrong INTEGER NOT NULL DEFAULT 0`, `bonusDate INTEGER` (null), `retiredByParent INTEGER NOT NULL DEFAULT 0`; `review_attempts` + `variantId TEXT`; `help_requests` + `reviewVariantId TEXT`; `everWrong = 1` from attempts with verdict INCORRECT; the review_items sync trigger also fires on `everWrong` and `bonusDate` |
+
+- Push merge for `review_items`: `ever_wrong = r OR v`, `bonus_date = greatest(r, v)` (null counts as smaller).
+  The tablet never writes `retired_by_parent` on the server.
+- Pull: `?variants=1` includes `REVIEW_VARIANTS_CHANGED`; without it these rows are skipped and the cursor still
+  moves. On upgrade the tablet sends `variants=restore` until it has stored `reviewVariants` once (same as
+  `reviewQueue`). `REVIEW_ITEM_MANAGED` carries `retiredByParent`.
+
+### 18.3 Server details (choices made during the build, 2026-12-02)
+
+- Web routes: `POST /api/web/review-variants/:id` (`WebVariantDecide`) → `DecisionAnswer`. `LessonDetail.variants`
+  (`WebReviewVariant[]`, every status, READY lessons only). `KidReviewQueue.pendingVariants` (lessons with PENDING
+  variants) and `KidReviewQueueItem.bonus`. `HelpDetail.review.variant` (the variant the child saw).
+  All new web fields are optional, so an older server or mock still parses.
+- `POST /api/device/decisions` answers 400 for `variant.decide` (web only, like `review.manage`).
+- Cron (`review/variants.ts`, called from `index.ts` before the Telegram cron):
+  - The item is claimed with `variant_gen_at = now` before the AI call (a second run in the same hour skips it).
+  - Items are taken oldest first (`created_order`, `id`).
+  - It asks for `min(3 − not-REJECTED, 6 − total)` variants, so the total never goes over 6.
+  - A variant whose question equals the root or another variant (trim, spaces, case) is not saved.
+  - A run that saves nothing (all DROP, or an empty answer) also counts as a failure (`variant_gen_fails + 1`).
+    Why: else such an item would cost one AI call every hour for ever.
+  - `BUDGET_EXCEEDED` stops the run and writes `VARIANTS_PAUSED` (1 hour). `TASK_RUNNING` skips the item.
+    Neither counts as a failure.
+  - `REVIEW_VARIANTS_CHANGED` is written only when a new READY variant is saved (PENDING ones change nothing on
+    the tablet). Its `decision_id` is a new UUID, `source = "server"`, `target_id` = the item id.
+  - The flag is deleted when no item matches the rules without the one-hour wait. Then the cron counts once more
+    and puts the flag back when a `lesson.approve` came in between.
+  - Telegram: notification kind `VARIANT_REVIEW`, target = the first new PENDING variant of the lesson in that run.
+- `variant.decide` works only on a PENDING variant. A READY math variant cannot be rejected on the web for now.
+- `review.manage RETIRE` on an item that the schedule retired already changes nothing (`applied: false`), so
+  `retired_by_parent` stays false there.
+- Pull and bootstrap send `reviewVariants` = READY variants of READY lessons, by item and position.
+- The web "review-sessions" page shows the variant question and answer when the attempt has `variant_id`.
+
+### 18.4 Rollout
+
+1. `npm run db:migrate` (0004). 2. Deploy the Worker. 3. Install the new tablet app.
+No manual KV step: the first cron run sets `VARIANTS_PENDING` once (`VARIANTS_SEEDED_V1`), so items approved
+before the deploy also get variants.
+An older tablet still works: it does not send `variants=1`, so it never sees the new change kind, and it keeps
+the old 3/7-day schedule until it is updated.

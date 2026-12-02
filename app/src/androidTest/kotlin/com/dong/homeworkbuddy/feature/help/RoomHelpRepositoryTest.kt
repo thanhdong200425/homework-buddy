@@ -12,6 +12,7 @@ import com.dong.homeworkbuddy.core.ai.ReadQuestion
 import com.dong.homeworkbuddy.core.ai.ReadResult
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.data.AppDatabase
+import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.sync.item
 import com.dong.homeworkbuddy.core.sync.lesson
 import com.dong.homeworkbuddy.core.time.FixedAppClock
@@ -361,6 +362,37 @@ class RoomHelpRepositoryTest {
         repo.markSeen(unseen.map { it.request.id })
         assertTrue(repo.unseenResolved(kid.id).isEmpty())
         assertFalse(repo.get(asked[1])!!.seenByKid)
+    }
+
+    @Test
+    fun unseenResolved_explainOnAVariantShowsTheVariant_orNothingWhenItIsGone() = runTest {
+        val kid = kid()
+        val lessons = RoomLessonRepository(db, filesDir, clock)
+        db.lessonDao().insert(lesson(status = LessonStatus.READY).copy(profileId = kid.id))
+        db.reviewItemDao().insertAll(
+            listOf("i1", "i2").mapIndexed { index, id ->
+                item(id, position = index).copy(profileId = kid.id, question = "Hỏi $id", answer = "Đáp $id")
+            },
+        )
+        db.reviewVariantDao().replaceForItem(
+            "i1",
+            listOf(ReviewVariantEntity("v1", "i1", 1, "Hỏi biến thể", "Đáp biến thể", "", "")),
+        )
+        lessons.requestExplain(kid.id, "rs1", "i1", at("08:00:00Z"), variantId = "v1")
+        // A variant that is not on the tablet any more (for example rejected later on the web).
+        lessons.requestExplain(kid.id, "rs1", "i2", at("08:01:00Z"), variantId = "gone")
+        val first = db.helpRequestDao().openReviewExplain("i1")!!.id
+        val second = db.helpRequestDao().openReviewExplain("i2")!!.id
+        repo.resolve(first, "Em lấy 42 trừ 17.", at("09:00:00Z"))
+        repo.resolve(second, "Em đọc lại nhé.", at("09:01:00Z"))
+
+        val unseen = repo.unseenResolved(kid.id)
+
+        assertEquals(listOf(first, second), unseen.map { it.request.id })
+        assertEquals("v1", unseen[0].request.reviewVariantId)
+        assertEquals(ReviewHelpInfo("Hỏi biến thể", "Đáp biến thể"), unseen[0].review)
+        // Not the root question: the note explains the variant.
+        assertNull(unseen[1].review)
     }
 
     @Test

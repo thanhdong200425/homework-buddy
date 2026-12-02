@@ -14,6 +14,8 @@ export const PROMPT_NAMES = [
   "similar_item_v1",
   "grade_review_similar_v1",
   "generate_review_items_v1",
+  // Server-only (CONTRACT.md §18): the variants that the cron makes.
+  "review_variants_v1",
 ] as const;
 export type PromptName = (typeof PROMPT_NAMES)[number];
 
@@ -120,12 +122,17 @@ export interface SimilarItemPromptInput {
  * AVOID = one question per line ("- ..."), blank ones dropped, "(không có)" when none is left.
  */
 export function similarItemText(template: string, input: SimilarItemPromptInput): string {
+  return fillPrompt(template, similarValues(input));
+}
+
+/** The values of similar_item_v1 (also used by review_variants_v1). */
+function similarValues(input: SimilarItemPromptInput): Record<string, string> {
   const avoid = input.avoid
     .map((q) => q.trim().replace(/\s+/g, " "))
     .filter((q) => q !== "")
     .map((q) => `- ${q}`)
     .join("\n");
-  return fillPrompt(template, {
+  return {
     GRADE: String(input.grade),
     SUBJECT: subjectForPrompt(input.subject),
     LESSON_TITLE: ktIfBlank(input.lessonTitle, NONE),
@@ -136,7 +143,25 @@ export function similarItemText(template: string, input: SimilarItemPromptInput)
     CRITERIA: ktIfBlank(input.item.criteria, NONE),
     SOURCE_QUOTE: ktIfBlank(input.item.sourceQuote, NONE),
     AVOID: ktIfBlank(avoid, NONE),
-  });
+  };
+}
+
+export interface ReviewVariantsPromptInput {
+  grade: number;
+  subject: string;
+  lessonTitle: string;
+  lessonText: string;
+  /** The root item (review_items). */
+  item: { question: string; answer: string; hint: string; criteria: string; sourceQuote: string };
+  /** The root question and every variant of the item (also REJECTED). The new ones must differ from all. */
+  avoid: string[];
+  /** How many variants to ask for (1 to 3). */
+  count: number;
+}
+
+/** review_variants_v1. Same placeholders as similar_item_v1, plus COUNT. */
+export function reviewVariantsText(template: string, input: ReviewVariantsPromptInput): string {
+  return fillPrompt(template, { ...similarValues(input), COUNT: String(input.count) });
 }
 
 const SUBJECT_NAMES: Record<string, string> = {

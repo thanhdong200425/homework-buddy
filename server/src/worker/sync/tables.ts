@@ -148,6 +148,11 @@ export const ROW_SCHEMAS = {
     createdOrder: z.number().int().optional(),
     // Room v6 (CONTRACT.md §16). An app before v6 has no such column. fullReviewItem() does not need it.
     similarOf: id.nullable().optional(),
+    // Room v8 (CONTRACT.md §18). Optional: an older app has no such columns. retiredByParent is read and
+    // ignored: only the server writes retired_by_parent.
+    everWrong: bool01.optional(),
+    bonusDate: epochDayOrNull.optional(),
+    retiredByParent: bool01.optional(),
   }),
 
   attempts: z.object({
@@ -168,6 +173,8 @@ export const ROW_SCHEMAS = {
     verdict: Verdict.nullable(),
     note: text,
     at: millis,
+    // Room v8 (CONTRACT.md §18): the variant the card showed. Optional: an older app has no such column.
+    variantId: id.nullable().optional(),
   }),
 
   help_requests: z.object({
@@ -186,6 +193,8 @@ export const ROW_SCHEMAS = {
     // REVIEW_EXPLAIN only (Room v6, CONTRACT.md §16). Optional: an app before v6 has no such columns.
     reviewItemId: id.nullable().optional(),
     reviewSessionId: id.nullable().optional(),
+    // Room v8 (CONTRACT.md §18). Optional, like reviewItemId.
+    reviewVariantId: id.nullable().optional(),
   }),
 } satisfies Record<SyncTableName, z.ZodType>;
 
@@ -259,7 +268,7 @@ type ReviewItemRow = RowOf<"review_items">;
  * A review_items row with every column (the whole Room row).
  * New columns stay optional for whole rows from older tablets.
  */
-type OptionalReviewFields = "similarOf" | "retired" | "skippedRevision";
+type OptionalReviewFields = "similarOf" | "retired" | "skippedRevision" | "everWrong" | "bonusDate" | "retiredByParent";
 export type FullReviewItem = Required<Omit<ReviewItemRow, OptionalReviewFields>> &
   Pick<ReviewItemRow, OptionalReviewFields>;
 

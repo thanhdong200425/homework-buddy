@@ -35,6 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * - Actions run one at a time ([mutex]) and check the step first, so a double tap never grades twice.
  * - Nothing throws out of this class. A grading error becomes [ReviewStep.GradeFailed].
  * - A SIMILAR card is graded with `similar = true`. Feedback has "Nhờ anh/chị giải thích" ([onAskExplain]).
+ * - §18: a card shows and grades [ReviewEntry.shown] (the root or its variant). The variant was chosen when
+ *   the session opened, so the second try after the hint asks the same question. A variant is graded with
+ *   `similar = true`. A bonus card never changes the schedule: its final outcome only sets bonusDate
+ *   (and everWrong when wrong).
  */
 class ReviewViewModel(
     private val profileId: String,
@@ -160,7 +164,8 @@ class ReviewViewModel(
         val step = state.step as? ReviewStep.Feedback ?: return@act
         if (step.explainRequested) return@act
         val sessionId = state.sessionId ?: return@act
-        when (repo.requestExplain(profileId, sessionId, step.itemId, clock.now())) {
+        val variantId = state.entries.firstOrNull { it.item.id == step.itemId }?.variant?.id
+        when (repo.requestExplain(profileId, sessionId, step.itemId, clock.now(), variantId)) {
             is AppResult.Ok -> setStep(step.copy(explainRequested = true))
             is AppResult.Error -> Unit
         }
@@ -173,17 +178,18 @@ class ReviewViewModel(
         val grade = state.profile?.grade ?: return
         lastAnswer = answer to source
         setStep(ReviewStep.Grading(entry.item.id))
+        val shown = entry.shown
         val input = ReviewGradeInput(
             grade = grade,
             subject = entry.subject,
             lessonTitle = entry.lessonTitle,
             lessonText = entry.lessonText,
-            question = entry.item.question,
-            expectedAnswer = entry.item.answer,
-            criteria = entry.item.criteria,
-            sourceQuote = entry.item.sourceQuote,
+            question = shown.question,
+            expectedAnswer = shown.answer,
+            criteria = shown.criteria,
+            sourceQuote = shown.sourceQuote,
             answer = answer,
-            similar = entry.item.gradesAsSimilar,
+            similar = entry.gradesAsSimilar,
         )
         when (val result = ai.gradeReview(input)) {
             is AppResult.Error -> {
@@ -286,7 +292,7 @@ class ReviewViewModel(
 
     private fun current(): ReviewEntry? = state.entries.getOrNull(state.index)
 
-    private fun hintOf(entry: ReviewEntry): String = entry.item.hint.trim().ifEmpty { DEFAULT_HINT }
+    private fun hintOf(entry: ReviewEntry): String = entry.shown.hint.trim().ifEmpty { DEFAULT_HINT }
 
     private suspend fun saveAttempt(
         entry: ReviewEntry,
@@ -302,13 +308,26 @@ class ReviewViewModel(
             CardOutcome.AFTER_HINT, CardOutcome.SHOWN_ANSWER -> false
             CardOutcome.NOT_GRADED, CardOutcome.SKIPPED, null -> null
         }
-        val schedule = correct?.let { ok ->
-            val today = clock.today()
+        val today = clock.today()
+        // A bonus card never moves in the schedule (§18.1): its final outcome only sets bonusDate.
+        val bonus = correct?.takeIf { entry.bonus }?.let { ok -> BonusMark(today, everWrong = !ok) }
+        val schedule = correct?.takeIf { !entry.bonus }?.let { ok ->
             val next = ReviewScheduler.next(entry.item.toCard(), ok, today)
             // A retired card keeps its old due date. It is never null after an answer, but stay safe.
-            ReviewSchedule(next.box, next.dueDate ?: today, ok, next.retired)
+            ReviewSchedule(next.box, next.dueDate ?: today, ok, next.retired, next.everWrong)
         }
-        repo.addAttempt(sessionId, entry.item.id, answer, source, verdict, note, clock.now(), schedule)
+        repo.addAttempt(
+            sessionId,
+            entry.item.id,
+            answer,
+            source,
+            verdict,
+            note,
+            clock.now(),
+            schedule,
+            variantId = entry.variant?.id,
+            bonus = bonus,
+        )
     }
 
     private fun showAsk(step: ReviewStep.Ask) {

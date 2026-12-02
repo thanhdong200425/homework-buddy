@@ -20,6 +20,7 @@ class FakeReviewRepository(
         val verdict: Verdict?,
         val note: String,
         val at: Instant,
+        val variantId: String? = null,
     )
 
     data class Schedule(
@@ -28,7 +29,20 @@ class FakeReviewRepository(
         val dueDate: LocalDate,
         val lastResultCorrect: Boolean,
         val retired: Boolean = false,
+        val everWrong: Boolean = false,
     )
+
+    /** READY variants by item id (§18). */
+    var variants: Map<String, List<ReviewVariant>> = emptyMap()
+
+    /** The shown history by item id (§18). */
+    var shown: Map<String, List<ShownVariant>> = emptyMap()
+
+    /** Ids of the items answered today (§18 bonus slots and candidates). */
+    var answeredToday: Set<String> = emptySet()
+
+    /** Every bonus mark saved with an attempt, as (itemId, mark). */
+    val bonusMarks = mutableListOf<Pair<String, BonusMark>>()
 
     val sessions = mutableListOf<Pair<String, Instant>>()
     val attempts = mutableListOf<Attempt>()
@@ -45,7 +59,16 @@ class FakeReviewRepository(
         return entryList.filter { it.item.profileId == profileId }
     }
 
-    data class ExplainRow(val profileId: String, val sessionId: String, val itemId: String, val at: Instant)
+    override suspend fun pool(profileId: String, today: LocalDate): ReviewPool =
+        ReviewPool(entries(profileId), variants, shown, answeredToday)
+
+    data class ExplainRow(
+        val profileId: String,
+        val sessionId: String,
+        val itemId: String,
+        val at: Instant,
+        val variantId: String? = null,
+    )
 
     /** The saved REVIEW_EXPLAIN rows. */
     val explainRows = mutableListOf<ExplainRow>()
@@ -68,12 +91,13 @@ class FakeReviewRepository(
         sessionId: String,
         itemId: String,
         at: Instant,
+        variantId: String?,
     ): AppResult<Unit> {
         explainCalls++
         explainThrows?.let { throw it }
         explainError?.let { return AppResult.Error(it) }
         if (itemId in openExplainItems || explainRows.any { it.itemId == itemId }) return AppResult.Ok(Unit)
-        explainRows += ExplainRow(profileId, sessionId, itemId, at)
+        explainRows += ExplainRow(profileId, sessionId, itemId, at, variantId)
         return AppResult.Ok(Unit)
     }
 
@@ -98,11 +122,21 @@ class FakeReviewRepository(
         note: String,
         at: Instant,
         schedule: ReviewSchedule?,
+        variantId: String?,
+        bonus: BonusMark?,
     ) {
-        attempts += Attempt(sessionId, itemId, answer, source, verdict, note, at)
+        attempts += Attempt(sessionId, itemId, answer, source, verdict, note, at, variantId)
         if (schedule != null) {
-            schedules += Schedule(itemId, schedule.box, schedule.dueDate, schedule.lastResultCorrect, schedule.retired)
+            schedules += Schedule(
+                itemId,
+                schedule.box,
+                schedule.dueDate,
+                schedule.lastResultCorrect,
+                schedule.retired,
+                schedule.everWrong,
+            )
         }
+        if (bonus != null) bonusMarks += itemId to bonus
     }
 
     override suspend fun completeSession(sessionId: String, at: Instant) {

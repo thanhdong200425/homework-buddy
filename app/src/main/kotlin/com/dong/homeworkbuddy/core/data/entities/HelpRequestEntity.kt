@@ -79,4 +79,6 @@ data class HelpRequestEntity(
     val reviewItemId: String?,
     // v6, REVIEW_EXPLAIN only: the review session of that tap. Null for other reasons.
     val reviewSessionId: String?,
+    // v8, REVIEW_EXPLAIN only: the variant the child saw (server/CONTRACT.md §18). Null = the root question.
+    val reviewVariantId: String? = null,
 )

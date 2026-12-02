@@ -27,6 +27,12 @@ interface ChangeStore {
 
     suspend fun restoreReviewQueue(items: List<ReviewQueueState>)
 
+    /** True until the first full list of READY variants is stored (server/CONTRACT.md §18.2). */
+    suspend fun needsReviewVariantsRestore(): Boolean
+
+    /** Replaces every stored variant with [variants] and marks the restore as done, in one transaction. */
+    suspend fun restoreReviewVariants(variants: List<ReviewVariantDto>)
+
     /**
      * Applies [entries] in ONE write transaction with applying = 1 (set and cleared inside it), so the
      * triggers queue nothing. Saves [cursor] in the same transaction when it is not null.

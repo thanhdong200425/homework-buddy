@@ -13,6 +13,7 @@ import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.data.AppDatabase
 import com.dong.homeworkbuddy.core.data.entities.ProfileEntity
+import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.sync.exec
 import com.dong.homeworkbuddy.core.sync.outboxKeys
 import com.dong.homeworkbuddy.core.time.FixedAppClock
@@ -624,7 +625,8 @@ class RoomLessonRepositoryTest {
         val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
         val skippedId = ids.getValue("skip")
         val finalId = ids.getValue("finish")
-        repo.updateSchedule(finalId, 3, today, true)
+        // §18: the extra day (box 4) retires the card on any result.
+        repo.updateSchedule(finalId, ReviewScheduler.EXTRA_BOX, today, false)
         db.reviewItemDao().applyQueue(skippedId, false, 1, 0)
 
         assertEquals(ReviewAvailability(1), repo.availability(KID2, today))
@@ -641,7 +643,13 @@ class RoomLessonRepositoryTest {
             "",
             at("08:12:00Z"),
             schedule = ReviewScheduler.next(card, correct = false, today = today).let {
-                ReviewSchedule(it.box, requireNotNull(it.dueDate), lastResultCorrect = false, retired = it.retired)
+                ReviewSchedule(
+                    it.box,
+                    requireNotNull(it.dueDate),
+                    lastResultCorrect = false,
+                    retired = it.retired,
+                    everWrong = it.everWrong,
+                )
             },
         )
 
@@ -682,6 +690,136 @@ class RoomLessonRepositoryTest {
         assertNull(opening.sessionId)
         assertTrue(opening.entries.isEmpty())
         assertEquals(ReviewAvailability(1), repo.availability(KID2, today))
+    }
+
+    // ---------- Variants and bonus cards (server/CONTRACT.md §18) ----------
+
+    @Test
+    fun pool_hasTheVariantsTheShownHistoryAndTheItemsAnsweredToday() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "a", "b")
+        readyLesson(KID4, at("08:06:00Z"), "other")
+        val (a, b) = repo.entries(KID2).map { it.item }
+        val other = repo.entries(KID4).single().item
+        db.reviewVariantDao().replaceForItem(a.id, listOf(variantRow("v2", a.id, 2), variantRow("v1", a.id, 1)))
+        val session = repo.startSession(KID2, Instant.parse("2026-11-10T16:00:00Z"))
+        val otherSession = repo.startSession(KID4, at("08:00:00Z"))
+        // 23:30 on Nov 10 in Vietnam: yesterday. 00:30 on Nov 11: today (the clock says Nov 11, 15:00).
+        addAnswer(session, b.id, Instant.parse("2026-11-10T16:30:00Z"))
+        addAnswer(session, a.id, Instant.parse("2026-11-10T17:30:00Z"), variantId = "v1")
+        addAnswer(session, a.id, at("07:00:00Z"), variantId = "v1")
+        addAnswer(otherSession, other.id, at("07:00:00Z"))
+
+        val pool = repo.pool(KID2, LocalDate.of(2026, 11, 11))
+
+        assertEquals(listOf("a", "b"), pool.entries.map { it.item.question })
+        assertEquals(listOf("v1", "v2"), pool.variants.getValue(a.id).map { it.id })
+        assertEquals("Hỏi v1", pool.variants.getValue(a.id).first().question)
+        assertFalse(b.id in pool.variants)
+        assertEquals(
+            listOf(
+                ShownVariant("v1", Instant.parse("2026-11-10T17:30:00Z")),
+                ShownVariant("v1", at("07:00:00Z")),
+            ),
+            pool.shown.getValue(a.id),
+        )
+        // Only a: b was answered yesterday, and the other child does not count.
+        assertEquals(setOf(a.id), pool.answeredToday)
+    }
+
+    @Test
+    fun openSession_reviewedCardShowsAVariant_andABonusCardFillsTheDay() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "due", "old")
+        val today = LocalDate.of(2026, 11, 11)
+        val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
+        val dueId = ids.getValue("due")
+        val oldId = ids.getValue("old")
+        repo.updateSchedule(dueId, 2, today, true)
+        db.reviewItemDao().updateSchedule(oldId, 4, today.minusDays(2), false, retired = true, everWrong = true)
+        db.reviewVariantDao().replaceForItem(dueId, listOf(variantRow("d1", dueId, 1)))
+        db.reviewVariantDao().replaceForItem(oldId, listOf(variantRow("o1", oldId, 1)))
+
+        assertEquals(ReviewAvailability(2), repo.availability(KID2, today))
+        val opened = requireNotNull(repo.openSession(KID2, today, at("08:10:00Z")))
+        assertEquals(listOf(dueId, oldId), opened.entries.map { it.item.id })
+        assertEquals(listOf("d1", "o1"), opened.entries.map { it.variant?.id })
+        assertEquals(listOf(false, true), opened.entries.map { it.bonus })
+
+        // The bonus answer: only bonusDate (and everWrong) change, in the same transaction as the attempt.
+        db.exec("DELETE FROM sync_outbox")
+        repo.addAttempt(
+            requireNotNull(opened.sessionId),
+            oldId,
+            "đúng",
+            AnswerSource.TYPED,
+            Verdict.CORRECT,
+            "",
+            at("08:12:00Z"),
+            variantId = "o1",
+            bonus = BonusMark(today, everWrong = false),
+        )
+
+        val old = requireNotNull(db.reviewItemDao().byId(oldId))
+        assertEquals(today, old.bonusDate)
+        assertEquals(4, old.box)
+        assertEquals(today.minusDays(2), old.dueDate)
+        assertEquals(false, old.lastResultCorrect)
+        assertTrue(old.retired && old.everWrong)
+        assertEquals("o1", db.reviewAttemptDao().forSession(opened.sessionId!!).single().variantId)
+        // The bonusDate change is pushed (review_items trigger, §18.2).
+        assertTrue(db.outboxKeys().contains(Triple("review_items", oldId, "U")))
+        // The bonus card is used up: only the due card is left.
+        assertEquals(ReviewAvailability(1), repo.availability(KID2, today))
+    }
+
+    @Test
+    fun addAttempt_everWrongNeverGoesBackToFalse() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "a")
+        val id = repo.entries(KID2).single().item.id
+        val today = LocalDate.of(2026, 11, 11)
+        val session = repo.startSession(KID2, at("08:10:00Z"))
+
+        repo.addAttempt(
+            session,
+            id,
+            "sai",
+            AnswerSource.TYPED,
+            Verdict.INCORRECT,
+            "",
+            at("08:11:00Z"),
+            schedule = ReviewSchedule(
+                2,
+                today.plusDays(1),
+                lastResultCorrect = false,
+                retired = false,
+                everWrong = true,
+            ),
+        )
+        repo.addAttempt(
+            session,
+            id,
+            "đúng",
+            AnswerSource.TYPED,
+            Verdict.CORRECT,
+            "",
+            at("08:12:00Z"),
+            schedule = ReviewSchedule(3, today.plusDays(2), lastResultCorrect = true, retired = false),
+        )
+
+        val item = requireNotNull(db.reviewItemDao().byId(id))
+        assertEquals(3, item.box)
+        assertTrue(item.everWrong)
+        assertNull(item.bonusDate)
+    }
+
+    @Test
+    fun requestExplain_savesTheVariantId() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "a")
+        val id = repo.entries(KID2).single().item.id
+        val session = repo.startSession(KID2, at("16:00:00Z"))
+
+        assertEquals(AppResult.Ok(Unit), repo.requestExplain(KID2, session, id, at("16:01:00Z"), variantId = "v1"))
+
+        assertEquals("v1", db.helpRequestDao().openReviewExplain(id)!!.reviewVariantId)
     }
 
     @Test
@@ -843,6 +981,13 @@ class RoomLessonRepositoryTest {
     private suspend fun answer(sessionId: String, itemId: String, isoTime: String) {
         repo.addAttempt(sessionId, itemId, "x", AnswerSource.TYPED, Verdict.CORRECT, "", Instant.parse(isoTime))
     }
+
+    private suspend fun addAnswer(sessionId: String, itemId: String, time: Instant, variantId: String? = null) {
+        repo.addAttempt(sessionId, itemId, "x", AnswerSource.TYPED, Verdict.CORRECT, "", time, variantId = variantId)
+    }
+
+    private fun variantRow(id: String, itemId: String, position: Int) =
+        ReviewVariantEntity(id, itemId, position, "Hỏi $id", "Đáp $id", "Gợi ý $id", "Tiêu chí $id")
 
     /** Only the server makes similar items (LESSON_DECIDED), so the test writes the columns with SQL. */
     private suspend fun makeSimilar(itemId: String, rootId: String) {

@@ -44,4 +44,7 @@ interface SyncDao {
 
     @Query("UPDATE sync_state SET reviewQueueRestored = 1 WHERE id = 1")
     suspend fun markReviewQueueRestored()
+
+    @Query("UPDATE sync_state SET reviewVariantsRestored = 1 WHERE id = 1")
+    suspend fun markReviewVariantsRestored()
 }

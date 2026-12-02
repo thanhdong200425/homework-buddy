@@ -18,13 +18,14 @@ import {
 } from "../shared/api";
 import { runGrade } from "./ai/tasks";
 import type { Db } from "./db/client";
-import { changeFeed, helpRequests, lessons, profiles, questions, reviewItems, rewardGrants } from "./db/schema";
+import { changeFeed, helpRequests, lessons, profiles, questions, reviewItems, reviewVariants, rewardGrants } from "./db/schema";
 import { depsOf } from "./deps";
 import type { AppEnv, Deps, Env } from "./env";
 import { checkArithmetic, hintsFor, mathLine, withAnswer } from "./grading/arithmetic";
 import { isReviewExplain } from "./help-kind";
 import { fail } from "./http/errors";
 import { messageFor, queueNotification } from "./notify/telegram";
+import { markVariantsPending, readyVariants } from "./review/variant-store";
 
 export type DecisionResult =
   | { kind: "applied"; answer: DecisionAnswer }
@@ -143,6 +144,8 @@ export async function applyDecision(deps: Deps, decision: Decision, source: stri
       return useReward(deps, d, source);
     case "review.manage":
       return manageReviewItem(deps, d, source);
+    case "variant.decide":
+      return decideVariant(deps, d, source);
   }
 }
 
@@ -153,6 +156,7 @@ async function manageReviewItem(deps: Deps, d: Extract<Decision, { kind: "review
       retired: reviewItems.retired,
       skipRevision: reviewItems.skipRevision,
       skippedRevision: reviewItems.skippedRevision,
+      retiredByParent: reviewItems.retiredByParent,
     }).from(reviewItems)
       .innerJoin(lessons, eq(lessons.id, reviewItems.lessonId))
       .where(and(eq(reviewItems.id, d.itemId), eq(lessons.id, d.lessonId), eq(lessons.status, "READY")))
@@ -162,19 +166,22 @@ async function manageReviewItem(deps: Deps, d: Extract<Decision, { kind: "review
     const replay = await feedEntry(tx, d.decisionId);
     if (replay) return { entry: replay, replayed: true };
     const retired = item.retired || d.action === "RETIRE";
+    // CONTRACT.md §18: a RETIRE from the web marks the item, so it never comes back as a bonus card.
+    // A RETIRE on an item that the schedule retired already changes nothing (applied = false).
+    const retiredByParent = item.retiredByParent || (d.action === "RETIRE" && !item.retired);
     const skipRevision = !retired && d.action === "SKIP_NEXT" && item.skipRevision === item.skippedRevision
       ? item.skipRevision + 1
       : item.skipRevision;
     // Already retired, or a skip is already pending: write nothing, so the tablet's pull keeps its
     // KV fast path (no Postgres query for a change that changes nothing).
     if (retired === item.retired && skipRevision === item.skipRevision) return { entry: null, replayed: false };
-    await tx.update(reviewItems).set({ retired, skipRevision, updatedAt: now }).where(eq(reviewItems.id, d.itemId));
+    await tx.update(reviewItems).set({ retired, skipRevision, retiredByParent, updatedAt: now }).where(eq(reviewItems.id, d.itemId));
     const entry = await writeFeed(tx, {
       decisionId: d.decisionId,
       targetId: d.itemId,
       source,
       now,
-      change: { kind: "REVIEW_ITEM_MANAGED", queue: { itemId: d.itemId, ...item, retired, skipRevision } },
+      change: { kind: "REVIEW_ITEM_MANAGED", queue: { itemId: d.itemId, ...item, retired, skipRevision, retiredByParent } },
     });
     return { entry, replayed: false };
   });
@@ -182,6 +189,50 @@ async function manageReviewItem(deps: Deps, d: Extract<Decision, { kind: "review
   // Nothing changed: applied = false, no feed row. The web page loads the item again.
   if (result.entry === null) return { kind: "applied", answer: { applied: false, change: null, message: null } };
   if (!result.replayed) await publishHead(deps.env, result.entry.seq);
+  return applied(result.entry);
+}
+
+/**
+ * variant.decide (CONTRACT.md §18, web only): a PENDING variant becomes READY (APPROVE) or REJECTED (REJECT).
+ * - Only from PENDING. A variant that is not PENDING any more changes nothing: applied = false, no feed row.
+ * - The feed row REVIEW_VARIANTS_CHANGED carries all READY variants of the item (also after a REJECT, so the
+ *   decision has its row for idempotency; the tablet then stores the same list again).
+ * - REJECT sets the KV flag: the cron makes a new variant instead.
+ */
+async function decideVariant(deps: Deps, d: Extract<Decision, { kind: "variant.decide" }>, source: string): Promise<DecisionResult> {
+  const now = deps.now();
+  const status = d.action === "APPROVE" ? "READY" : "REJECTED";
+  const result = await deps.db.transaction(async (tx) => {
+    const [variant] = await tx
+      .select({ itemId: reviewVariants.itemId, status: reviewVariants.status })
+      .from(reviewVariants)
+      .where(eq(reviewVariants.id, d.variantId))
+      .for("update");
+    if (!variant) return null;
+    // A retry that waited for the row lock sees the first transaction's feed entry.
+    const replay = await feedEntry(tx, d.decisionId);
+    if (replay) return { entry: replay, replayed: true };
+    if (variant.status !== "PENDING") return { entry: null, replayed: false };
+    await tx
+      .update(reviewVariants)
+      .set({ status, decidedAt: now, decidedBy: source })
+      .where(eq(reviewVariants.id, d.variantId));
+    const variants = await readyVariants(tx, variant.itemId);
+    const entry = await writeFeed(tx, {
+      decisionId: d.decisionId,
+      targetId: variant.itemId,
+      source,
+      now,
+      change: { kind: "REVIEW_VARIANTS_CHANGED", itemId: variant.itemId, variants },
+    });
+    return { entry, replayed: false };
+  });
+  if (!result) return { kind: "not_found" };
+  if (result.entry === null) return { kind: "applied", answer: { applied: false, change: null, message: null } };
+  if (!result.replayed) {
+    await publishHead(deps.env, result.entry.seq);
+    if (d.action === "REJECT") await markVariantsPending(deps.env);
+  }
   return applied(result.entry);
 }
 
@@ -271,6 +322,8 @@ async function approveLesson(deps: Deps, d: ApproveDecision, source: string): Pr
   });
   if (!entry) return lostLesson(deps.db, d.lessonId, d.decisionId);
   await publishHead(deps.env, entry.seq);
+  // The cron makes variants for the new items (CONTRACT.md §18).
+  await markVariantsPending(deps.env);
   return applied(entry);
 }
 

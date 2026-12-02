@@ -43,6 +43,7 @@ import {
   WebRewardUpdate,
   WebSimilarAnswer,
   WebSimilarRequest,
+  WebVariantDecide,
 } from "../shared/web-api";
 
 export type ApiErrorKind =
@@ -289,6 +290,9 @@ export const api = {
     writeChecked("POST", `/api/web/lessons/${seg(lessonId)}/generate-review`, WebGenerateReviewRequest, body, WebGenerateReviewAnswer),
   manageReview: (lessonId: string, itemId: string, body: z.input<typeof WebManageReviewRequest>) =>
     writeChecked("POST", `/api/web/lessons/${seg(lessonId)}/review-items/${seg(itemId)}`, WebManageReviewRequest, body, DecisionAnswer),
+  /** "Duyệt" / "Bỏ" for a PENDING variant (CONTRACT.md §18). applied = false: it was decided already. */
+  decideVariant: (variantId: string, body: z.input<typeof WebVariantDecide>) =>
+    writeChecked("POST", `/api/web/review-variants/${seg(variantId)}`, WebVariantDecide, body, DecisionAnswer),
 
   // Help requests
   helpList: (status: HelpStatusFilter = "OPEN") => get(`/api/web/help?status=${status}`, HelpList),

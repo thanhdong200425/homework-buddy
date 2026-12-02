@@ -55,7 +55,7 @@ data class ReviewItemEntity(
     val sourceQuote: String,
     // Saved by name: "BOOK", "GENERATED", "PARENT" or "SIMILAR".
     val origin: ReviewOrigin,
-    // Leitner box 1..3. Drafts have 1.
+    // Which review this is (server/CONTRACT.md §18): 1..4. Drafts have 1. Old cards can still have 1..3.
     val box: Int,
     // Epoch day (see Converters), so SQL can compare it with today. Null for a new card.
     val dueDate: LocalDate?,
@@ -70,4 +70,10 @@ data class ReviewItemEntity(
     @ColumnInfo(defaultValue = "0") val retired: Boolean = false,
     @ColumnInfo(defaultValue = "0") val skipRevision: Int = 0,
     @ColumnInfo(defaultValue = "0") val skippedRevision: Int = 0,
+    // v8 (§18). True after any answer that was not FIRST_TRY. Only goes from false to true.
+    @ColumnInfo(defaultValue = "0") val everWrong: Boolean = false,
+    // v8. The day this retired item was used as a bonus card (epoch day). Null = never.
+    val bonusDate: LocalDate? = null,
+    // v8. The parent retired it on the web. Such an item is never a bonus card. Only the server sets it.
+    @ColumnInfo(defaultValue = "0") val retiredByParent: Boolean = false,
 )

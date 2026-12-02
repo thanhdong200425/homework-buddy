@@ -293,7 +293,8 @@ async function upsertLessons(tx: Tx, rows: Upsert<"lessons">[], install: string,
 }
 
 /**
- * help_requests: kid columns only (also review_item_id and review_session_id, CONTRACT.md §16).
+ * help_requests: kid columns only (also review_item_id and review_session_id, CONTRACT.md §16, and
+ * review_variant_id, §18).
  * status is written on insert. On update it never changes: the contract allows it only while the
  * server row is OPEN and the tablet says OPEN, which changes nothing.
  * The decision columns are never written on update.
@@ -311,6 +312,7 @@ async function upsertHelp(tx: Tx, rows: Upsert<"help_requests">[], install: stri
         questionId: v.questionId,
         reviewItemId: v.reviewItemId ?? null,
         reviewSessionId: v.reviewSessionId ?? null,
+        reviewVariantId: v.reviewVariantId ?? null,
         reason: v.reason,
         status: v.status,
         createdAt: v.createdAt,
@@ -329,6 +331,7 @@ async function upsertHelp(tx: Tx, rows: Upsert<"help_requests">[], install: stri
         // a value that a newer app sent. The tablet never changes these columns after the insert.
         reviewItemId: sql`COALESCE(excluded.review_item_id, ${helpRequests.reviewItemId})`,
         reviewSessionId: sql`COALESCE(excluded.review_session_id, ${helpRequests.reviewSessionId})`,
+        reviewVariantId: sql`COALESCE(excluded.review_variant_id, ${helpRequests.reviewVariantId})`,
         reason: excluded(helpRequests.reason),
         createdAt: excluded(helpRequests.createdAt),
         seenByKid: excluded(helpRequests.seenByKid),
@@ -473,6 +476,8 @@ async function adoptV1Items(tx: Tx, rows: Adoptable[], install: string, now: Dat
         createdOrder: item.createdOrder,
         // A v1 tablet has no SIMILAR items. A newer app sends the column; keep it when it is there.
         similarOf: item.similarOf ?? null,
+        everWrong: item.everWrong ?? false,
+        bonusDate: item.bonusDate ?? null,
         srcInstall: install,
         srcSeq: seq,
         updatedAt: now,
@@ -538,13 +543,21 @@ function mergeDraftItems(stored: unknown, items: FullReviewItem[]) {
   return [...byId.values()].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
 }
 
-/** Schedule of items the server already has. src_install is null until the first update, so null counts as "differs". */
+/**
+ * Schedule of items the server already has. src_install is null until the first update, so null counts as "differs".
+ * Merged columns (they only grow, so an older row never undoes a newer one):
+ * - retired = r OR v, skipped_revision = the larger one (at most skip_revision) (§17).
+ * - ever_wrong = r OR v, bonus_date = greatest(r, v), null counts as smaller (§18). An older app sends
+ *   neither: false and null change nothing.
+ * - retired_by_parent is never written here (server only).
+ */
 async function updateSchedules(tx: Tx, rows: Upsert<"review_items">[], install: string, now: Date) {
   const values = sql.join(
     rows.map(
       (r) =>
         sql`(${r.value.id}::text, ${r.value.box}::int, ${r.value.dueDate}::date, ${r.value.lastResultCorrect}::boolean,
-              ${r.value.retired ?? false}::boolean, ${r.value.skippedRevision ?? 0}::int, ${r.seq}::bigint)`,
+              ${r.value.retired ?? false}::boolean, ${r.value.skippedRevision ?? 0}::int,
+              ${r.value.everWrong ?? false}::boolean, ${r.value.bonusDate ?? null}::date, ${r.seq}::bigint)`,
     ),
     sql`, `,
   );
@@ -553,8 +566,10 @@ async function updateSchedules(tx: Tx, rows: Upsert<"review_items">[], install: 
     SET box = v.box, due_date = v.due_date, last_result_correct = v.lrc,
         retired = r.retired OR v.retired,
         skipped_revision = greatest(r.skipped_revision, least(r.skip_revision, v.skipped_revision)),
+        ever_wrong = r.ever_wrong OR v.ever_wrong,
+        bonus_date = greatest(r.bonus_date, v.bonus_date),
         src_install = ${install}, src_seq = v.seq, updated_at = ${now.toISOString()}::timestamptz
-    FROM (VALUES ${values}) AS v(id, box, due_date, lrc, retired, skipped_revision, seq)
+    FROM (VALUES ${values}) AS v(id, box, due_date, lrc, retired, skipped_revision, ever_wrong, bonus_date, seq)
     WHERE r.id = v.id AND (r.src_install IS DISTINCT FROM ${install} OR r.src_seq IS NULL OR r.src_seq < v.seq)`);
 }
 

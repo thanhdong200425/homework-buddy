@@ -15,18 +15,23 @@ import com.dong.homeworkbuddy.core.ai.ReadResult
 import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.data.entities.ReviewVariantEntity
 import com.dong.homeworkbuddy.core.sync.ALL_TRIGGER_NAMES
 import com.dong.homeworkbuddy.core.sync.Change
 import com.dong.homeworkbuddy.core.sync.ChangeEntry
 import com.dong.homeworkbuddy.core.sync.RoomSyncStore
+import com.dong.homeworkbuddy.core.sync.SCHEDULE_COLUMNS_V7
+import com.dong.homeworkbuddy.core.sync.SYNC_TABLES
 import com.dong.homeworkbuddy.core.sync.allTriggerSql
 import com.dong.homeworkbuddy.core.sync.syncTriggerNames
+import com.dong.homeworkbuddy.core.sync.triggerSql
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.check.HelpReason
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.check.PhotoKind
 import com.dong.homeworkbuddy.feature.check.RoomCheckRepository
 import com.dong.homeworkbuddy.feature.help.HelpStatus
+import com.dong.homeworkbuddy.feature.help.ReviewHelpInfo
 import com.dong.homeworkbuddy.feature.help.RoomHelpRepository
 import com.dong.homeworkbuddy.feature.review.LessonStatus
 import com.dong.homeworkbuddy.feature.review.RoomLessonRepository
@@ -479,6 +484,129 @@ class MigrationTest {
                 connection.rows("SELECT rowId FROM sync_outbox WHERE tableName = 'review_items'"),
             )
         }
+    }
+
+    @Test
+    fun migrate7To8_addsVariantsAndColumns_backfillsEverWrong_andRecreatesTheTrigger() = runBlocking {
+        val triggerSql = "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync_%'"
+        helper.createDatabase(7).use { connection ->
+            insertVersion7State(connection)
+            insertVersion1Rows(connection)
+            insertVersion2Rows(connection)
+            insertVersion3Rows(connection)
+            insertWrongItem(connection)
+            connection.execSQL("DELETE FROM sync_outbox")
+        }
+
+        // Runs MIGRATION_7_8 and compares the tables with 8.json.
+        helper.runMigrationsAndValidate(8, listOf(MIGRATION_7_8)).use { connection ->
+            assertVersion1Rows(connection)
+            // Old rows keep their values. everWrong comes from the INCORRECT attempt (i2 only).
+            assertEquals(
+                listOf(
+                    listOf("i1", 1L, 20_403L, 0L, 0L, null, 0L),
+                    listOf("i2", 3L, 20_404L, 0L, 1L, null, 0L),
+                ),
+                connection.rows(
+                    "SELECT id, box, dueDate, retired, everWrong, bonusDate, retiredByParent FROM review_items " +
+                        "ORDER BY id",
+                ),
+            )
+            assertEquals(
+                listOf(listOf("ra1", null), listOf("ra2", null)),
+                connection.rows("SELECT id, variantId FROM review_attempts ORDER BY id"),
+            )
+            assertEquals(listOf(listOf("h1", null)), connection.rows("SELECT id, reviewVariantId FROM help_requests"))
+            // The next pull asks for variants=restore once. The other state stays.
+            assertEquals(
+                listOf(listOf(40L, 1L, 0L)),
+                connection.rows("SELECT pullCursor, reviewQueueRestored, reviewVariantsRestored FROM sync_state"),
+            )
+            // The backfill queues nothing: the server runs the same backfill.
+            assertTrue(connection.rows("SELECT rowId FROM sync_outbox").isEmpty())
+            assertEquals(ALL_TRIGGER_NAMES.toSet(), connection.rows(triggerSql).map { it[0] }.toSet())
+            val itemTrigger = connection.rows(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_review_items_upd'",
+            ).single()[0] as String
+            assertTrue(itemTrigger, itemTrigger.contains("everWrong") && itemTrigger.contains("bonusDate"))
+
+            // A variant from the server: no foreign key, no outbox entry.
+            connection.execSQL(
+                "INSERT INTO review_variants (id, itemId, position, question, answer, hint, criteria) " +
+                    "VALUES ('v1', 'i1', 1, 'Hỏi 2', 'Đáp 2', '', '')",
+            )
+            assertEquals(emptyList<List<Any?>>(), connection.rows("PRAGMA foreign_key_check"))
+            assertTrue(connection.rows("SELECT rowId FROM sync_outbox").isEmpty())
+
+            // retiredByParent is server data: no push. bonusDate and everWrong are pushed.
+            connection.execSQL("UPDATE review_items SET retiredByParent = 1 WHERE id = 'i1'")
+            assertTrue(connection.rows("SELECT rowId FROM sync_outbox").isEmpty())
+            connection.execSQL("UPDATE review_items SET bonusDate = 20410 WHERE id = 'i1'")
+            connection.execSQL("UPDATE review_items SET everWrong = 1 WHERE id = 'i1'")
+            assertEquals(
+                listOf(listOf("i1")),
+                connection.rows("SELECT rowId FROM sync_outbox WHERE tableName = 'review_items'"),
+            )
+        }
+    }
+
+    @Test
+    fun appDatabase_opensAVersion7File_andVariantsWork() = runBlocking {
+        helper.createDatabase(7).use { connection ->
+            insertVersion7State(connection)
+            insertVersion1Rows(connection)
+            insertVersion3Rows(connection)
+        }
+
+        // The app opens the version 7 file. AppDatabase.build() must run MIGRATION_7_8 by itself.
+        val db = AppDatabase.build(context, TEST_DB)
+        try {
+            db.reviewVariantDao().replaceForItem(
+                "i1",
+                listOf(ReviewVariantEntity("v1", "i1", 1, "Hỏi biến thể", "Đáp biến thể", "", "")),
+            )
+            val clock = FixedAppClock(Instant.ofEpochMilli(10_000))
+            val lessons = RoomLessonRepository(db, tmp.newFolder("files"), clock)
+            val pool = lessons.pool("p1", clock.today())
+            assertEquals(listOf("v1"), pool.variants.getValue("i1").map { it.id })
+
+            assertEquals(
+                AppResult.Ok(Unit),
+                lessons.requestExplain("p1", "rs1", "i1", Instant.ofEpochMilli(10_000), variantId = "v1"),
+            )
+            val help = RoomHelpRepository(db, tmp.newFolder("files2"), json)
+            val explain = help.open().single { it.reason == HelpReason.REVIEW_EXPLAIN }
+            assertEquals("v1", explain.reviewVariantId)
+            assertEquals(ReviewHelpInfo("Hỏi biến thể", "Đáp biến thể"), help.detail(explain.id)!!.review)
+            assertEquals(ALL_TRIGGER_NAMES.toSet(), db.syncTriggerNames())
+        } finally {
+            db.close()
+        }
+    }
+
+    /** A real version 7 install: the sync_state row and the v7 triggers (7.json has none). */
+    private fun insertVersion7State(connection: SQLiteConnection) {
+        connection.execSQL(
+            "INSERT INTO sync_state (id, installId, applying, nextSeq, pullCursor, reviewQueueRestored) " +
+                "VALUES (1, 'i-1', 0, 0, 40, 1)",
+        )
+        allTriggerSql().forEach { connection.execSQL(it) }
+        connection.execSQL("DROP TRIGGER IF EXISTS sync_review_items_upd")
+        triggerSql(SYNC_TABLES.single { it.name == "review_items" }, SCHEDULE_COLUMNS_V7)
+            .forEach { connection.execSQL(it) }
+    }
+
+    /** A second item of les1 with one INCORRECT answer (for the everWrong backfill). */
+    private fun insertWrongItem(connection: SQLiteConnection) {
+        connection.execSQL(
+            "INSERT INTO review_items (id, lessonId, profileId, position, question, answer, hint, criteria, " +
+                "sourceQuote, origin, box, dueDate, lastResultCorrect, createdOrder) VALUES " +
+                "('i2', 'les1', 'p1', 1, 'Hỏi 2', 'Đáp 2', '', '', '', 'GENERATED', 3, 20404, 0, 5200001)",
+        )
+        connection.execSQL(
+            "INSERT INTO review_attempts (id, sessionId, itemId, answer, source, verdict, note, at) VALUES " +
+                "('ra2', 'rs1', 'i2', 'sai', 'TYPED', 'INCORRECT', '', 6200)",
+        )
     }
 
     @Test

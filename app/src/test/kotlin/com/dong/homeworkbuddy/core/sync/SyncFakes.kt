@@ -85,9 +85,17 @@ class FakeSyncRemote : SyncRemote {
     /** The restoreReviewQueue value of each pull, in order. */
     val restoreFlags = mutableListOf<Boolean>()
 
-    override suspend fun pull(after: Long, restoreReviewQueue: Boolean): AppResult<PullAnswer> {
+    /** The restoreVariants value of each pull, in order. */
+    val variantRestoreFlags = mutableListOf<Boolean>()
+
+    override suspend fun pull(
+        after: Long,
+        restoreReviewQueue: Boolean,
+        restoreVariants: Boolean,
+    ): AppResult<PullAnswer> {
         events += "pull:$after"
         restoreFlags += restoreReviewQueue
+        variantRestoreFlags += restoreVariants
         return pulls.removeFirstOrNull() ?: AppResult.Ok(PullAnswer(emptyList(), after))
     }
 }
@@ -128,6 +136,14 @@ class FakeChangeStore(var cursor: Long = 0) : ChangeStore {
 
     override suspend fun restoreReviewQueue(items: List<ReviewQueueState>) {
         reviewQueue = items
+    }
+
+    var reviewVariants: List<ReviewVariantDto>? = null
+
+    override suspend fun needsReviewVariantsRestore(): Boolean = reviewVariants == null
+
+    override suspend fun restoreReviewVariants(variants: List<ReviewVariantDto>) {
+        reviewVariants = variants
     }
 
     override suspend fun apply(entries: List<ChangeEntry>, cursor: Long?): List<String> {

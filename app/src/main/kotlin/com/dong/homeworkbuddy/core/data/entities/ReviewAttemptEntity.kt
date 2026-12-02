@@ -53,4 +53,6 @@ data class ReviewAttemptEntity(
     // "" or the cannot-grade reason.
     val note: String,
     val at: Instant,
+    // v8 (§18): the variant the child saw. Null = the root question.
+    val variantId: String? = null,
 )

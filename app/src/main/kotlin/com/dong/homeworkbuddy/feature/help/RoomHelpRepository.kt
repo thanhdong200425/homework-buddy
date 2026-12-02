@@ -109,11 +109,7 @@ class RoomHelpRepository(private val db: AppDatabase, private val filesDir: File
             db.photoDao().forSession(sessionId, PhotoKind.FIX).lastOrNull()?.let { File(filesDir, it.path) }
         }
         val attempts = question?.let { db.attemptDao().forQuestion(it.id) }.orEmpty().map { it.toRecord() }
-        // REVIEW_EXPLAIN: the review card. Null when the item is gone (for example its lesson was deleted).
-        val review = request.reviewItemId
-            ?.takeIf { request.reason == HelpReason.REVIEW_EXPLAIN }
-            ?.let { db.reviewItemDao().byId(it) }
-            ?.let { ReviewHelpInfo(question = it.question, answer = it.answer) }
+        val review = if (request.reason == HelpReason.REVIEW_EXPLAIN) reviewInfo(request) else null
         return HelpRequestDetail(
             request = request.toRequest(),
             profile = profile,
@@ -123,6 +119,20 @@ class RoomHelpRepository(private val db: AppDatabase, private val filesDir: File
             attempts = attempts,
             review = review,
         )
+    }
+
+    /**
+     * The question the child asked about (server/CONTRACT.md §18).
+     * - With reviewVariantId: the variant. Null when it is gone. Why not the root then: the parent's note
+     *   explains the variant, so the root question would show the wrong numbers next to it.
+     * - Without: the review item. Null when the item is gone (for example its lesson was deleted).
+     */
+    private suspend fun reviewInfo(request: HelpRequestEntity): ReviewHelpInfo? {
+        val variantId = request.reviewVariantId
+        if (variantId != null) {
+            return db.reviewVariantDao().byId(variantId)?.let { ReviewHelpInfo(it.question, it.answer) }
+        }
+        return request.reviewItemId?.let { db.reviewItemDao().byId(it) }?.let { ReviewHelpInfo(it.question, it.answer) }
     }
 
     private fun HelpRequestEntity.toRequest() = HelpRequest(
@@ -140,6 +150,7 @@ class RoomHelpRepository(private val db: AppDatabase, private val filesDir: File
         seenByKid = seenByKid,
         reviewItemId = reviewItemId,
         reviewSessionId = reviewSessionId,
+        reviewVariantId = reviewVariantId,
     )
 
     private fun AttemptEntity.toRecord() = AttemptRecord(answer = answer, source = source, correct = correct, at = at)

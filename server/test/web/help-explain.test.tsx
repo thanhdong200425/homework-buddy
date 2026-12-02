@@ -122,6 +122,21 @@ describe("REVIEW_EXPLAIN help page", () => {
     expect(screen.queryByRole("button", { name: "Đã xem" })).toBeNull();
   });
 
+  it("a card that showed a variant: the variant question, answer and hint, then the root (CONTRACT.md §18)", async () => {
+    const detail = reviewDetail();
+    const variant = { id: "v1", question: "8 × 7 bằng bao nhiêu?", answer: "56", hint: "Em cộng 8 bảy lần.", criteria: "" };
+    fakeFetch({ "GET /api/web/help/h9": json(200, { ...detail, review: { ...detail.review, variant } }) });
+    renderAt("/help/h9");
+    const question = await screen.findByText("8 × 7 bằng bao nhiêu?");
+    expect(question.closest("div")?.textContent).toContain("Câu hỏi");
+    expect(screen.getByText("56")).toBeTruthy();
+    expect(screen.getByText("Em cộng 8 bảy lần.")).toBeTruthy();
+    expect(screen.getByText("6 × 7 bằng bao nhiêu?").closest("div")?.textContent).toContain("Câu gốc");
+    expect(screen.getByText("Câu cùng dạng")).toBeTruthy();
+    expect(screen.queryByText("42")).toBeNull();
+    expect(screen.queryByText("Câu tương tự")).toBeNull();
+  });
+
   it("'Gửi giải thích' is off for empty text and sends WRITTEN with the trimmed text", async () => {
     const fake = fakeFetch({
       "GET /api/web/help/h9": json(200, reviewDetail()),

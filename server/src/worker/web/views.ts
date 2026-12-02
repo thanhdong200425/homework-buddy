@@ -2,7 +2,7 @@
 import type { z } from "zod";
 import type { DraftItem, MathItem, QuestionPatch } from "../../shared/api";
 import type { AttemptView, HelpDetail, HelpResult, HelpSummary, PhotoRef, QuestionView } from "../../shared/web-api";
-import type { attempts, helpRequests, questions, reviewAttempts, reviewItems } from "../db/schema";
+import type { attempts, helpRequests, questions, reviewAttempts, reviewItems, reviewVariants } from "../db/schema";
 import { MATH_TYPES } from "../decisions";
 import { checkArithmetic, mathLine } from "../grading/arithmetic";
 import { isReviewExplain } from "../help-kind";
@@ -12,6 +12,7 @@ type AttemptRow = typeof attempts.$inferSelect;
 type HelpRow = typeof helpRequests.$inferSelect;
 type ReviewItemRow = typeof reviewItems.$inferSelect;
 type ReviewAttemptRow = typeof reviewAttempts.$inferSelect;
+type ReviewVariantRow = typeof reviewVariants.$inferSelect;
 type HelpReview = z.infer<typeof HelpDetail>["review"];
 
 /** The review item of a REVIEW_EXPLAIN request, from a left join: nulls when the item is unknown. */
@@ -80,12 +81,14 @@ export function helpSummary(
  * HelpDetail.review (CONTRACT.md §16): the review item, its lesson and the child's answers to it in
  * that review session (oldest first). null for every other request.
  * [item] null = the item is unknown on the server. [lesson] = the item's lesson.
+ * [variant] = the variant the child saw (help_requests.review_variant_id, CONTRACT.md §18), or null.
  */
 export function helpReviewOf(
   h: HelpRow,
   item: ReviewItemRow | null,
   lesson: { title: string; subject: string } | null,
   attemptRows: ReviewAttemptRow[],
+  variant: ReviewVariantRow | null = null,
 ): HelpReview {
   if (!isReviewExplain(h)) return null;
   type Review = NonNullable<HelpReview>;
@@ -113,6 +116,9 @@ export function helpReviewOf(
       note: a.note,
       at: a.at.toISOString(),
     })),
+    variant: variant
+      ? { id: variant.id, question: variant.question, answer: variant.answer, hint: variant.hint, criteria: variant.criteria }
+      : null,
   };
 }
 

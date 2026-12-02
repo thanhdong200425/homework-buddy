@@ -485,6 +485,9 @@ function ReviewHelpBody({
 }) {
   const { request, review } = detail;
   const item = review?.item ?? null;
+  // CONTRACT.md §18: the card showed a variant. The parent explains what the child saw, not the root.
+  const variant = review?.variant ?? null;
+  const shown = variant ?? item;
   const lessonTitle = review?.lessonTitle ?? null;
   return (
     <>
@@ -511,21 +514,32 @@ function ReviewHelpBody({
             )}
             {review?.subject && <Info label="Môn">{subjectLabel(review.subject)}</Info>}
             <Info label="Câu hỏi">
-              {item === null ? (
+              {shown === null ? (
                 <span className="muted">{reviewQuestionText(null)}</span>
               ) : (
-                <span className="pre-wrap">{item.question}</span>
+                <span className="pre-wrap">{shown.question}</span>
               )}
             </Info>
+            {variant !== null && item !== null && (
+              <Info label="Câu gốc">
+                <span className="pre-wrap">{item.question}</span>
+              </Info>
+            )}
             {item !== null && (
-              <>
-                <Info label="Loại câu">
+              <Info label="Loại câu">
+                {variant !== null ? (
+                  <Chip tone="accent">Câu cùng dạng</Chip>
+                ) : (
                   <Chip tone={item.origin === "SIMILAR" ? "accent" : "neutral"}>{originText(item.origin)}</Chip>
-                </Info>
+                )}
+              </Info>
+            )}
+            {shown !== null && (
+              <>
                 <Info label="Đáp án">
-                  <span className="pre-wrap">{item.answer}</span>
+                  <span className="pre-wrap">{shown.answer}</span>
                 </Info>
-                {item.hint.trim() !== "" && <Info label="Gợi ý">{item.hint}</Info>}
+                {shown.hint.trim() !== "" && <Info label="Gợi ý">{shown.hint}</Info>}
               </>
             )}
           </dl>

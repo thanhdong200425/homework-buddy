@@ -19,6 +19,13 @@ The JSON shape follows the schema in the request (output_config.format.schema.pr
       new numbers, and the answer computed (for example "27 + 18 = ?" -> "29 + 19 = ?", answer "48").
     - Anything else: the first item of SIMILAR_ITEMS that is not taken (answers come from LESSON_TEXT).
     - All taken: a reworded question with the same answer.
+- "variants" in the schema (REVIEW_VARIANTS, made by the Worker cron, CONTRACT.md §18): the count comes from
+  the first line of the prompt ("Nhiệm vụ: soạn <n> câu"). Each variant differs from <cau_hoi>, from
+  every line of <cau_hoi_da_co> and from the other new ones.
+    - Subject Toán and the question has "a op b": new numbers (like SIMILAR_ITEM), "expression" = "a op b"
+      and the answer = the computed number, so the Worker's code check makes them READY.
+    - Anything else: reworded questions ("Em hãy nói lại...", then the SIMILAR_ITEMS), "expression" = "".
+      The Worker makes them PENDING (the parent approves them on the web).
 - "verdict" but no "hints" in the schema (GRADE_REVIEW, review session; also the similar prompt
   grade_review_similar_v1): a fixed rule on the child's answer (the text inside <cau_tra_loi_cua_em>
   in the prompt). Checked in this order:
@@ -266,6 +273,43 @@ def similar_item(prompt):
     }
 
 
+def review_variants(prompt):
+    count_match = re.search(r"Nhiệm vụ: soạn (\d+) câu", prompt)
+    count = int(count_match.group(1)) if count_match else 1
+    question = tag(prompt, "cau_hoi")
+    avoid = [line[2:] for line in tag(prompt, "cau_hoi_da_co").splitlines() if line.startswith("- ")]
+    taken = {fold(q) for q in [question, *avoid]}
+    match = MATH_EXPR.search(question)
+    variants = []
+    if "- Môn: Toán" in prompt and match:
+        while len(variants) < count:
+            item = math_similar(question, match, taken)
+            if not item:
+                break
+            taken.add(fold(item["question"]))
+            new_match = MATH_EXPR.search(item["question"][match.start():])
+            expression = new_match.group(0) if new_match else ""
+            variants.append({**item, "expression": expression})
+        return {"variants": variants}
+    answer = tag(prompt, "dap_an")
+    candidates = [
+        {
+            "question": f"Em hãy nói lại bằng lời của em: {question}",
+            "answer": answer,
+            "hint": "Em đọc lại bài nhé.",
+            "criteria": "Đúng ý với đáp án. Chấp nhận cách nói khác cùng ý.",
+        },
+        *SIMILAR_ITEMS,
+    ]
+    for item in candidates:
+        if len(variants) >= count:
+            break
+        if fold(item["question"]) not in taken:
+            taken.add(fold(item["question"]))
+            variants.append({**item, "expression": ""})
+    return {"variants": variants}
+
+
 def message(answer):
     return {
         "id": "msg_mock_1",
@@ -303,6 +347,8 @@ def answer_for(body):
     props = schema.get("properties") or {}
     if "sourceText" in props:
         return UNREADABLE_LESSON if images == 4 else LESSON_RESULT
+    if "variants" in props:
+        return review_variants(prompt)
     if "question" in props and "criteria" in props:
         return similar_item(prompt)
     if "verdict" in props and "hints" not in props:

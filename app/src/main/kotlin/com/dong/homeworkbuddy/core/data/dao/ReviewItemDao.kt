@@ -42,11 +42,11 @@ interface ReviewItemDao {
     @Query("SELECT * FROM review_items WHERE lessonId = :lessonId ORDER BY position ASC, rowid ASC")
     suspend fun forLesson(lessonId: String): List<ReviewItemEntity>
 
-    /** A missing id changes nothing. */
+    /** A missing id changes nothing. retired and everWrong only go from false to true. */
     @Query(
         """
         UPDATE review_items SET box = :box, dueDate = :dueDate, lastResultCorrect = :lastResultCorrect,
-            retired = max(retired, :retired)
+            retired = max(retired, :retired), everWrong = max(everWrong, :everWrong)
         WHERE id = :id
         """,
     )
@@ -56,16 +56,38 @@ interface ReviewItemDao {
         dueDate: LocalDate,
         lastResultCorrect: Boolean,
         retired: Boolean = false,
+        everWrong: Boolean = false,
     )
 
+    /**
+     * A bonus card got its final outcome (server/CONTRACT.md §18.1): only bonusDate and everWrong change.
+     * bonusDate keeps the later day, like the server merge (null counts as smaller).
+     */
     @Query(
         """
-        UPDATE review_items SET retired = max(retired, :retired), skipRevision = max(skipRevision, :skipRevision),
-            skippedRevision = max(skippedRevision, :skippedRevision)
+        UPDATE review_items SET bonusDate = max(coalesce(bonusDate, :bonusDate), :bonusDate),
+            everWrong = max(everWrong, :everWrong)
         WHERE id = :id
         """,
     )
-    suspend fun applyQueue(id: String, retired: Boolean, skipRevision: Int, skippedRevision: Int)
+    suspend fun markBonus(id: String, bonusDate: LocalDate, everWrong: Boolean)
+
+    /** Server data: every value only grows, so an older change never undoes a newer one. */
+    @Query(
+        """
+        UPDATE review_items SET retired = max(retired, :retired), skipRevision = max(skipRevision, :skipRevision),
+            skippedRevision = max(skippedRevision, :skippedRevision),
+            retiredByParent = max(retiredByParent, :retiredByParent)
+        WHERE id = :id
+        """,
+    )
+    suspend fun applyQueue(
+        id: String,
+        retired: Boolean,
+        skipRevision: Int,
+        skippedRevision: Int,
+        retiredByParent: Boolean = false,
+    )
 
     @Query(
         """

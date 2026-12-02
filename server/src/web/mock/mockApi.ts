@@ -9,12 +9,13 @@
 // - Photo "mock-expired": 404 → "Ảnh đã hết hạn".
 // - Writes without the X-HB header answer 403, like the Worker.
 // - Rewards: POST with the same id again answers the saved row (like the Worker).
+// - Lesson l4 has review variants (CONTRACT.md §18): one PENDING to try "Duyệt" / "Bỏ", and one bonus card.
 
 import type { z } from "zod";
 import type { Change, ChangeEntry, DecisionAnswer, DecisionItem, QuestionPatch } from "../../shared/api";
 import { previewReviewQueue } from "../../shared/review-preview";
 import type { HelpSummary, KidCard, LessonSummary, RewardDto, WebSimilarAnswer } from "../../shared/web-api";
-import { WebGenerateReviewRequest, WebManageReviewRequest } from "../../shared/web-api";
+import { WebGenerateReviewRequest, WebManageReviewRequest, WebVariantDecide } from "../../shared/web-api";
 import { vnDay, vnToday } from "../format";
 import { createMockDb } from "./fixtures";
 import type { MockDb, MockReward } from "./fixtures";
@@ -189,15 +190,24 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
       if (match) {
         const profileId = decodeURIComponent(match[1] ?? "");
         if (!db.profiles.some((p) => p.id === profileId)) return fail(404, "NOT_FOUND", "No such profile");
-        const candidates = Object.values(db.lessons)
-          .filter(({ lesson }) => lesson.status === "READY" && lesson.profileId === profileId)
-          .flatMap(({ lesson, items }) => items.map((item) => ({
-            ...item,
+        const ready = Object.values(db.lessons)
+          .filter(({ lesson }) => lesson.status === "READY" && lesson.profileId === profileId);
+        const candidates = ready.flatMap(({ lesson, items, variants = [] }) => items.map((item) => ({
+          ...item,
+          lessonTitle: lesson.title,
+          subject: lesson.subject,
+          hasReadyVariant: variants.some((v) => v.itemId === item.id && v.status === "READY"),
+        })));
+        const pendingVariants = ready
+          .map(({ lesson, variants = [] }) => ({
+            lessonId: lesson.id,
             lessonTitle: lesson.title,
             subject: lesson.subject,
-          })));
+            count: variants.filter((v) => v.status === "PENDING").length,
+          }))
+          .filter((lesson) => lesson.count > 0);
         const today = Date.parse(`${vnToday()}T00:00:00Z`) / 86_400_000;
-        return json(200, previewReviewQueue(candidates, today));
+        return json(200, { ...previewReviewQueue(candidates, today), pendingVariants });
       }
       match = /^\/api\/web\/kids\/([^/]+)\/rewards$/.exec(path);
       if (match) {
@@ -290,6 +300,30 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         return {
           applied: true,
           change: entry(input.data.decisionId, { kind: "REVIEW_ITEM_MANAGED", queue }),
+          message: null,
+        };
+      });
+    }
+    match = /^\/api\/web\/review-variants\/([^/]+)$/.exec(path);
+    if (match) {
+      const variantId = decodeURIComponent(match[1] ?? "");
+      const detail = Object.values(db.lessons).find(({ variants = [] }) => variants.some((v) => v.id === variantId));
+      const found = detail?.variants?.find((v) => v.id === variantId);
+      if (!detail || !found) return fail(404, "NOT_FOUND", "No such variant");
+      const input = WebVariantDecide.safeParse(body);
+      if (!input.success) return fail(400, "INVALID_BODY", "Bad variant decision");
+      return decide(input.data.decisionId, () => {
+        // Like decisions.ts: only a PENDING variant can be decided.
+        if (found.status !== "PENDING") return { applied: false, change: null, message: null };
+        found.status = input.data.action === "APPROVE" ? "READY" : "REJECTED";
+        found.decidedAt = new Date().toISOString();
+        const variants = (detail.variants ?? [])
+          .filter((v) => v.itemId === found.itemId && v.status === "READY")
+          .sort((a, b) => a.position - b.position)
+          .map(({ id, itemId, position, question, answer, hint, criteria }) => ({ id, itemId, position, question, answer, hint, criteria }));
+        return {
+          applied: true,
+          change: entry(input.data.decisionId, { kind: "REVIEW_VARIANTS_CHANGED", itemId: found.itemId, variants }),
           message: null,
         };
       });

@@ -51,11 +51,20 @@ class PullApplier(private val store: ChangeStore, private val pins: PinSink, pri
 
     suspend fun needsReviewQueueRestore(): Boolean = store.needsReviewQueueRestore()
 
-    /** Applies the changes and saves [PullAnswer.cursor] in the same transaction. */
+    suspend fun needsReviewVariantsRestore(): Boolean = store.needsReviewVariantsRestore()
+
+    /**
+     * Applies the changes and saves [PullAnswer.cursor] in the same transaction.
+     * The restore lists come after the changes: the server made them at the end of the pull, so they are newer.
+     */
     suspend fun applyPull(answer: PullAnswer) {
         afterCommit(answer.changes, store.apply(answer.changes, answer.cursor))
         answer.reviewQueue?.let {
             store.restoreReviewQueue(it)
+            if (it.isNotEmpty()) batches.update { count -> count + 1 }
+        }
+        answer.reviewVariants?.let {
+            store.restoreReviewVariants(it)
             if (it.isNotEmpty()) batches.update { count -> count + 1 }
         }
     }
