@@ -4,6 +4,15 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 
 ## 2026-12-02
 
+- The English fixes (`9687308`) are in production. Owner OK on 2026-12-02.
+  - Worker deployed: version `29a0efcb`, from `6a5fa69`.
+  - The real tablet (SM-X520) was upgraded in place to the release of `6a5fa69` (same signature,
+    `adb install -r`, first install time kept). It opens with no crash.
+  - The same 9 grading calls on the new Worker: 9 of 9 as expected (about $0.005). The Vietnamese answer
+    to a read-aloud item is now INCORRECT.
+  - Small problems left: one INCORRECT message showed the whole answer, and one said "nhìn lại đồng hồ"
+    (no picture in a review). Not fixed.
+  - Not checked again: lesson extraction with the new prompt (it would add a second test draft).
 - English review (CONTRACT §19) is in production. Owner OK on 2026-12-02.
   - Worker deployed: version `83c0963f`, from `c742646` (kid look + English). `ENGLISH_FOCUS = SPEAKING`.
   - The real tablet (SM-X520) was upgraded in place to the release of `c742646` (same signature,
