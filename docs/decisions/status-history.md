@@ -4,6 +4,17 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 
 ## 2026-12-02
 
+- English review (CONTRACT §19) is in production. Owner OK on 2026-12-02.
+  - Worker deployed: version `83c0963f`, from `c742646` (kid look + English). `ENGLISH_FOCUS = SPEAKING`.
+  - The real tablet (SM-X520) was upgraded in place to the release of `c742646` (same signature,
+    `adb install -r`, first install time kept). It opens with no crash.
+  - Real API test (about $0.008): a debug app on the tablet sent 4 Unit 2 pages (Global Success 4) to
+    production. Haiku made 8 items in the SPEAKING mix with valid markup. 9 direct grading calls: 8 of 9 as expected.
+  - Problems found and fixed in `9687308` (not deployed yet, not on the tablet yet): choice items with other
+    valid times as wrong options, hints about pictures, a Vietnamese answer graded CORRECT.
+  - The Unit 2 draft from this test waits on the web (lesson `b402d8a2`). Items 3 and 4 have the choice
+    problem: fix them in the editor or reject the draft. The debug app and the test photos were removed.
+  - Not checked: the en-US voice and the en-US mic on the real tablet, and a real English review session.
 - Kid look: zodiac friend + color, new icon, splash and sky (CONTRACT §20) are in production.
   - Neon: migration 0005 applied (6 migrations). The 2 profiles were kept, with no look yet.
   - Worker deployed: version `8650862e`, from `b68ffdd` (rebased onto the English
