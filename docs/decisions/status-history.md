@@ -4,6 +4,19 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 
 ## 2026-12-02
 
+- Kid look: zodiac friend + color, new icon, splash and sky (CONTRACT §20) are in production.
+  - Neon: migration 0005 applied (6 migrations). The 2 profiles were kept, with no look yet.
+  - Worker deployed: version `8650862e`, from `b68ffdd` (rebased onto the English
+    work later as `bb47bf0`). It is production + kid look only.
+    It does not have the English review work (that deploy waits for the owner's OK).
+  - The real tablet (SM-X520) was upgraded in place to the release of `386ebd8` (later `13846f7`).
+    Same debug-keystore signature, `adb install -r`, first install time kept. Room 8→9 ran with no
+    crash. The welcome islands show the letters and the streaks.
+  - By mistake, a `./gradlew installDebug` (no device serial) put the debug app on every connected
+    device, the real tablet too (22:23). It was uninstalled from the tablet with the owner's OK.
+    Use `adb -s <serial> install` or `ANDROID_SERIAL=<serial> ./gradlew installDebug`.
+  - Not checked on the real tablet: a pull with the new Worker (the tablet was locked) and the picker
+    save (the children pick their own friend). See `docs/pending-tests.md`.
 - English review for the grade 4 exam (CONTRACT §19, plan `docs/plans/plan-english.md`) is built and
   committed on main. Not deployed, not on the real tablet.
   - Checked: 543 unit tests, 42 Room instrumented tests (temp AVD), 891 server tests, lint 0 errors.
@@ -11,7 +24,6 @@ Moved here from Claude memory on 2026-11-27. Newest first.
     card, markup, choice cards, local grading (no AI call for exact, `*` and choice answers).
   - Not checked: real Claude on the English prompts (no real key on the Mac), the en-US voice and mic
     (the emulator has neither).
-
 - Review variants, 3-day schedule and bonus cards (`0a8be09`, CONTRACT §18) are in production.
   - Neon: migration 0004 applied (5 migrations). Backfill: 37 items `ever_wrong`, 31 items
     `retired_by_parent`. All 102 items kept.
