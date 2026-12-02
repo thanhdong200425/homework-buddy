@@ -63,7 +63,8 @@ private const val NOTHING_DUE_TEXT = "Hôm nay chưa có câu cần ôn"
 
 /**
  * The owl and streak column. The 3 choices share the rest: (1252 - 360 - 32 - 2 × 20) / 3 = 273 dp each
- * on the Tab S10 FE (1316 dp wide, minus 2 × 32 dp padding).
+ * on the Tab S10 FE (1316 dp wide, minus 2 × 32 dp padding). With the English card there are 4 choices:
+ * (1252 - 360 - 32 - 3 × 20) / 4 = 200 dp each.
  */
 private val OWL_PANEL_WIDTH = 360.dp
 
@@ -78,6 +79,9 @@ private val OWL_WITH_REWARDS = 216.dp
  * The big owl and the streak sit on the left of the 3 choices (M4).
  * @param profile null while loading.
  * @param reviewAvailability the upcoming review for this child. Null while loading.
+ * @param englishAvailability the same for English lessons only (§19). The "🇬🇧 Ôn Tiếng Anh" card shows only
+ *   when it has cards or all its cards were skipped ([englishCardCount]). Null: no card.
+ * @param onEnglishReview opens an English-only review session.
  * @param streak the child's streak. Null while loading or when it could not be loaded: then no streak line.
  * @param rewards the child's earned rewards. Null while loading or when they could not be loaded.
  *   The "🎁 Phần thưởng (n)" button shows only when the child has at least one (used or not).
@@ -99,6 +103,8 @@ fun KidMenuScreen(
     onNewRewardsSeen: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    englishAvailability: ReviewAvailability? = null,
+    onEnglishReview: () -> Unit = {},
 ) {
     val speaker = rememberSpeaker()
     val greeting = if (profile == null) "Em muốn làm gì?" else "Chào ${profile.nickname}! Em muốn làm gì?"
@@ -142,6 +148,9 @@ fun KidMenuScreen(
                             modifier = Modifier.weight(1f),
                         )
                         ReviewCard(reviewAvailability, onReview, Modifier.weight(1f))
+                        englishCardCount(englishAvailability)?.let { count ->
+                            EnglishReviewCard(count, onEnglishReview, Modifier.weight(1f))
+                        }
                         MenuCard(
                             emoji = "📚",
                             title = "Thêm bài mới",
@@ -280,6 +289,30 @@ private fun ReviewCard(availability: ReviewAvailability?, onReview: () -> Unit, 
     )
 }
 
+/**
+ * The count on the "🇬🇧 Ôn Tiếng Anh" card (at most [ReviewLimits.MAX_CARDS]), or null when the card is hidden:
+ * while loading, or with no English card today. All English cards skipped by the parent: 0, and the card
+ * still opens (the session consumes the skips, §17), like "Ôn bài".
+ */
+internal fun englishCardCount(availability: ReviewAvailability?): Int? {
+    if (availability == null) return null
+    if (availability.count <= 0 && !availability.allSkipped) return null
+    return availability.count.coerceIn(0, ReviewLimits.MAX_CARDS)
+}
+
+/** "🇬🇧 Ôn Tiếng Anh": an English-only review session (§19). Same look as "Ôn bài". */
+@Composable
+private fun EnglishReviewCard(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    MenuCard(
+        emoji = "🇬🇧",
+        title = "Ôn Tiếng Anh",
+        note = if (count == 0) NOTHING_DUE_TEXT else "Hôm nay có $count câu",
+        color = Color(0xFFE3DEFF),
+        onClick = onClick,
+        modifier = modifier,
+    )
+}
+
 @Composable
 private fun MenuCard(
     emoji: String,
@@ -332,6 +365,7 @@ private fun PreviewMenu(
     dueCount: Int?,
     streak: StreakInfo?,
     rewards: RewardMenuInfo? = RewardMenuInfo(0, 0, emptyList()),
+    englishCount: Int? = null,
 ) {
     HomeworkBuddyTheme {
         KidMenuScreen(
@@ -345,6 +379,7 @@ private fun PreviewMenu(
             onRewards = {},
             onNewRewardsSeen = {},
             onBack = {},
+            englishAvailability = englishCount?.let { ReviewAvailability(it) },
         )
     }
 }
@@ -355,6 +390,16 @@ private val PREVIEW_REWARD = RewardGrant("g1", "🍦", "Ăn kem", 3, LocalDate.o
 @Preview(device = TABLET_PREVIEW, showBackground = true)
 @Composable
 private fun KidMenuPreview() = PreviewMenu(KidProfile("p1", "Bé lớp 2", 2), dueCount = 7, StreakInfo(0, false))
+
+/** English cards today: the "🇬🇧 Ôn Tiếng Anh" card is the 4th choice. */
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun KidMenuEnglishPreview() = PreviewMenu(
+    KidProfile("p2", "Bé lớp 4", 4),
+    dueCount = 7,
+    StreakInfo(days = 4, doneToday = false),
+    englishCount = 3,
+)
 
 /** A streak, but nothing done today yet. */
 @Preview(device = TABLET_PREVIEW, showBackground = true)

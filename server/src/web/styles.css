@@ -1082,6 +1082,12 @@ legend.field-label {
   color: var(--ink-3);
 }
 
+/* The English markup help under "Câu hỏi": close to the field, long markup wraps on a phone. */
+.markup-help {
+  margin: -6px 0 12px;
+  overflow-wrap: anywhere;
+}
+
 .field-error {
   font-size: 0.85rem;
   color: var(--bad-text);

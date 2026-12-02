@@ -60,7 +60,8 @@ export const HelpStatus = z.enum(["OPEN", "RESOLVED"]);
 export const LessonStatus = z.enum(["DRAFT", "PENDING_REVIEW", "READY", "REJECTED"]);
 export const PhotoKind = z.enum(["TASK", "ANSWER", "FIX"]);
 export const AttemptSource = z.enum(["PHOTO", "KEYPAD"]);
-export const AnswerSource = z.enum(["VOICE", "TYPED", "DONT_KNOW"]);
+/** CHOICE: the child tapped one option of a `{chon:...}` English card (CONTRACT.md §19). */
+export const AnswerSource = z.enum(["VOICE", "TYPED", "DONT_KNOW", "CHOICE"]);
 export const AppEventKind = z.enum(["CRASH", "NETWORK", "PHOTO_SAVE", "AI_CLIENT", "OTHER"]);
 /** REVIEW_VARIANTS: made by the Worker cron, never by the tablet (CONTRACT.md §18). */
 export const AiKind = z.enum([
@@ -211,6 +212,11 @@ export const GradeReviewRequest = z.object({
    * the wording can differ from the lesson text). Missing = false (an older app).
    */
   similar: z.boolean().optional(),
+  /**
+   * How the child gave the answer. grade_review_en_v1 uses it: spelling counts only for TYPED.
+   * Missing = an older app (the prompt then says "không rõ").
+   */
+  answerSource: z.enum(["VOICE", "TYPED"]).optional(),
 });
 
 export const AiUsage = z.object({

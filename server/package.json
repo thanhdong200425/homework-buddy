@@ -12,7 +12,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "device:create": "tsx scripts/device-create.ts",
-    "eval:reading": "tsx eval/reading-eval.ts"
+    "eval:reading": "tsx eval/reading-eval.ts",
+    "eval:english": "tsx eval/english-eval.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

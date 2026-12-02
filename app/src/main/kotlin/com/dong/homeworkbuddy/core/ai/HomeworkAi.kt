@@ -122,6 +122,7 @@ class HomeworkAi(
             sourceQuote = input.sourceQuote,
             answer = input.answer,
             similar = input.similar,
+            answerSource = input.answerSource,
         )
     }
 

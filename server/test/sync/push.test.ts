@@ -93,6 +93,17 @@ describe("POST /sync/push", () => {
     expect(device?.lastSyncAt?.toISOString()).toBe(NOW.toISOString());
   });
 
+  it("accepts review_attempts.source = CHOICE (a tap on an English choice card, CONTRACT §19)", async () => {
+    const rows = [
+      U("profiles", room.profile("p1"), 1),
+      U("review_sessions", room.reviewSession("rs1", "p1"), 2),
+      U("review_attempts", room.reviewAttempt("ra1", "rs1", "ri1", { answer: "Monday", source: "CHOICE" }), 3),
+    ];
+    expect(await acked(rows)).toEqual(keys(rows));
+    const [attempt] = await db.select().from(s.reviewAttempts);
+    expect(attempt).toMatchObject({ id: "ra1", answer: "Monday", source: "CHOICE", verdict: "CORRECT" });
+  });
+
   it("is idempotent: the same batch twice gives the same acks and the same rows", async () => {
     const rows = firstBatch();
     const first = await acked(rows);

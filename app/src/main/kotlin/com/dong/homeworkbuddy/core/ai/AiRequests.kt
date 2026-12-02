@@ -1,11 +1,14 @@
 package com.dong.homeworkbuddy.core.ai
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 // Request bodies of POST /api/device/ai/*. Field names, types and order are the same as the zod
 // schemas in server/src/shared/api.ts (ReadRequest, ReadSingleRequest, GradeRequest,
 // ExtractLessonRequest, GradeReviewRequest). No default values and no nulls, so every field is
-// always in the JSON, whatever the Json settings are.
+// always in the JSON, whatever the Json settings are. One exception: GradeReviewRequest.answerSource
+// is optional on the server and is left out of the JSON when it is null.
 //
 // taskId: one UUID per logical AI call. HomeworkAi sends the same taskId again when it retries
 // after TASK_RUNNING, so the server never runs the same task twice.
@@ -69,4 +72,11 @@ data class GradeReviewRequest(
     val answer: String,
     /** Origin SIMILAR. Always sent (false for other items), so the server never has to guess. */
     val similar: Boolean,
+    /**
+     * English lessons only (CONTRACT.md §19). Null is never sent: the server schema is
+     * `z.enum(["VOICE", "TYPED"]).optional()`, which rejects `null`.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val answerSource: GradeAnswerSource? = null,
 )

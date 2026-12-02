@@ -97,6 +97,19 @@ interface ReviewItemDao {
     )
     suspend fun consumeSkips(profileId: String)
 
+    /**
+     * Like [consumeSkips], but only items of lessons of [subject] (the English-only session, CONTRACT.md §19).
+     * Skips of other subjects wait for the next normal session.
+     */
+    @Query(
+        """
+        UPDATE review_items SET skippedRevision = skipRevision
+        WHERE profileId = :profileId AND retired = 0 AND skippedRevision < skipRevision
+          AND lessonId IN (SELECT id FROM lessons WHERE subject = :subject)
+        """,
+    )
+    suspend fun consumeSkips(profileId: String, subject: Subject)
+
     /** All items of the child's READY lessons, oldest card first, with the lesson data. */
     @Query(
         """

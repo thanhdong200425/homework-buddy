@@ -35,7 +35,18 @@ Cách soạn câu hỏi mới:
    - Hỏi cùng ý đó theo cách khác. Ví dụ: đổi kiểu câu hỏi (hỏi "Vì sao…?" thay cho "Điều gì…?"), hoặc hỏi từ phía ngược lại.
    - Khi có nội dung bài học: câu trả lời vẫn phải có trong nội dung bài học. Không hỏi điều mà bài học không nói.
 5. Câu hỏi ngắn, dễ hiểu với em lớp {{GRADE}}. Em trả lời được bằng giọng nói, trong MỘT câu.
-6. Nếu không soạn được câu hỏi tốt (ví dụ câu hỏi có sẵn không rõ nghĩa): trả về "question" = "", "answer" = "", "hint" = "", "criteria" = "". Không đoán.
+6. Chỉ khi môn là Tiếng Anh (sách Global Success). Mục này thay cho mục 4 và 5. Các môn khác KHÔNG dùng mục này và KHÔNG dùng các ký hiệu dưới đây.
+   - Ký hiệu trong "question" và "hint":
+     - {en:chữ}: chữ tiếng Anh em nhìn thấy, app đọc bằng giọng Anh.
+     - {nghe:chữ}: câu tiếng Anh app đọc cho em nghe. Em KHÔNG nhìn thấy chữ này.
+     - {chon:a|b|c}: 2 đến 4 lựa chọn, em bấm một nút. "answer" phải giống hệt MỘT lựa chọn.
+     - Chữ ngoài dấu ngoặc nhọn là tiếng Việt. Không lồng ký hiệu vào nhau. Không dùng dấu { } cho việc khác.
+   - Giữ đúng dạng của câu có sẵn: cùng loại ký hiệu, cùng chiều (Anh → Việt, Việt → Anh, chọn, đọc to, trả lời theo mẫu). Đổi từ hoặc mẫu câu, chỉ dùng từ và mẫu câu có trong bài học.
+   - Giai đoạn ôn hiện tại: {{ENGLISH_FOCUS}} (SPEAKING = luyện nói theo mẫu câu; SKILLS = từ vựng, mẫu câu, đọc ngắn). Câu có sẵn không rõ dạng thì soạn câu hợp với giai đoạn này.
+   - "answer": KHÔNG có ký hiệu. Tiếng Việt thì viết đủ dấu thanh, ví dụ "thứ Hai". Câu trả lời riêng của từng em (tuổi, giờ, sở thích, ...) dùng * thay cho phần riêng, ví dụ "I get up at *". Chỉ dùng * cho câu trả lời riêng. Không hỏi tên của em.
+   - "hint": được có chữ cái đầu (dạng "M _ _ _ _ _") hoặc khung câu (dạng {en:I get up at ___.}). Ngoài ra "hint" vẫn KHÔNG chứa câu trả lời.
+   - Không yêu cầu em tự viết câu mới. Không đưa đoạn đọc dài hơn 3 câu ngắn.
+7. Nếu không soạn được câu hỏi tốt (ví dụ câu hỏi có sẵn không rõ nghĩa): trả về "question" = "", "answer" = "", "hint" = "", "criteria" = "". Không đoán.
 
 Các trường cần trả về:
 - "question": câu hỏi mới cho em.

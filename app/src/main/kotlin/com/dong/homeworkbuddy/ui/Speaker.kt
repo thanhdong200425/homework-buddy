@@ -15,17 +15,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
+import com.dong.homeworkbuddy.core.text.SpeechPart
+import com.dong.homeworkbuddy.core.text.SpokenLang
 import com.dong.homeworkbuddy.ui.theme.KidSize
 import java.util.Locale
 
-/** Reads Vietnamese text aloud. When the tablet has no Vietnamese voice, [speak] does nothing. */
+/**
+ * Reads text aloud. When the tablet has no voice for a language, that text is skipped (silent).
+ * - [speak] with a String: Vietnamese, as before.
+ * - [speak] with parts: each part in its own language (English lessons, CONTRACT.md §19).
+ */
 interface Speaker {
     fun speak(text: String)
+
+    fun speak(parts: List<SpeechPart>)
 }
 
 /** For previews and tests. */
 object SilentSpeaker : Speaker {
     override fun speak(text: String) = Unit
+
+    override fun speak(parts: List<SpeechPart>) = Unit
 }
 
 /** A [Speaker] for this screen. It is released when the screen leaves the composition. */
@@ -43,21 +53,37 @@ fun rememberSpeaker(): Speaker {
 /** The 🔊 button. */
 @Composable
 fun SpeakButton(text: String, speaker: Speaker, modifier: Modifier = Modifier) {
-    FilledTonalIconButton(onClick = { speaker.speak(text) }, modifier = modifier.size(KidSize.IconButton)) {
+    SpeakIconButton(onClick = { speaker.speak(text) }, modifier = modifier)
+}
+
+/** The 🔊 button for text with English parts (§19). */
+@Composable
+fun SpeakButton(parts: List<SpeechPart>, speaker: Speaker, modifier: Modifier = Modifier) {
+    SpeakIconButton(onClick = { speaker.speak(parts) }, modifier = modifier)
+}
+
+@Composable
+private fun SpeakIconButton(onClick: () -> Unit, modifier: Modifier) {
+    FilledTonalIconButton(onClick = onClick, modifier = modifier.size(KidSize.IconButton)) {
         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Đọc to", modifier = Modifier.size(40.dp))
     }
 }
 
 /**
- * Android TextToSpeech with the vi-VN voice.
+ * Android TextToSpeech with the vi-VN and en-US voices.
  * - TextToSpeech starts in the background. A tap before it is ready is kept and spoken when it is ready.
- * - If the engine or the Vietnamese voice is missing, it stays silent. An English voice reading
- *   Vietnamese text is worse than no voice.
+ * - A part whose voice is missing is skipped. An English voice reading Vietnamese text is worse than no voice.
+ * - Each part sets its language and rate before it is queued (vi 0.9, en 0.8: slower for young children).
+ *   The first part flushes the queue, the next ones are added after it.
+ * - Risk: some engines (Samsung) may not keep the language per utterance. Fallback: setVoice() per part.
  */
 private class TtsSpeaker(context: Context) : Speaker {
-    private var ready = false
+    private var initDone = false
     private var released = false
-    private var pending: String? = null
+    private var pending: List<SpeechPart>? = null
+
+    /** The languages that have a voice. Empty until the engine is ready. */
+    private var voices: Set<SpokenLang> = emptySet()
 
     // The callback runs on the main thread, like speak() and release().
     private val tts: TextToSpeech? = try {
@@ -69,27 +95,38 @@ private class TtsSpeaker(context: Context) : Speaker {
 
     private fun onInit(status: Int) {
         val engine = tts ?: return
-        if (released || status != TextToSpeech.SUCCESS) return
-        val result = engine.setLanguage(VIETNAMESE)
-        ready = result >= TextToSpeech.LANG_AVAILABLE
-        if (!ready) {
-            Log.w(TAG, "No Vietnamese voice (setLanguage = $result)")
+        if (released) return
+        initDone = true
+        if (status != TextToSpeech.SUCCESS) {
+            pending = null
             return
         }
-        // A little slower than normal, for young children.
-        engine.setSpeechRate(0.9f)
+        voices = SpokenLang.entries.filter { lang ->
+            val result = engine.isLanguageAvailable(localeOf(lang))
+            val ok = result >= TextToSpeech.LANG_AVAILABLE
+            if (!ok) Log.w(TAG, "No $lang voice (isLanguageAvailable = $result)")
+            ok
+        }.toSet()
         pending?.let { speakNow(engine, it) }
         pending = null
     }
 
-    override fun speak(text: String) {
+    override fun speak(text: String) = speak(listOf(SpeechPart(text, SpokenLang.VI)))
+
+    override fun speak(parts: List<SpeechPart>) {
         val engine = tts ?: return
-        if (released || text.isBlank()) return
-        if (ready) speakNow(engine, text) else pending = text
+        val spoken = parts.filter { it.text.isNotBlank() }
+        if (released || spoken.isEmpty()) return
+        if (initDone) speakNow(engine, spoken) else pending = spoken
     }
 
-    private fun speakNow(engine: TextToSpeech, text: String) {
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "speak-${text.hashCode()}")
+    private fun speakNow(engine: TextToSpeech, parts: List<SpeechPart>) {
+        parts.filter { it.lang in voices }.forEachIndexed { index, part ->
+            engine.setLanguage(localeOf(part.lang))
+            engine.setSpeechRate(if (part.lang == SpokenLang.EN) ENGLISH_RATE else VIETNAMESE_RATE)
+            val queue = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            engine.speak(part.text, queue, null, "speak-$index-${part.text.hashCode()}")
+        }
     }
 
     fun release() {
@@ -101,8 +138,16 @@ private class TtsSpeaker(context: Context) : Speaker {
 
     private companion object {
         const val TAG = "Speaker"
+        const val VIETNAMESE_RATE = 0.9f
+        const val ENGLISH_RATE = 0.8f
 
         // The same as Locale("vi", "VN"). That constructor is deprecated on new JDKs.
         val VIETNAMESE: Locale = Locale.forLanguageTag("vi-VN")
+        val ENGLISH: Locale = Locale.forLanguageTag("en-US")
+
+        fun localeOf(lang: SpokenLang): Locale = when (lang) {
+            SpokenLang.VI -> VIETNAMESE
+            SpokenLang.EN -> ENGLISH
+        }
     }
 }

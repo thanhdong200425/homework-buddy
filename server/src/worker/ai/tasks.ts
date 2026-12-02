@@ -5,14 +5,15 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { GradeResult } from "../../shared/api";
 import type { AiUsage, DraftItem, ErrorCode, LessonExtract, LessonExtractRaw, SimilarItem } from "../../shared/api";
 import { aiCalls, lessonDrafts } from "../db/schema";
-import type { Deps } from "../env";
+import type { Deps, Env } from "../env";
 import { photoExists, signedImageUrl } from "../photos";
 import { reserveAiCall } from "./budget";
 import { anthropicFor, buildParams, callStructured, MESSAGES, MODEL } from "./client";
 import { costMicroUsd } from "./cost";
 import { ground } from "./grounding";
 import { PROMPT_TEXT } from "./prompt-text";
-import { SYSTEM_PROMPT } from "./prompts";
+import { englishFocusOf, SYSTEM_PROMPT } from "./prompts";
+import type { PromptContext } from "./prompts";
 import { GRADE_TASK, SIMILAR_ITEM_TASK, SimilarItemChecked } from "./task-defs";
 import type { ExtractLessonInput, GradeInput, SimilarItemInput, TaskDef } from "./task-defs";
 
@@ -33,6 +34,14 @@ export const RUNNING_WINDOW_MS = 5 * 60_000;
  * so 3 s is a lot.
  */
 export const DB_STEP_TIMEOUT_MS = 3_000;
+
+/**
+ * The prompt values that come from the Worker config (CONTRACT.md §19).
+ * ENGLISH_FOCUS missing or not "SPEAKING" / "SKILLS" → "SKILLS".
+ */
+export function promptContext(env: Pick<Env, "ENGLISH_FOCUS">): PromptContext {
+  return { englishFocus: englishFocusOf(env.ENGLISH_FOCUS) };
+}
 
 /** Who asks. taskId = the tablet's UUID, or "decision:<decisionId>" for a regrade. */
 export interface TaskCaller {
@@ -189,7 +198,7 @@ export async function executeTask<Req, Res, Out = Res>(
     const params = buildParams({
       system: PROMPT_TEXT[SYSTEM_PROMPT],
       images,
-      text: def.text(PROMPT_TEXT[def.prompt], req),
+      text: def.text(PROMPT_TEXT[def.prompt], req, promptContext(deps.env)),
       schema: def.schema,
       maxTokens: def.maxTokens,
     });

@@ -19,6 +19,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.feature.character.Streaks
 import com.dong.homeworkbuddy.feature.check.CheckFlowScreen
@@ -80,6 +81,9 @@ class MainActivity : ComponentActivity() {
                     loadReviewAvailability = { profileId ->
                         container.lessonRepository.availability(profileId, container.clock.today())
                     },
+                    loadEnglishAvailability = { profileId ->
+                        container.lessonRepository.availability(profileId, container.clock.today(), Subject.TIENG_ANH)
+                    },
                     // A thrown error is caught in AppNavigation: KidMenu then shows no streak line.
                     loadStreak = { profileId ->
                         Streaks.info(container.streakSource.completedTimes(profileId), container.clock)
@@ -93,7 +97,7 @@ class MainActivity : ComponentActivity() {
                         ParentModeScreen(state = state, actions = vm, onClose = onClose)
                     },
                     checkFlow = { profileId, onExit -> CheckFlowRoute(container, profileId, onExit) },
-                    review = { profileId, onExit -> ReviewRoute(container, profileId, onExit) },
+                    review = { profileId, subject, onExit -> ReviewRoute(container, profileId, subject, onExit) },
                     addLesson = { profileId, onExit -> AddLessonRoute(container, profileId, onExit) },
                     rewards = { profileId, onExit -> RewardsRoute(container, profileId, onExit) },
                     aiTest = { onBack ->
@@ -163,10 +167,14 @@ private fun AddLessonRoute(container: AppContainer, profileId: String, onExit: (
 /**
  * Builds the ViewModel for one review session and shows it.
  * System Back asks first while there are questions. The answers so far stay saved.
+ * [subject]: only that subject ("Ôn Tiếng Anh", §19). Null = all subjects. The key has it, so the two
+ * kinds of session never share a ViewModel.
  */
 @Composable
-private fun ReviewRoute(container: AppContainer, profileId: String, onExit: () -> Unit) {
-    val vm: ReviewViewModel = viewModel(key = "review-$profileId") { container.reviewViewModel(profileId) }
+private fun ReviewRoute(container: AppContainer, profileId: String, subject: Subject?, onExit: () -> Unit) {
+    val vm: ReviewViewModel = viewModel(key = "review-$profileId-${subject ?: "all"}") {
+        container.reviewViewModel(profileId, subject)
+    }
     val state by vm.uiState.collectAsStateWithLifecycle()
     var askExit by remember { mutableStateOf(false) }
     // Nothing to lose while loading, when nothing is due, or after the summary.

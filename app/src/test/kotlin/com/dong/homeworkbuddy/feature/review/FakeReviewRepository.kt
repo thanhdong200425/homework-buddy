@@ -1,5 +1,6 @@
 package com.dong.homeworkbuddy.feature.review
 
+import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
@@ -107,9 +108,15 @@ class FakeReviewRepository(
         return id
     }
 
-    override suspend fun consumeSkips(profileId: String) {
+    /** The subject of every consumeSkips call (null = all subjects). */
+    val consumedSubjects = mutableListOf<Subject?>()
+
+    /** Like the Room version: [subject] null = every skip of the child, else only items of that subject. */
+    override suspend fun consumeSkips(profileId: String, subject: Subject?) {
+        consumedSubjects += subject
         entryList = entryList.map { entry ->
-            if (entry.item.profileId == profileId) entry.copy(item = entry.item.copy(skipNext = false)) else entry
+            val mine = entry.item.profileId == profileId && (subject == null || entry.subject == subject)
+            if (mine) entry.copy(item = entry.item.copy(skipNext = false)) else entry
         }
     }
 

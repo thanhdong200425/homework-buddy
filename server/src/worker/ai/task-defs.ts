@@ -26,9 +26,11 @@ import {
   similarItemText,
   subjectForPrompt,
 } from "./prompts";
-import type { PromptName, ReviewVariantsPromptInput, SimilarItemPromptInput } from "./prompts";
+import type { PromptContext, PromptName, ReviewVariantsPromptInput, SimilarItemPromptInput } from "./prompts";
 import { SCHEMAS } from "./schemas";
 import type { JsonSchema } from "./schemas";
+
+export type { EnglishFocus, PromptContext } from "./prompts";
 
 export interface TaskDef<Req, Res> {
   kind: z.infer<typeof AiKind>;
@@ -40,8 +42,11 @@ export interface TaskDef<Req, Res> {
   result: z.ZodType<Res>;
   /** Photo ids in the order Claude sees the images. */
   photoIds: (req: Req) => string[];
-  /** The text block (the filled prompt). */
-  text: (template: string, req: Req) => string;
+  /**
+   * The text block (the filled prompt). ctx = values from the Worker config (tasks.ts promptContext).
+   * Most tasks do not need ctx and leave it out.
+   */
+  text: (template: string, req: Req, ctx: PromptContext) => string;
 }
 
 export type ReadInput = z.infer<typeof ReadRequest>;
@@ -92,7 +97,7 @@ export const EXTRACT_LESSON_TASK: TaskDef<ExtractLessonInput, LessonExtractRaw> 
   result: LessonExtractRaw,
   // Pages in the order the child took them.
   photoIds: (req) => [...req.photoIds],
-  text: (t, req) => extractLessonText(t, req.photoIds.length, req.grade),
+  text: (t, req, ctx) => extractLessonText(t, req.photoIds.length, req.grade, ctx),
 };
 
 // The answer is 3 short fields. The lesson text is input, so it does not count here.
@@ -116,8 +121,22 @@ export const GRADE_REVIEW_SIMILAR_TASK: TaskDef<GradeReviewInput, ReviewGrade> =
   prompt: "grade_review_similar_v1",
 };
 
-/** grade-review: the similar prompt only when the tablet says so. Missing (an older app) = v1. */
+/**
+ * Same task, kind and schema as GRADE_REVIEW_TASK, another prompt: for an English item (CONTRACT.md §19).
+ * The prompt knows the answer source, because spelling counts only for a typed answer.
+ */
+export const GRADE_REVIEW_EN_TASK: TaskDef<GradeReviewInput, ReviewGrade> = {
+  ...GRADE_REVIEW_TASK,
+  prompt: "grade_review_en_v1",
+};
+
+/**
+ * grade-review:
+ * - English (TIENG_ANH) → the English prompt, also for a SIMILAR item.
+ * - Else the similar prompt only when the tablet says so. Missing (an older app) = v1.
+ */
 export function gradeReviewTaskFor(req: GradeReviewInput): TaskDef<GradeReviewInput, ReviewGrade> {
+  if (req.subject === "TIENG_ANH") return GRADE_REVIEW_EN_TASK;
   return req.similar === true ? GRADE_REVIEW_SIMILAR_TASK : GRADE_REVIEW_TASK;
 }
 
@@ -142,7 +161,7 @@ export const SIMILAR_ITEM_TASK: TaskDef<SimilarItemInput, SimilarItem> = {
   schema: SCHEMAS.similarItem,
   result: SimilarItemChecked,
   photoIds: () => [],
-  text: (t, req) => similarItemText(t, req),
+  text: (t, req, ctx) => similarItemText(t, req, ctx),
 };
 
 export interface GenerateReviewInput {
@@ -188,13 +207,14 @@ export const GENERATE_REVIEW_ITEMS_TASK: TaskDef<GenerateReviewInput, { items: S
   },
   result: GeneratedItemsChecked,
   photoIds: (req) => req.photoIds,
-  text: (template, req) => fillPrompt(template, {
+  text: (template, req, ctx) => fillPrompt(template, {
     LIMIT: String(req.limit),
     GRADE: String(req.grade),
     SUBJECT: subjectForPrompt(req.subject),
     SOURCE: req.photoIds.length > 0 ? "Dựa vào nội dung học trong các ảnh đính kèm." : "Tạo câu dựa vào hướng dẫn của anh/chị.",
     PROMPT: JSON.stringify(req.prompt),
     EXISTING: JSON.stringify(req.existingQuestions),
+    ENGLISH_FOCUS: ctx.englishFocus,
   }),
 };
 

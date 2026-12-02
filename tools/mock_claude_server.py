@@ -11,6 +11,8 @@ The JSON shape follows the schema in the request (output_config.format.schema.pr
 
 - "sourceText" in the schema (EXTRACT_LESSON, "Thêm bài"):
     - Exactly 4 images -> imageQuality UNREADABLE, no text, no items (to test the "Ảnh chưa rõ" path).
+    - Exactly 3 images -> the English lesson ENGLISH_LESSON_RESULT (TIENG_ANH, 8 items with the
+      {en:} / {nghe:} / {chon:} markup and a * answer, CONTRACT.md §19).
     - Any other number of images -> the small lesson LESSON_RESULT below: CLEAR, 3 items. Every
       sourceQuote is copied from sourceText, so the server's grounding check keeps all 3 items.
 - "question" and "criteria" in the schema, no "sourceText" (SIMILAR_ITEM, "Tạo câu tương tự" on the web):
@@ -125,6 +127,90 @@ LESSON_RESULT = {
             "hint": "Em nhớ lại đoạn nói về mùa thu nhé.",
             "criteria": "Nói được lá bàng màu đỏ.",
             "sourceQuote": "Mùa thu, lá bàng chuyển sang màu đỏ.",
+            "origin": "GENERATED",
+        },
+    ],
+}
+
+ENGLISH_TEXT = (
+    "Unit 2: Time and daily routines\n"
+    "What time is it?\n"
+    "It's eight thirty.\n"
+    "What time do you get up?\n"
+    "I get up at six o'clock.\n"
+    "Monday"
+)
+
+# English lesson (CONTRACT.md §19). Questions use the markup; every sourceQuote is a line of ENGLISH_TEXT.
+ENGLISH_LESSON_RESULT = {
+    "imageQuality": "CLEAR",
+    "subject": "TIENG_ANH",
+    "title": "Unit 2: Time and daily routines",
+    "sourceText": ENGLISH_TEXT,
+    "items": [
+        {
+            "question": "Nghe rồi đọc to câu này: {nghe:I get up at six o'clock.} {en:I get up at six o'clock.}",
+            "answer": "I get up at six o'clock",
+            "hint": "Em bấm 🎧 Nghe rồi đọc theo nhé.",
+            "criteria": "Đọc đúng các từ của câu.",
+            "sourceQuote": "I get up at six o'clock.",
+            "origin": "BOOK",
+        },
+        {
+            "question": "🎧 Cô hỏi: {nghe:What time do you get up?} Em chọn câu trả lời đúng: "
+            "{chon:I get up at six o'clock.|It's Monday.|It's eight thirty.}",
+            "answer": "I get up at six o'clock.",
+            "hint": "Cô hỏi em mấy giờ em thức dậy.",
+            "criteria": "Chọn đúng câu trả lời.",
+            "sourceQuote": "I get up at six o'clock.",
+            "origin": "GENERATED",
+        },
+        {
+            "question": "🎧 Cô hỏi: {nghe:What time do you get up?} Em trả lời theo mẫu: {en:I get up at ___.}",
+            "answer": "I get up at *",
+            "hint": "{en:I get up at ___.}",
+            "criteria": "Trả lời đúng mẫu câu, giờ của em.",
+            "sourceQuote": "I get up at six o'clock.",
+            "origin": "GENERATED",
+        },
+        {
+            "question": "{en:Monday} nghĩa là gì?",
+            "answer": "thứ Hai",
+            "hint": "Một ngày trong tuần.",
+            "criteria": "Nói được thứ Hai.",
+            "sourceQuote": "Monday",
+            "origin": "GENERATED",
+        },
+        {
+            "question": "\u201cThứ Hai\u201d tiếng Anh là từ gì?",
+            "answer": "Monday",
+            "hint": "M _ _ _ _ _",
+            "criteria": "Viết đúng từ Monday.",
+            "sourceQuote": "Monday",
+            "origin": "GENERATED",
+        },
+        {
+            "question": "🎧 Em nghe được từ nào? {nghe:Monday} {chon:Monday|Sunday|Friday}",
+            "answer": "Monday",
+            "hint": "Em bấm 🎧 Nghe thêm lần nữa nhé.",
+            "criteria": "Chọn đúng từ.",
+            "sourceQuote": "Monday",
+            "origin": "GENERATED",
+        },
+        {
+            "question": "Sắp xếp thành câu: {en:time / it / What / is}",
+            "answer": "What time is it",
+            "hint": "Câu hỏi bắt đầu bằng {en:What}.",
+            "criteria": "Đúng thứ tự các từ.",
+            "sourceQuote": "What time is it?",
+            "origin": "GENERATED",
+        },
+        {
+            "question": "Nói 2–3 câu về chủ đề {en:My daily routine}: {en:I get up at ___. I go to school at ___.}",
+            "answer": "I get up at * I go to school at *",
+            "hint": "{en:I get up at ___. I go to school at ___.}",
+            "criteria": "Nói được 2 câu theo mẫu.",
+            "sourceQuote": "I get up at six o'clock.",
             "origin": "GENERATED",
         },
     ],
@@ -346,7 +432,9 @@ def answer_for(body):
     schema = ((body.get("output_config") or {}).get("format") or {}).get("schema") or {}
     props = schema.get("properties") or {}
     if "sourceText" in props:
-        return UNREADABLE_LESSON if images == 4 else LESSON_RESULT
+        if images == 4:
+            return UNREADABLE_LESSON
+        return ENGLISH_LESSON_RESULT if images == 3 else LESSON_RESULT
     if "variants" in props:
         return review_variants(prompt)
     if "question" in props and "criteria" in props:

@@ -20,6 +20,11 @@ export interface Env {
   PUBLIC_ORIGIN: string;
   AI_DAILY_CALL_LIMIT: string;
   AI_MONTHLY_USD_LIMIT: string;
+  /**
+   * Which English items the lesson prompts make (CONTRACT.md §19): "SPEAKING" or "SKILLS".
+   * Missing or another value = "SKILLS".
+   */
+  ENGLISH_FOCUS?: string;
 }
 
 /** The tablet that called /api/device/* (set by requireDevice). */

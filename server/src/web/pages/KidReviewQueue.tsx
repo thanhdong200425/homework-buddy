@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import type { KidReviewQueue as Queue } from "../../shared/web-api";
 import { api } from "../api";
-import { subjectLabel } from "../format";
+import { stripMarkup, subjectLabel } from "../format";
 import { useLoad } from "../hooks";
 import { Banner, Chip, Empty, LoadView, Section } from "../ui";
 import { ReviewItemActions } from "./ReviewItemActions";
@@ -29,7 +29,7 @@ export function KidReviewQueue({ profileId }: { profileId: string }) {
             ? <Chip tone="accent">Câu {item.nextPosition} trên tablet</Chip>
             : !pending && <Chip>Chờ đến lượt</Chip>}
         </div>
-        <h3 className="review-queue-question">{item.question}</h3>
+        <h3 className="review-queue-question">{stripMarkup(item.question)}</h3>
         {/* A bonus card is retired already: nothing to skip or retire. */}
         {!item.bonus && (
           <ReviewItemActions

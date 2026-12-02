@@ -10,6 +10,8 @@ export const PROMPT_NAMES = [
   "grade_v1",
   "extract_lesson_v1",
   "grade_review_v1",
+  // Server-only (CONTRACT.md §19): grading an English review answer.
+  "grade_review_en_v1",
   // Server-only (CONTRACT.md §16): "Tạo câu tương tự", and grading a SIMILAR item.
   "similar_item_v1",
   "grade_review_similar_v1",
@@ -18,6 +20,19 @@ export const PROMPT_NAMES = [
   "review_variants_v1",
 ] as const;
 export type PromptName = (typeof PROMPT_NAMES)[number];
+
+/** Which English items the lesson prompts make (CONTRACT.md §19). */
+export type EnglishFocus = "SPEAKING" | "SKILLS";
+
+/** Values from the Worker config that some prompts need. Prompts that do not need them ignore them. */
+export interface PromptContext {
+  englishFocus: EnglishFocus;
+}
+
+/** The ENGLISH_FOCUS var as an EnglishFocus. Missing or any other value = "SKILLS". */
+export function englishFocusOf(raw: string | undefined): EnglishFocus {
+  return raw?.trim() === "SPEAKING" ? "SPEAKING" : "SKILLS";
+}
 
 /** The system prompt of every task. */
 export const SYSTEM_PROMPT: PromptName = "system_child_safety";
@@ -75,8 +90,12 @@ export function gradeText(
   });
 }
 
-export function extractLessonText(template: string, pageCount: number, grade: number): string {
-  return fillPrompt(template, { PAGE_COUNT: String(pageCount), GRADE: String(grade) });
+export function extractLessonText(template: string, pageCount: number, grade: number, ctx: PromptContext): string {
+  return fillPrompt(template, {
+    PAGE_COUNT: String(pageCount),
+    GRADE: String(grade),
+    ENGLISH_FOCUS: ctx.englishFocus,
+  });
 }
 
 export interface ReviewGradeInput {
@@ -89,9 +108,21 @@ export interface ReviewGradeInput {
   criteria: string;
   sourceQuote: string;
   answer: string;
+  /** Missing = an older app. Only grade_review_en_v1 uses it. */
+  answerSource?: "VOICE" | "TYPED" | undefined;
 }
 
-/** The child's answer goes inside its own tag in the prompt, so Claude reads it as data, not as a task. */
+/** ANSWER_SOURCE in grade_review_en_v1: how the child gave the answer, in Vietnamese. */
+export function answerSourceForPrompt(source: ReviewGradeInput["answerSource"]): string {
+  if (source === "VOICE") return "giọng nói";
+  if (source === "TYPED") return "gõ phím";
+  return "không rõ";
+}
+
+/**
+ * The child's answer goes inside its own tag in the prompt, so Claude reads it as data, not as a task.
+ * grade_review_v1 and grade_review_similar_v1 have no ANSWER_SOURCE; fillPrompt ignores the extra value.
+ */
 export function gradeReviewText(template: string, input: ReviewGradeInput): string {
   return fillPrompt(template, {
     GRADE: String(input.grade),
@@ -103,6 +134,7 @@ export function gradeReviewText(template: string, input: ReviewGradeInput): stri
     CRITERIA: ktIfBlank(input.criteria, NONE),
     SOURCE_QUOTE: ktIfBlank(input.sourceQuote, NONE),
     ANSWER: ktIfBlank(input.answer, NO_ANSWER),
+    ANSWER_SOURCE: answerSourceForPrompt(input.answerSource),
   });
 }
 
@@ -121,8 +153,8 @@ export interface SimilarItemPromptInput {
  * similar_item_v1. Every value goes inside its own tag, so Claude reads it as data.
  * AVOID = one question per line ("- ..."), blank ones dropped, "(không có)" when none is left.
  */
-export function similarItemText(template: string, input: SimilarItemPromptInput): string {
-  return fillPrompt(template, similarValues(input));
+export function similarItemText(template: string, input: SimilarItemPromptInput, ctx: PromptContext): string {
+  return fillPrompt(template, { ...similarValues(input), ENGLISH_FOCUS: ctx.englishFocus });
 }
 
 /** The values of similar_item_v1 (also used by review_variants_v1). */
@@ -159,7 +191,7 @@ export interface ReviewVariantsPromptInput {
   count: number;
 }
 
-/** review_variants_v1. Same placeholders as similar_item_v1, plus COUNT. */
+/** review_variants_v1. Same placeholders as similar_item_v1 (without ENGLISH_FOCUS: English gets no variants), plus COUNT. */
 export function reviewVariantsText(template: string, input: ReviewVariantsPromptInput): string {
   return fillPrompt(template, { ...similarValues(input), COUNT: String(input.count) });
 }

@@ -1,4 +1,5 @@
 import type { ReviewItemDto } from "./api";
+import { englishLevel } from "./english-level";
 import type { KidReviewQueue } from "./web-api";
 
 type PreviewItem = KidReviewQueue["items"][number];
@@ -7,9 +8,10 @@ type PreviewItem = KidReviewQueue["items"][number];
  * One review item for the preview. Active items and retired items (bonus candidates) together.
  * hasReadyVariant: the item has at least 1 READY variant (a bonus card always shows a variant).
  * answeredToday: the item has a review answer today (Vietnam date). Such an item is never a bonus card.
+ * answer: only for the English order (CONTRACT.md §19). It is never in the web answer.
  */
 export type PreviewCandidate = Omit<PreviewItem, "nextPosition" | "bonus"> &
-  Pick<ReviewItemDto, "dueDate" | "lastResultCorrect" | "createdOrder" | "everWrong" | "bonusDate"> & {
+  Pick<ReviewItemDto, "answer" | "dueDate" | "lastResultCorrect" | "createdOrder" | "everWrong" | "bonusDate"> & {
     hasReadyVariant?: boolean;
     answeredToday?: boolean;
   };
@@ -60,8 +62,20 @@ export function isBonusCandidate(item: PreviewCandidate, today: number): boolean
 }
 
 /**
+ * Sort key for the order inside a session (CONTRACT.md §19): English cards easy first, other subjects 0.
+ * Same rule as ReviewScheduler.selectReview on the tablet.
+ */
+export function sessionLevel(item: Pick<PreviewCandidate, "subject" | "question" | "answer">): number {
+  return item.subject === "TIENG_ANH" ? englishLevel(item.question, item.answer) : 0;
+}
+
+/**
  * The child's next review session as the tablet will build it (ReviewScheduler.available + bonus cards).
  * - Due cards first: wrong, new, other due; then due date, created order, id. Up to 5 get a position.
+ * - The picked due cards (positions 1 to 5) are then sorted by sessionLevel, a stable sort: English cards
+ *   easy first, other subjects keep their order. Which cards are picked does not change. In the list,
+ *   the picked cards stay in the same places, only their order among themselves changes. Cards without
+ *   a position keep their place.
  * - Then the bonus cards (CONTRACT.md §18), oldest due date first. They come after the due cards, and the
  *   5-card limit covers both. Every listed bonus card gets a position, because slots ≤ 5 − due cards.
  * @param today Vietnam date as epoch day.
@@ -82,9 +96,19 @@ export function previewReviewQueue(candidates: PreviewCandidate[], today: number
     .sort((a, b) => (a.dueDate ?? 0) - (b.dueDate ?? 0) || a.createdOrder - b.createdOrder || byId(a, b))
     .slice(0, bonusSlots(dueCount, answeredToday));
 
+  // The first 5 due cards without a pending skip, as the tablet takes them, then easy first.
+  const slots = due.flatMap((item, index) => (isSkipped(item.queue) ? [] : [index])).slice(0, MAX_CARDS);
+  // Array.prototype.sort is stable (ES2019), so equal levels keep the order above.
+  const easyFirst = slots.map((index) => due[index] as PreviewCandidate).sort((a, b) => sessionLevel(a) - sessionLevel(b));
+  const ordered = [...due];
+  slots.forEach((index, i) => {
+    ordered[index] = easyFirst[i] as PreviewCandidate;
+  });
+  const pickedIds = new Set(easyFirst.map((item) => item.id));
+
   let picked = 0;
-  const dueItems = due.map(({ id, lessonId, question, queue, lessonTitle, subject }): PreviewItem => {
-    const nextPosition = !isSkipped(queue) && picked < MAX_CARDS ? ++picked : null;
+  const dueItems = ordered.map(({ id, lessonId, question, queue, lessonTitle, subject }): PreviewItem => {
+    const nextPosition = pickedIds.has(id) ? ++picked : null;
     return { id, lessonId, question, queue, lessonTitle, subject, nextPosition };
   });
   const bonusItems = bonus.map(({ id, lessonId, question, queue, lessonTitle, subject }): PreviewItem => {

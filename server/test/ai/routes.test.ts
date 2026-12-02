@@ -251,6 +251,59 @@ describe("the other 4 routes", () => {
   });
 });
 
+describe("English grade-review (CONTRACT §19)", () => {
+  const enBody = (extra: Record<string, unknown> = {}) => ({
+    taskId: uuid(),
+    grade: 4,
+    subject: "TIENG_ANH",
+    lessonTitle: "Unit 5",
+    lessonText: "What day is it today? It's Monday.",
+    question: "{en:Monday} nghĩa là gì?",
+    expectedAnswer: "thứ Hai",
+    criteria: "",
+    sourceQuote: "It's Monday.",
+    answer: "ngày thứ hai",
+    ...extra,
+  });
+  const textOf = (call: { params: Anthropic.MessageCreateParams }) => (call.params.messages[0]!.content as { text: string }[])[0]!.text;
+
+  it("TIENG_ANH uses grade_review_en_v1 with the answer source; same kind, schema and tokens", async () => {
+    const fake = fakeAnthropic(() => message(REVIEW_GRADE));
+    const typed = enBody({ answerSource: "TYPED" });
+    const voice = enBody({ answerSource: "VOICE", similar: true });
+
+    const { json } = await post(appFor(fake.client), "grade-review", typed, fakeEnv());
+    await post(appFor(fake.client), "grade-review", voice, fakeEnv());
+
+    expect(json).toMatchObject({ ok: true, result: REVIEW_GRADE });
+    expect(textOf(fake.calls[0]!)).toContain("- Em trả lời bằng: gõ phím\n");
+    expect(textOf(fake.calls[1]!)).toContain("- Em trả lời bằng: giọng nói\n");
+    expect(fake.calls.map((c) => c.params.max_tokens)).toEqual([3_000, 3_000]);
+    expect(fake.calls[0]!.params.output_config?.format).toEqual({ type: "json_schema", schema: SCHEMAS.gradeReview });
+    const saved = new Map((await rows()).map((r) => [r.taskId, [r.kind, r.promptVersion]]));
+    expect(saved.get(typed.taskId)).toEqual(["GRADE_REVIEW", "grade_review_en_v1"]);
+    expect(saved.get(voice.taskId)).toEqual(["GRADE_REVIEW", "grade_review_en_v1"]);
+  });
+
+  it("answerSource missing (an older app) is still valid: the prompt says không rõ", async () => {
+    const fake = fakeAnthropic(() => message(REVIEW_GRADE));
+    const { status, json } = await post(appFor(fake.client), "grade-review", enBody(), fakeEnv());
+    expect(status).toBe(200);
+    expect(json).toMatchObject({ ok: true, result: REVIEW_GRADE });
+    expect(textOf(fake.calls[0]!)).toContain("- Em trả lời bằng: không rõ\n");
+  });
+
+  it("answerSource CHOICE or DONT_KNOW → 400 INVALID_BODY (a tap never calls the AI)", async () => {
+    const fake = fakeAnthropic(() => message(REVIEW_GRADE));
+    for (const answerSource of ["CHOICE", "DONT_KNOW", "voice"]) {
+      const { status, json } = await post(appFor(fake.client), "grade-review", enBody({ answerSource }), fakeEnv());
+      expect(status).toBe(400);
+      expect(json.code).toBe("INVALID_BODY");
+    }
+    expect(fake.calls).toHaveLength(0);
+  });
+});
+
 describe("POST /ai/extract-lesson", () => {
   const extract = (items: ReturnType<typeof lessonItem>[], imageQuality = "CLEAR") => ({
     imageQuality,
@@ -293,6 +346,16 @@ describe("POST /ai/extract-lesson", () => {
     expect(draft!.items).toEqual(result.items);
     // The saved ai_calls result has the same ids, so a retry with the same taskId gets them again.
     expect((await rows())[0]!.result).toEqual(json.result);
+  });
+
+  it("the prompt gets ENGLISH_FOCUS from the Worker var; missing → SKILLS", async () => {
+    const fake = fakeAnthropic(() => message(extract([])));
+    const textOf = (i: number) => (fake.calls[i]!.params.messages[0]!.content as { type: string; text?: string }[]).find((b) => b.type === "text")!.text!;
+    const env = await envWithPhotos("p1");
+    await post(appFor(fake.client), "extract-lesson", { taskId: uuid(), lessonId: "lesson-en", photoIds: ["p1"], grade: 4 }, { ...env, ENGLISH_FOCUS: "SPEAKING" });
+    await post(appFor(fake.client), "extract-lesson", { taskId: uuid(), lessonId: "lesson-en", photoIds: ["p1"], grade: 4 }, env);
+    expect(textOf(0)).toContain("Giai đoạn ôn hiện tại: SPEAKING.");
+    expect(textOf(1)).toContain("Giai đoạn ôn hiện tại: SKILLS.");
   });
 
   it("a second extraction of the same lesson replaces the draft items", async () => {

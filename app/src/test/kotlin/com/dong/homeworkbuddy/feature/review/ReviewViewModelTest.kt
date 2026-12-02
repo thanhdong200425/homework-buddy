@@ -1,6 +1,7 @@
 package com.dong.homeworkbuddy.feature.review
 
 import app.cash.turbine.test
+import com.dong.homeworkbuddy.core.ai.GradeAnswerSource
 import com.dong.homeworkbuddy.core.ai.ReviewGradeInput
 import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
@@ -872,6 +873,224 @@ class ReviewViewModelTest {
 
     // ---------- Helpers ----------
 
+    // ---------- English lessons (server/CONTRACT.md §19) ----------
+
+    @Test
+    fun english_exactTypedMatch_isCorrectWithoutAnAiCall() = runTest {
+        val vm = newViewModel(english("a", "\"Thứ Hai\" tiếng Anh là từ gì?", "Monday"))
+
+        vm.onTyped(" monday ")
+
+        assertEquals(ReviewStep.Feedback("a", CardOutcome.FIRST_TRY, "Đúng rồi! Em giỏi lắm."), vm.step)
+        assertTrue(ai.gradeCalls.isEmpty())
+        val attempt = repo.attempts.single()
+        assertEquals(AnswerSource.TYPED, attempt.source)
+        assertEquals(Verdict.CORRECT, attempt.verdict)
+        assertEquals("monday", attempt.answer)
+        assertEquals(listOf(Schedule("a", 2, today.plusDays(1), true)), repo.schedules)
+    }
+
+    @Test
+    fun english_voiceMatchWithTheEightyPercentRule_isCorrectWithoutAnAiCall() = runTest {
+        val vm = newViewModel(english("a", "Nghe rồi đọc to: {en:I get up at six o'clock.}", "I get up at six o'clock"))
+
+        vm.onHeard("I get up at six o clock")
+        vm.onConfirmHeard()
+
+        assertEquals(CardOutcome.FIRST_TRY, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(ai.gradeCalls.isEmpty())
+        assertEquals(AnswerSource.VOICE, repo.attempts.single().source)
+    }
+
+    @Test
+    fun english_noLocalMatch_callsTheGraderWithTheAnswerSource() = runTest {
+        val vm = newViewModel(
+            english("a", "\"Thứ Hai\" tiếng Anh là từ gì?", "Monday"),
+            english("b", "{en:apple} nghĩa là gì?", "quả táo", order = 1),
+        )
+        ai.enqueueGrade(Verdict.INCORRECT, "Em viết lại {en:Monday} nhé.")
+        ai.enqueueGrade(Verdict.CORRECT)
+
+        vm.onTyped("Mondai")
+        assertEquals(GradeAnswerSource.TYPED, ai.gradeCalls.single().answerSource)
+        assertEquals(Subject.TIENG_ANH, ai.gradeCalls.single().subject)
+        assertEquals("Em viết lại {en:Monday} nhé.", (vm.step as ReviewStep.Ask).message)
+
+        vm.onDontKnow()
+        vm.onNext()
+        vm.onHeard("trái táo")
+        vm.onConfirmHeard()
+
+        assertEquals(2, ai.gradeCalls.size)
+        assertEquals(GradeAnswerSource.VOICE, ai.gradeCalls.last().answerSource)
+        assertEquals("trái táo", ai.gradeCalls.last().answer)
+        assertEquals(CardOutcome.FIRST_TRY, (vm.step as ReviewStep.Feedback).outcome)
+    }
+
+    @Test
+    fun english_personalItemWithoutAMatch_isIncorrectLocally_withTheHint() = runTest {
+        val vm = newViewModel(
+            english(
+                "a",
+                "🎧 Cô hỏi: {nghe:How old are you?} Em trả lời.",
+                "I'm * years old",
+                hint = "{en:I'm ___ years old.}",
+            ),
+        )
+
+        vm.onTyped("I am fine")
+
+        assertEquals(
+            ReviewStep.Ask(
+                "a",
+                hint = "{en:I'm ___ years old.}",
+                message = "Chưa đúng rồi. Em đọc gợi ý rồi thử lại nhé.",
+            ),
+            vm.step,
+        )
+        assertTrue(ai.gradeCalls.isEmpty())
+        assertEquals(Verdict.INCORRECT, repo.attempts.single().verdict)
+
+        // The second try matches the `*`: right after the hint, still no AI call.
+        vm.onTyped("I'm nine years old")
+
+        assertEquals(CardOutcome.AFTER_HINT, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(ai.gradeCalls.isEmpty())
+    }
+
+    @Test
+    fun english_personalItemNeverGoesToTheAi_evenTwiceWrong() = runTest {
+        val vm = newViewModel(english("a", "Em trả lời: {nghe:What time do you get up?}", "I get up at *"))
+
+        vm.onTyped("Monday")
+        vm.onTyped("Sunday")
+
+        assertEquals(CardOutcome.SHOWN_ANSWER, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(ai.gradeCalls.isEmpty())
+    }
+
+    @Test
+    fun english_rightChoice_isCorrect_sourceChoice_noAiCall() = runTest {
+        val vm = newViewModel(english("a", "\"Thứ Hai\" tiếng Anh là gì? {chon:Monday|Tuesday|Sunday}", "Monday"))
+
+        vm.onChoice("Monday")
+
+        assertEquals(CardOutcome.FIRST_TRY, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(ai.gradeCalls.isEmpty())
+        val attempt = repo.attempts.single()
+        assertEquals(AnswerSource.CHOICE, attempt.source)
+        assertEquals(Verdict.CORRECT, attempt.verdict)
+        assertEquals("Monday", attempt.answer)
+    }
+
+    @Test
+    fun english_wrongChoice_showsTheHintAndGreysTheOption_thenASecondTry() = runTest {
+        val vm = newViewModel(english("a", "\"Thứ Hai\" tiếng Anh là gì? {chon:Monday|Tuesday|Sunday}", "Monday"))
+
+        vm.onChoice("Sunday")
+
+        val ask = vm.step as ReviewStep.Ask
+        assertEquals("Sunday", ask.wrongChoice)
+        assertEquals(HINT, ask.hint)
+        assertEquals(listOf(AnswerSource.CHOICE to Verdict.INCORRECT), repo.attempts.map { it.source to it.verdict })
+
+        // The greyed option does nothing.
+        vm.onChoice("Sunday")
+        assertEquals(ask, vm.step)
+        assertEquals(1, repo.attempts.size)
+
+        vm.onChoice("Monday")
+
+        assertEquals(CardOutcome.AFTER_HINT, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(ai.gradeCalls.isEmpty())
+        assertEquals(listOf(Schedule("a", 2, today.plusDays(1), false, everWrong = true)), repo.schedules)
+    }
+
+    @Test
+    fun english_choiceOptionsThatDifferOnlyInCase_onlyTheExactOptionIsRight() = runTest {
+        val vm = newViewModel(english("a", "Chọn cách viết đúng: {chon:monday|Monday}", "Monday"))
+
+        vm.onChoice("monday")
+
+        assertEquals("monday", (vm.step as ReviewStep.Ask).wrongChoice)
+        vm.onChoice("Monday")
+        assertEquals(CardOutcome.AFTER_HINT, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(ai.gradeCalls.isEmpty())
+    }
+
+    @Test
+    fun english_choiceAnswerWithAFormatDifference_stillMatchesItsOption() = runTest {
+        // The AI wrote the answer without the end mark of the option.
+        val vm = newViewModel(english("a", "Em chọn: {chon:I'm fine.|I'm nine.}", "I'm fine"))
+
+        vm.onChoice("I'm fine.")
+
+        assertEquals(CardOutcome.FIRST_TRY, (vm.step as ReviewStep.Feedback).outcome)
+    }
+
+    @Test
+    fun english_twoWrongChoices_showTheAnswer() = runTest {
+        val vm = newViewModel(english("a", "Chọn: {chon:on|in|at}", "on"))
+
+        vm.onChoice("in")
+        vm.onChoice("at")
+
+        assertEquals(CardOutcome.SHOWN_ANSWER, (vm.step as ReviewStep.Feedback).outcome)
+        assertTrue(ai.gradeCalls.isEmpty())
+    }
+
+    @Test
+    fun choiceOutsideTheAskStepIsIgnored() = runTest {
+        val vm = newViewModel(english("a", "Chọn: {chon:on|in|at}", "on"))
+        vm.onChoice("on")
+        val feedback = vm.step
+
+        vm.onChoice("in")
+
+        assertEquals(feedback, vm.step)
+        assertEquals(1, repo.attempts.size)
+    }
+
+    @Test
+    fun otherSubjects_sendNoAnswerSource_andNeverGradeLocally() = runTest {
+        val vm = newViewModel(entry("a"))
+        ai.enqueueGrade(Verdict.CORRECT)
+
+        // The exact expected answer: Vietnamese lessons still go to the AI, as before.
+        vm.onTyped("Màu đỏ.")
+
+        assertEquals(1, ai.gradeCalls.size)
+        assertNull(ai.gradeCalls.single().answerSource)
+    }
+
+    @Test
+    fun englishOnlySession_picksOnlyEnglishCards_easyFirst_andConsumesOnlyEnglishSkips() = runTest {
+        val skippedMath = entry("math-skip", box = 2, due = today, last = true, order = 5)
+        val skippedEnglish = english("en-skip", "Dịch: {en:cat}", "con mèo", order = 6, due = today)
+        repo.entryList = listOf(
+            entry("math", order = 0),
+            english("en-sentence", "Sắp xếp: {en:time / it / What / is}", "What time is it", order = 1),
+            english("en-choice", "Chọn: {chon:on|in|at}", "on", order = 2),
+            skippedMath.copy(item = skippedMath.item.copy(skipNext = true)),
+            skippedEnglish.copy(item = skippedEnglish.item.copy(skipNext = true)),
+        )
+        val vm = ReviewViewModel(
+            profileId = "kid-2",
+            repo = repo,
+            ai = ai,
+            help = HelpRequester { _, _, _, _ -> },
+            clock = clock,
+            streak = streak,
+            subject = Subject.TIENG_ANH,
+        )
+
+        assertEquals(listOf("en-choice", "en-sentence"), vm.uiState.value.entries.map { it.item.id })
+        assertEquals(listOf<Subject?>(Subject.TIENG_ANH), repo.consumedSubjects)
+        val skips = repo.entryList.associate { it.item.id to it.item.skipNext }
+        assertEquals(true, skips["math-skip"])
+        assertEquals(false, skips["en-skip"])
+    }
+
     private fun entry(
         id: String,
         box: Int = 1,
@@ -903,6 +1122,24 @@ class ReviewViewModelTest {
         subject = Subject.TIENG_VIET,
         lessonText = FakeLessonAi.SOURCE_TEXT,
     )
+
+    /** A card of an English lesson (§19). */
+    private fun english(
+        id: String,
+        question: String,
+        answer: String,
+        hint: String = HINT,
+        order: Long = 0,
+        due: LocalDate? = null,
+    ): ReviewEntry {
+        val base = entry(id, order = order, hint = hint, due = due, last = due?.let { true })
+        return base.copy(
+            item = base.item.copy(question = question, answer = answer, criteria = "", sourceQuote = ""),
+            lessonTitle = "Unit 3: My week",
+            subject = Subject.TIENG_ANH,
+            lessonText = "Monday, Tuesday, Sunday",
+        )
+    }
 
     /** A retired card that was wrong once, 3 days ago: a bonus candidate when it has a variant. */
     private fun retiredWrong(id: String, order: Long = 0): ReviewEntry {

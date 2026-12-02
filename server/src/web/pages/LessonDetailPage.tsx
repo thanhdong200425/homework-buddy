@@ -18,7 +18,7 @@ import type { ApiError } from "../api";
 import type { DecisionItem, ReviewOrigin } from "../../shared/api";
 import type { LessonDetail } from "../../shared/web-api";
 import { MaxReviewPromptLength } from "../../shared/web-api";
-import { decidedByText, formatTimeDate, originText, SUBJECTS, subjectLabel } from "../format";
+import { decidedByText, formatTimeDate, originText, stripMarkup, SUBJECTS, subjectLabel } from "../format";
 import type { SubjectValue } from "../format";
 import { useDecision, useLoad } from "../hooks";
 import { ReviewItemActions } from "./ReviewItemActions";
@@ -487,6 +487,7 @@ function LessonEditor({
               key={item.key}
               number={index + 1}
               item={item}
+              english={subject === "TIENG_ANH"}
               disabled={busy || generatingReview}
               similarOfNumber={item.similarOf === undefined ? null : (numberById.get(item.similarOf) ?? null)}
               generating={generating.has(item.key)}
@@ -559,6 +560,7 @@ function SimilarNotes({ rootNumber, editing }: { rootNumber: number | null; edit
 function ItemEditor({
   number,
   item,
+  english,
   disabled,
   similarOfNumber,
   generating,
@@ -571,6 +573,8 @@ function ItemEditor({
 }: {
   number: number;
   item: EditItem;
+  /** An English lesson: show the markup help under "Câu hỏi" (CONTRACT.md §19). */
+  english: boolean;
   disabled: boolean;
   /** The current number of the root item, or null when it is not in the list. */
   similarOfNumber: number | null;
@@ -611,6 +615,7 @@ function ItemEditor({
           disabled={disabled}
         />
       </label>
+      {english && <p className="field-help markup-help">{ENGLISH_MARKUP_HELP}</p>}
       <label className="field">
         <span className="field-label">Đáp án</span>
         <textarea
@@ -651,6 +656,10 @@ function ItemEditor({
     </article>
   );
 }
+
+/** One help line under "Câu hỏi" of an English lesson: the 3 markup formats (CONTRACT.md §19). */
+export const ENGLISH_MARKUP_HELP =
+  "Tiếng Anh: {en:chữ} hiện chữ tiếng Anh, {nghe:câu} chỉ đọc cho em nghe, {chon:a|b|c} cho em bấm chọn (2–4 lựa chọn).";
 
 /** Approved items remain available for review management and history. */
 function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void }) {
@@ -701,16 +710,16 @@ function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void
                     <dl className="facts">
                       <div className="info">
                         <dt>Câu hỏi</dt>
-                        <dd>{item.question}</dd>
+                        <dd>{stripMarkup(item.question)}</dd>
                       </div>
                       <div className="info">
                         <dt>Đáp án</dt>
-                        <dd>{item.answer}</dd>
+                        <dd>{stripMarkup(item.answer)}</dd>
                       </div>
                       {item.hint !== "" && (
                         <div className="info">
                           <dt>Gợi ý</dt>
-                          <dd>{item.hint}</dd>
+                          <dd>{stripMarkup(item.hint)}</dd>
                         </div>
                       )}
                       {item.criteria !== "" && (

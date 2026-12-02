@@ -44,7 +44,9 @@
 	"vars": {
 		"PUBLIC_ORIGIN": "https://homework-buddy.thanhdong200425.workers.dev",
 		"AI_DAILY_CALL_LIMIT": "300",
-		"AI_MONTHLY_USD_LIMIT": "5"
+		"AI_MONTHLY_USD_LIMIT": "5",
+		// English lesson prompts: "SPEAKING" until the speaking exam (14/12), then "SKILLS".
+		"ENGLISH_FOCUS": "SPEAKING"
 	},
 	"observability": {
 		"enabled": true

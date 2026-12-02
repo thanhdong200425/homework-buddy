@@ -609,6 +609,7 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
   `nextPosition` marks up to 5 items for the next session, excluding pending skips. The preview uses
   the last synchronized schedules. Tablet sessions already open keep their original questions.
   The tablet uses its usual empty review screen if all selected items were skipped.
+- An English-only session (§19) consumes only the pending skips of English items.
 - The schedule rule changed in §18 (3 reviews on 3 days). A grading failure leaves scheduling to a
   later attempt. Both manual and automatic retirement preserve review history.
 - Room v7 and Postgres migration 0003 add `retired`, `skipRevision` and `skippedRevision` (snake case
@@ -687,7 +688,8 @@ Why: the same question came back word for word for 10+ days, so the child learne
 - **Explain**: a REVIEW_EXPLAIN request on a variant also stores `reviewVariantId`. The web help page and the
   tablet KidResults show the variant's question and answer.
 - **Retire from the web** (`review.manage RETIRE`) also sets `retired_by_parent = true`. Such items are never bonus cards.
-- English (`TIENG_ANH`) gets no variants for now.
+- English (`TIENG_ANH`) gets no variants for now. So English items keep the 3-day schedule and are never
+  bonus cards (§19).
 
 ### 18.2 Data
 
@@ -750,3 +752,60 @@ No manual KV step: the first cron run sets `VARIANTS_PENDING` once (`VARIANTS_SE
 before the deploy also get variants.
 An older tablet still works: it does not send `variants=1`, so it never sees the new change kind, and it keeps
 the old 3/7-day schedule until it is updated.
+
+## 19. English lessons (`TIENG_ANH`)
+
+Agreed with the user on 2026-12-02. Plan: `docs/plans/plan-english.md`. Decisions: `docs/decisions/english-review.md`.
+Why: the grade 4 child has an English speaking exam on 14/12 and written exams in the week of 22/12, and only
+knows single easy words.
+
+### 19.1 Markup in item text
+
+- Allowed in `question`, `hint`, `messageForKid`. `answer` has no markup. Text outside braces is Vietnamese.
+- `{en:text}` — shown in another color, spoken in en-US.
+- `{nghe:text}` — not shown. A big "🎧 Nghe" button speaks it in en-US.
+- `{chon:a|b|c}` — 2 to 4 options, shown as big buttons, shuffled once per card (seed = item id).
+  `answer` is exactly one option. 1 option or 5+ options is not valid markup.
+- A brace that does not match the format stays plain text. No crash.
+- `*` in `answer` = one or more words (personal answers, for example `I'm * years old`).
+- Only `TIENG_ANH` lessons render the markup. The web shows question text through `stripMarkup()`
+  (`{en:x}` → `x`, `{nghe:x}` → `🎧 x`, `{chon:a|b}` → `[a / b]`); the lesson editor keeps the raw text.
+- Level (only for the order inside a session): valid `{chon:}` in the question → 1; Vietnamese letter or tone mark
+  in `answer` → 2; English answer with 3+ words → 4; else 3. Tablet `core/text/SpokenText.kt` and server
+  `src/shared/english-level.ts` use the same rule and the same test examples.
+
+### 19.2 Tablet
+
+- Mic language per card: `answer` with a Vietnamese letter → vi-VN, else en-US. TTS speaks `{en:}` / `{nghe:}`
+  parts in en-US (rate 0.8) and the rest in vi-VN.
+- Local grading first (no AI call, no `ai_call_logs` row):
+  - Normalized match (case, spaces, punctuation, quotes, short forms "I'm" = "I am"), `|` alternatives,
+    `*` wildcard → CORRECT. A word taken by `*` needs a letter or a digit ("___" is not an answer).
+  - VOICE: "a", "an", "the" are ignored, and an answer without `*` also matches when only spaces differ
+    ("o clock" = "o'clock"). Any other missing or wrong word → the AI decides.
+  - Choice tap: right only for the option that equals `answer` exactly; normalized only when no option does.
+  - `*` item with no match → INCORRECT locally (hint, second try). Personal answers never go to the AI.
+  - Choice tap → right or wrong locally, never the AI. Source `CHOICE`.
+  - Else → `GRADE_REVIEW` with `answerSource` (VOICE / TYPED).
+- Spelling counts for TYPED answers only.
+- Order inside a session: the picked due cards are sorted by level (stable; other subjects = 0), bonus cards
+  stay last. Which cards are picked does not change. The web "Ôn hôm nay" preview uses the same order.
+- "🇬🇧 Ôn Tiếng Anh" on the kid menu opens an English-only session (`openSession(..., subject = TIENG_ANH)`).
+  It consumes only the pending skips of English items. The normal session and the web preview do not change.
+- English keeps the §18 schedule (3 reviews on 3 days). No variants, so no bonus cards for English.
+
+### 19.3 Server
+
+- `AnswerSource` + `CHOICE` (sync push `review_attempts.source`). Deploy the Worker before the new app.
+- `GradeReviewRequest.answerSource?: "VOICE" | "TYPED"` (missing = older app).
+- `gradeReviewTaskFor`: `TIENG_ANH` → `grade_review_en_v1` (same schema as `GRADE_REVIEW`); other subjects as before.
+- Worker var `ENGLISH_FOCUS` = `SPEAKING` (until the exam on 14/12) or `SKILLS`; missing or other → `SKILLS`.
+  `extract_lesson_v1`, `generate_review_items_v1` and `similar_item_v1` use it for the English item mix
+  (8 items for English). `TaskDef.text(template, req, ctx)` gets it through `ctx.englishFocus`.
+- No schema change: Room stays v8, Postgres stays at 0004.
+
+### 19.4 Rollout
+
+1. Deploy the Worker. 2. Install the new tablet app. 3. Then approve English lessons.
+An older tablet shows the markup as raw text and cannot send `CHOICE`.
+On 14/12: set `ENGLISH_FOCUS = SKILLS` in `wrangler.jsonc` and deploy.

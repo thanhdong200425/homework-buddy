@@ -22,6 +22,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.feature.character.StreakInfo
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.help.HelpRequestDetail
@@ -52,17 +53,21 @@ data class KidMenu(val profileId: String) : NavKey
 @Serializable
 enum class AfterNotice { CHECK, REVIEW }
 
-/** "Mình là trợ lý AI" before a check session or a review session. */
+/**
+ * "Mình là trợ lý AI" before a check session or a review session.
+ * [subject]: for REVIEW, only that subject ("Ôn Tiếng Anh", CONTRACT.md §19). Null = all subjects.
+ */
 @Serializable
-data class AiNotice(val profileId: String, val next: AfterNotice = AfterNotice.CHECK) : NavKey
+data class AiNotice(val profileId: String, val next: AfterNotice = AfterNotice.CHECK, val subject: Subject? = null) :
+    NavKey
 
 /** The check flow for one child. */
 @Serializable
 data class Check(val profileId: String) : NavKey
 
-/** A review session for one child (M3). */
+/** A review session for one child (M3). [subject]: only that subject (§19). Null = all subjects. */
 @Serializable
-data class Review(val profileId: String) : NavKey
+data class Review(val profileId: String, val subject: Subject? = null) : NavKey
 
 /** "Thêm bài mới": the child takes photos of a lesson for the parent to approve (M3). No AI notice first. */
 @Serializable
@@ -83,7 +88,8 @@ data object AiTest : NavKey
 /**
  * The app's screens with Navigation 3. It takes factories, so it does not depend on AppContainer.
  * - Home → (KidResults →) KidMenu. KidResults shows only when the child has unseen results.
- * - KidMenu → AiNotice → Check, KidMenu → AiNotice → Review, KidMenu → AddLesson, KidMenu → Rewards.
+ * - KidMenu → AiNotice → Check, KidMenu → AiNotice → Review (all subjects, or English only),
+ *   KidMenu → AddLesson, KidMenu → Rewards.
  * - "Tiếp tục" on KidResults and "Bắt đầu" on AiNotice replace the entry, so Back from Check goes to KidMenu.
  * - Leaving Check, Review, AddLesson or Rewards goes back to the child's KidMenu.
  * - The ViewModel store decorator gives each Check, Review, AddLesson, Rewards and ParentMode entry its own
@@ -98,12 +104,14 @@ data object AiTest : NavKey
  * @param markResultsSeen called after the child taps "Tiếp tục" on KidResults.
  * @param loadProfile the child of a KidMenu entry. Null when it is gone.
  * @param loadReviewAvailability new or due review items of the child, for the "Ôn bài" button.
+ * @param loadEnglishAvailability the same for English lessons only, for the "🇬🇧 Ôn Tiếng Anh" card (§19).
+ *   If it throws, KidMenu shows no English card.
  * @param loadStreak the child's streak, for the owl on KidMenu. If it throws, KidMenu shows no streak line.
  * @param loadRewards the child's rewards, for the button and the popup on KidMenu. If it throws, KidMenu
  *   shows neither.
  * @param markRewardsSeen called after the child closed the "new reward" popup, with the grants it showed.
  * @param checkFlow builds the ViewModel and calls CheckFlowScreen.
- * @param review builds ReviewViewModel and calls ReviewScreen.
+ * @param review builds ReviewViewModel and calls ReviewScreen. `subject` null = all subjects.
  * @param addLesson builds AddLessonViewModel and calls AddLessonScreen.
  * @param rewards builds RewardsViewModel and calls RewardsScreen.
  * @param parentMode builds ParentViewModel and calls ParentModeScreen.
@@ -118,11 +126,12 @@ fun AppNavigation(
     markResultsSeen: suspend (ids: List<String>) -> Unit,
     loadProfile: suspend (profileId: String) -> KidProfile?,
     loadReviewAvailability: suspend (profileId: String) -> ReviewAvailability,
+    loadEnglishAvailability: suspend (profileId: String) -> ReviewAvailability,
     loadStreak: suspend (profileId: String) -> StreakInfo,
     loadRewards: suspend (profileId: String) -> RewardMenuInfo,
     markRewardsSeen: suspend (grantIds: List<String>) -> Unit,
     checkFlow: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
-    review: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
+    review: @Composable (profileId: String, subject: Subject?, onExit: () -> Unit) -> Unit,
     addLesson: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     rewards: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     parentMode: @Composable (onClose: () -> Unit) -> Unit,
@@ -136,6 +145,7 @@ fun AppNavigation(
     val currentMarkSeen by rememberUpdatedState(markResultsSeen)
     val currentLoadProfile by rememberUpdatedState(loadProfile)
     val currentLoadReviewAvailability by rememberUpdatedState(loadReviewAvailability)
+    val currentLoadEnglishAvailability by rememberUpdatedState(loadEnglishAvailability)
     val currentLoadStreak by rememberUpdatedState(loadStreak)
     val currentLoadRewards by rememberUpdatedState(loadRewards)
     val currentMarkRewardsSeen by rememberUpdatedState(markRewardsSeen)
@@ -150,6 +160,7 @@ fun AppNavigation(
     // comes back on top, then loads them again. Lost on process death: then KidMenu loads them itself.
     val menuProfiles = remember { mutableStateMapOf<String, KidProfile>() }
     val reviewAvailability = remember { mutableStateMapOf<String, ReviewAvailability>() }
+    val englishAvailability = remember { mutableStateMapOf<String, ReviewAvailability>() }
     val streaks = remember { mutableStateMapOf<String, StreakInfo>() }
     val rewardInfos = remember { mutableStateMapOf<String, RewardMenuInfo>() }
     // Grant ids whose popup the child closed, by child. The popup leaves them out at once, before
@@ -260,6 +271,21 @@ fun AppNavigation(
                             })
                         }
                     }
+                    // The English-only card (§19): same reload rule as "Ôn bài". An error hides the card.
+                    val english by produceState(initialValue = englishAvailability[key.profileId], onTop) {
+                        if (onTop) {
+                            loadAndReloadOnChanges(currentServerChanges, load = {
+                                val loaded =
+                                    loadBonusOrNull("English review", currentLoadEnglishAvailability, key.profileId)
+                                if (loaded != null) {
+                                    englishAvailability[key.profileId] = loaded
+                                } else {
+                                    englishAvailability.remove(key.profileId)
+                                }
+                                value = loaded
+                            })
+                        }
+                    }
                     val streak by produceState(initialValue = streaks[key.profileId], onTop) {
                         if (onTop) {
                             loadAndReloadOnChanges(currentServerChanges, load = {
@@ -290,6 +316,7 @@ fun AppNavigation(
                     KidMenuScreen(
                         profile = profile,
                         reviewAvailability = available,
+                        englishAvailability = english,
                         streak = streak,
                         rewards = rewards,
                         onCheck = {
@@ -300,6 +327,11 @@ fun AppNavigation(
                                 key
                             ) {
                                 backStack.add(AiNotice(key.profileId, AfterNotice.REVIEW))
+                            }
+                        },
+                        onEnglishReview = {
+                            if (backStack.lastOrNull() == key) {
+                                backStack.add(AiNotice(key.profileId, AfterNotice.REVIEW, Subject.TIENG_ANH))
                             }
                         },
                         onAddLesson = {
@@ -326,7 +358,7 @@ fun AppNavigation(
                                 backStack.add(
                                     when (key.next) {
                                         AfterNotice.CHECK -> Check(key.profileId)
-                                        AfterNotice.REVIEW -> Review(key.profileId)
+                                        AfterNotice.REVIEW -> Review(key.profileId, key.subject)
                                     },
                                 )
                             }
@@ -337,7 +369,7 @@ fun AppNavigation(
                     checkFlow(key.profileId) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }
                 }
                 entry<Review> { key ->
-                    review(key.profileId) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }
+                    review(key.profileId, key.subject) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }
                 }
                 entry<AddLesson> { key ->
                     addLesson(key.profileId) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }

@@ -5,6 +5,7 @@
 import { useState } from "react";
 import type { WebReviewVariant } from "../../shared/web-api";
 import { api } from "../api";
+import { stripMarkup } from "../format";
 import { useDecision } from "../hooks";
 import { Banner, Chip, decisionErrorText } from "../ui";
 
@@ -61,16 +62,16 @@ function VariantRow({ variant, onChanged }: { variant: WebReviewVariant; onChang
       <dl className="facts">
         <div className="info">
           <dt>Câu hỏi</dt>
-          <dd>{variant.question}</dd>
+          <dd>{stripMarkup(variant.question)}</dd>
         </div>
         <div className="info">
           <dt>Đáp án</dt>
-          <dd>{variant.answer}</dd>
+          <dd>{stripMarkup(variant.answer)}</dd>
         </div>
         {variant.hint !== "" && (
           <div className="info">
             <dt>Gợi ý</dt>
-            <dd>{variant.hint}</dd>
+            <dd>{stripMarkup(variant.hint)}</dd>
           </div>
         )}
       </dl>

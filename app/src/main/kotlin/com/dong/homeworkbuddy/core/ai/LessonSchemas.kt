@@ -95,7 +95,16 @@ data class ReviewGradeInput(
      * lesson text and can be graded using the approved question, answer and criteria.
      */
     val similar: Boolean,
+    /**
+     * How the child answered (English lessons, CONTRACT.md §19): spelling counts for TYPED, not for VOICE.
+     * Null = not sent (other subjects).
+     */
+    val answerSource: GradeAnswerSource? = null,
 )
+
+/** `GradeReviewRequest.answerSource` (CONTRACT.md §19). */
+@Serializable
+enum class GradeAnswerSource { VOICE, TYPED }
 
 /**
  * The M3 AI calls. HomeworkAi implements them with our server (prompts extract_lesson_v1 and grade_review_v1).

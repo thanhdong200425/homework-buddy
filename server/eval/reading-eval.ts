@@ -27,7 +27,7 @@ import type { ReadResult } from "../src/shared/api";
 import { anthropicFor, buildParams, callStructured } from "../src/worker/ai/client";
 import type { ClaudeOutcome, Effort } from "../src/worker/ai/client";
 import { costMicroUsd, HAIKU_5_5 } from "../src/worker/ai/cost";
-import { SYSTEM_PROMPT } from "../src/worker/ai/prompts";
+import { englishFocusOf, SYSTEM_PROMPT } from "../src/worker/ai/prompts";
 import type { PromptName } from "../src/worker/ai/prompts";
 import { READ_TASK } from "../src/worker/ai/task-defs";
 
@@ -71,7 +71,9 @@ async function main() {
     for (const name of files) {
       const source = prepare(path.join(imageDir, name), tmp);
       // One answer photo, no task photo: the same as ReadingEvalTest.
-      const text = READ_TASK.text(template, { taskId: "eval", taskPhotoIds: [], answerPhotoIds: [name], grade });
+      // read_v1 does not use the context; it is passed because every TaskDef.text takes it.
+      const ctx = { englishFocus: englishFocusOf(process.env.ENGLISH_FOCUS) };
+      const text = READ_TASK.text(template, { taskId: "eval", taskPhotoIds: [], answerPhotoIds: [name], grade }, ctx);
       const params = buildParams({
         system,
         images: [source],

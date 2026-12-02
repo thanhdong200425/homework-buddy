@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { useParams } from "react-router";
 import { api } from "../api";
 import type { CheckSessionDetail, ReviewSessionDetail } from "../../shared/web-api";
-import { answerSourceText, formatDuration, formatTimeDate, formatWhen, photoLabels, verdictText } from "../format";
+import { answerSourceText, formatDuration, formatTimeDate, formatWhen, photoLabels, stripMarkup, verdictText } from "../format";
 import { useLoad } from "../hooks";
 import { Chip, Empty, Info, LoadView, PageTitle, PhotoGrid, Section } from "../ui";
 import { AttemptList, HelpResultLine, QuestionFacts, questionTitle } from "./questionParts";
@@ -127,8 +127,8 @@ function ReviewBody({ session }: { session: ReviewDetail }) {
                         {verdictText(last.verdict)}
                       </Chip>
                     </Info>
-                    <Info label="Câu hỏi">{first.question ?? <span className="muted">(không còn câu này trên máy chủ)</span>}</Info>
-                    {first.expectedAnswer !== null && <Info label="Đáp án">{first.expectedAnswer}</Info>}
+                    <Info label="Câu hỏi">{first.question !== null ? stripMarkup(first.question) : <span className="muted">(không còn câu này trên máy chủ)</span>}</Info>
+                    {first.expectedAnswer !== null && <Info label="Đáp án">{stripMarkup(first.expectedAnswer)}</Info>}
                   </dl>
                   <h4>Các lần trả lời</h4>
                   <ol className="attempts">
@@ -139,7 +139,7 @@ function ReviewBody({ session }: { session: ReviewDetail }) {
                         </span>
                         <span className="attempt-answer pre-wrap">
                           {attempt.source === "DONT_KNOW" ? "(em chưa biết)" : attempt.answer.trim() === "" ? "(trống)" : attempt.answer}
-                          {attempt.note.trim() !== "" && <span className="attempt-note">{attempt.note}</span>}
+                          {attempt.note.trim() !== "" && <span className="attempt-note">{stripMarkup(attempt.note)}</span>}
                         </span>
                         <span className="attempt-meta">
                           {answerSourceText(attempt.source)} · {formatTimeDate(attempt.at)}

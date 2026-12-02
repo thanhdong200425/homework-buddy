@@ -24,7 +24,7 @@ import java.time.LocalDate
 // Names that other parts use (so everyone compiles against the same names):
 // - AppContainer: `val lessonRepository: RoomLessonRepository`,
 //   `fun addLessonViewModel(profileId: String): AddLessonViewModel`,
-//   `fun reviewViewModel(profileId: String): ReviewViewModel`.
+//   `fun reviewViewModel(profileId: String, subject: Subject? = null): ReviewViewModel`.
 // - RoomLessonRepository(db: AppDatabase, filesDir: File, clock: AppClock) in this package.
 // - AddLessonViewModel : ViewModel(), AddLessonActions { val uiState: StateFlow<AddLessonUiState> }
 // - ReviewViewModel : ViewModel(), ReviewActions { val uiState: StateFlow<ReviewUiState> }
@@ -195,6 +195,14 @@ data class ReviewPool(
 )
 
 /**
+ * Only the entries of [subject] (the English-only session, CONTRACT.md §19). Null = all subjects.
+ * - [ReviewPool.answeredToday] stays for all subjects: it only changes bonus slots, and English has no
+ *   bonus cards (no variants).
+ */
+fun ReviewPool.only(subject: Subject?): ReviewPool =
+    if (subject == null) this else copy(entries = entries.filter { it.subject == subject })
+
+/**
  * What the "Ôn bài" button shows.
  * - [count]: available cards on that day, before the per-session limit: due cards (skipped cards are not
  *   counted) plus bonus cards (§18.1).
@@ -236,7 +244,8 @@ data class LessonSummary(
     val submittedAt: Instant,
 )
 
-enum class AnswerSource { VOICE, TYPED, DONT_KNOW }
+/** CHOICE: the child tapped an option of a `{chon:}` card (English, §19). It never goes to the AI. */
+enum class AnswerSource { VOICE, TYPED, DONT_KNOW, CHOICE }
 
 /** Lessons: the child adds them, the parent approves them, the Telegram worker reads them. */
 interface LessonRepository {
@@ -308,9 +317,12 @@ interface ReviewRepository {
     /** [entries] plus the READY variants, the shown history and today's answered items (§18). */
     suspend fun pool(profileId: String, today: LocalDate): ReviewPool
 
-    /** For the "Ôn bài" button. The same selection as [openSession], so the button never promises more. */
-    suspend fun availability(profileId: String, today: LocalDate): ReviewAvailability =
-        selectReview(pool(profileId, today), today).availability
+    /**
+     * For the "Ôn bài" button. The same selection as [openSession], so the button never promises more.
+     * [subject]: only that subject ("Ôn Tiếng Anh", §19). Null = all subjects.
+     */
+    suspend fun availability(profileId: String, today: LocalDate, subject: Subject? = null): ReviewAvailability =
+        selectReview(pool(profileId, today).only(subject), today).availability
 
     /**
      * "Nhờ anh/chị giải thích": saves an OPEN help request with reason REVIEW_EXPLAIN for [itemId]
@@ -332,14 +344,26 @@ interface ReviewRepository {
     /** A new session row. Returns its id. */
     suspend fun startSession(profileId: String, at: Instant): String
 
-    /** Marks every pending skip of this child as used (skippedRevision = skipRevision). */
-    suspend fun consumeSkips(profileId: String)
+    /**
+     * Marks the pending skips of this child as used (skippedRevision = skipRevision).
+     * [subject]: only items of lessons of that subject. Null = every pending skip (§17).
+     */
+    suspend fun consumeSkips(profileId: String, subject: Subject? = null)
 
-    /** Room runs selection and consumption in one transaction. */
-    suspend fun openSession(profileId: String, today: LocalDate, at: Instant): ReviewOpening? {
-        val selection = selectReview(pool(profileId, today), today)
+    /**
+     * Room runs selection and consumption in one transaction.
+     * [subject]: an English-only session ("Ôn Tiếng Anh", §19) picks only that subject and consumes only
+     * its skips. A Math skip waits for the next normal session. Null = all subjects, as before.
+     */
+    suspend fun openSession(
+        profileId: String,
+        today: LocalDate,
+        at: Instant,
+        subject: Subject? = null,
+    ): ReviewOpening? {
+        val selection = selectReview(pool(profileId, today).only(subject), today)
         if (selection.entries.isEmpty() && !selection.availability.allSkipped) return null
-        if (selection.hasSkips) consumeSkips(profileId)
+        if (selection.hasSkips) consumeSkips(profileId, subject)
         val sessionId = if (selection.entries.isEmpty()) null else startSession(profileId, at)
         return ReviewOpening(sessionId, selection.entries)
     }
@@ -460,9 +484,12 @@ sealed interface ReviewStep {
 
     /**
      * Ask the question. Input: voice (SpeechInput), typing, or "Mình chưa nhớ".
+     * A choice card (`{chon:}`, §19) shows option buttons instead of voice and typing.
      * Second try: [hint] is the item hint and [message] is the grader's message (null after "Mình chưa nhớ").
+     * [wrongChoice]: the option the child tapped on the first try of a choice card. The screen greys it out.
      */
-    data class Ask(val itemId: String, val hint: String?, val message: String?) : ReviewStep
+    data class Ask(val itemId: String, val hint: String?, val message: String?, val wrongChoice: String? = null) :
+        ReviewStep
 
     /** "Mình nghe được: …": the child checks the speech text before grading (same rule as M1). */
     data class Heard(val itemId: String, val text: String) : ReviewStep
@@ -528,6 +555,13 @@ interface ReviewActions {
 
     /** A typed answer. No Heard step: the child typed it. Blank text is ignored. */
     fun onTyped(text: String)
+
+    /**
+     * A tap on an option of a choice card (§19). Source CHOICE, graded on the tablet, never by the AI.
+     * Right → CORRECT. Wrong → the hint and a second try (the option is greyed out), then the answer.
+     * A tap on the greyed option does nothing.
+     */
+    fun onChoice(option: String)
 
     /** "Mình chưa nhớ": first time → Ask with the hint; second time → Feedback SHOWN_ANSWER. No AI call. */
     fun onDontKnow()

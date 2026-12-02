@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.dong.homeworkbuddy.core.ai.HomeworkAi
 import com.dong.homeworkbuddy.core.ai.ImagePreparer
+import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
 import com.dong.homeworkbuddy.core.common.ErrorReporter
@@ -191,13 +192,15 @@ class AppContainer(private val context: Context) {
         clock = clock,
     )
 
-    fun reviewViewModel(profileId: String) = ReviewViewModel(
+    /** [subject]: only that subject ("Ôn Tiếng Anh", CONTRACT.md §19). Null = all subjects. */
+    fun reviewViewModel(profileId: String, subject: Subject? = null) = ReviewViewModel(
         profileId = profileId,
         repo = lessonRepository,
         ai = homeworkAi,
         help = helpRequester,
         clock = clock,
         streak = streakSource,
+        subject = subject,
     )
 
     fun checkFlowViewModel(profileId: String) = CheckFlowViewModel(

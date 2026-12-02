@@ -1,6 +1,6 @@
 // previewReviewQueue (the web "Ôn hôm nay" tab): due cards, then bonus cards (CONTRACT.md §18).
-// The bonus cases are the same examples as ReviewSchedulerTest on the tablet.
-import { bonusSlots, isBonusCandidate, type PreviewCandidate, previewReviewQueue } from "../../src/shared/review-preview";
+// The bonus cases and the English order cases are the same examples as ReviewSchedulerTest on the tablet.
+import { bonusSlots, isBonusCandidate, type PreviewCandidate, previewReviewQueue, sessionLevel } from "../../src/shared/review-preview";
 
 const TODAY = 20_500;
 
@@ -11,6 +11,7 @@ function due(id: string, over: Partial<PreviewCandidate> = {}): PreviewCandidate
     lessonTitle: "Bài 1",
     subject: "TOAN",
     question: `Câu ${id}`,
+    answer: `Đáp án ${id}`,
     dueDate: null,
     lastResultCorrect: null,
     createdOrder: 0,
@@ -120,5 +121,81 @@ describe("due cards (CONTRACT.md §17)", () => {
       ["new", 2, false],
       ["other", 3, false],
     ]);
+  });
+});
+
+describe("easy cards first (CONTRACT.md §19)", () => {
+  // One English card per level (same examples as english-level.test.ts and the tablet test).
+  const L1 = { question: "{chon:Monday|Sunday|Friday} Em nghe được từ nào? {nghe:Monday}", answer: "Monday" };
+  const L2 = { question: "{en:Monday} nghĩa là gì?", answer: "thứ Hai" };
+  const L3 = { question: "\"Thứ Hai\" tiếng Anh là từ gì?", answer: "Monday" };
+  const L4 = { question: "Sắp xếp thành câu: {en:time / it / What / is}", answer: "What time is it" };
+  const en = (id: string, level: { question: string; answer: string }, over: Partial<PreviewCandidate> = {}) =>
+    due(id, { subject: "TIENG_ANH", ...level, ...over });
+
+  it("sessionLevel: English → englishLevel, other subjects → 0", () => {
+    expect([L1, L2, L3, L4].map((l) => sessionLevel({ subject: "TIENG_ANH", ...l }))).toEqual([1, 2, 3, 4]);
+    expect(sessionLevel({ subject: "TOAN", ...L1 })).toBe(0);
+    expect(sessionLevel({ subject: "TIENG_VIET", ...L4 })).toBe(0);
+  });
+
+  it("the picked English due cards are sorted by level", () => {
+    const queue = previewReviewQueue([en("a", L4), en("b", L1), en("c", L3), en("d", L2)], TODAY);
+    expect(rows(queue)).toEqual([
+      ["b", 1, false],
+      ["d", 2, false],
+      ["c", 3, false],
+      ["a", 4, false],
+    ]);
+  });
+
+  it("other subjects keep their order (stable sort, level 0 first)", () => {
+    const queue = previewReviewQueue([due("a"), en("b", L3), due("c"), en("d", L1), due("e")], TODAY);
+    expect(rows(queue)).toEqual([
+      ["a", 1, false],
+      ["c", 2, false],
+      ["e", 3, false],
+      ["d", 4, false],
+      ["b", 5, false],
+    ]);
+    // Same level: the order of the due rules stays (here: id).
+    const same = previewReviewQueue([en("x", L2), en("y", L2), en("w", L2)], TODAY);
+    expect(rows(same).map(([id]) => id)).toEqual(["w", "x", "y"]);
+  });
+
+  it("which cards are picked does not change: a 6th easy card stays without a position", () => {
+    const queue = previewReviewQueue([en("a", L4), en("b", L4), en("c", L4), en("d", L4), en("e", L4), en("f", L1)], TODAY);
+    expect(rows(queue)).toEqual([
+      ["a", 1, false],
+      ["b", 2, false],
+      ["c", 3, false],
+      ["d", 4, false],
+      ["e", 5, false],
+      ["f", null, false],
+    ]);
+  });
+
+  it("a skipped card keeps its place; the picked cards are sorted around it", () => {
+    const skipped = en("b", L1, { queue: { itemId: "b", retired: false, skipRevision: 1, skippedRevision: 0 } });
+    const queue = previewReviewQueue([en("a", L4), skipped, en("c", L2)], TODAY);
+    expect(rows(queue)).toEqual([
+      ["c", 1, false],
+      ["b", null, false],
+      ["a", 2, false],
+    ]);
+  });
+
+  it("bonus cards stay after the sorted due cards", () => {
+    const queue = previewReviewQueue([en("a", L4), en("b", L1), retired("z")], TODAY);
+    expect(rows(queue)).toEqual([
+      ["b", 1, false],
+      ["a", 2, false],
+      ["z", 3, true],
+    ]);
+  });
+
+  it("the web answer never has the answer field", () => {
+    const queue = previewReviewQueue([en("a", L4), retired("z")], TODAY);
+    for (const item of queue.items) expect(item).not.toHaveProperty("answer");
   });
 });

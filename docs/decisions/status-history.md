@@ -4,6 +4,14 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 
 ## 2026-12-02
 
+- English review for the grade 4 exam (CONTRACT §19, plan `docs/plans/plan-english.md`) is built and
+  committed on main. Not deployed, not on the real tablet.
+  - Checked: 543 unit tests, 42 Room instrumented tests (temp AVD), 891 server tests, lint 0 errors.
+  - Emulator with mock Claude and local Worker: add an English lesson (3 photos), approve it, "Ôn Tiếng Anh"
+    card, markup, choice cards, local grading (no AI call for exact, `*` and choice answers).
+  - Not checked: real Claude on the English prompts (no real key on the Mac), the en-US voice and mic
+    (the emulator has neither).
+
 - Review variants, 3-day schedule and bonus cards (`0a8be09`, CONTRACT §18) are in production.
   - Neon: migration 0004 applied (5 migrations). Backfill: 37 items `ever_wrong`, 31 items
     `retired_by_parent`. All 102 items kept.

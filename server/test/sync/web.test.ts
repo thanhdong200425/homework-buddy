@@ -267,6 +267,33 @@ describe("the child's next review queue", () => {
   });
 });
 
+describe("the child's next review queue: English easy first (CONTRACT §19)", () => {
+  it("sorts the picked English cards by level and never sends the answer", async () => {
+    const source = { srcInstall: "test-install", srcSeq: 100 };
+    await db.insert(s.lessons).values({
+      id: "en-lesson", profileId: "p1", subject: "TIENG_ANH", title: "Unit 5",
+      status: "READY", createdAt: NOW, sourceText: "", extracted: true, ...source,
+    });
+    const [sample] = await db.select().from(s.reviewItems).where(eq(s.reviewItems.id, "ri-1"));
+    if (!sample) throw new Error("Missing review item");
+    // ri-1 (the Math card) is not due today, so only the English cards are listed.
+    await db.update(s.reviewItems).set({ dueDate: "2026-11-20" }).where(eq(s.reviewItems.id, sample.id));
+    const en = (id: string, createdOrder: number, question: string, answer: string) =>
+      ({ ...sample, id, lessonId: "en-lesson", createdOrder, question, answer });
+    await db.insert(s.reviewItems).values([
+      en("en-4", 1, "Sắp xếp thành câu: {en:time / it / What / is}", "What time is it"),
+      en("en-2", 2, "{en:Monday} nghĩa là gì?", "thứ Hai"),
+      en("en-1", 3, "{chon:Monday|Sunday|Friday} Em nghe được từ nào? {nghe:Monday}", "Monday"),
+    ]);
+    const reply = await web(new Date("2026-11-11T17:30:00Z"))
+      .request("/api/web/kids/p1/review-queue", { method: "GET" }, env, fakeCtx().ctx);
+    expect(reply.status).toBe(200);
+    const raw = await reply.json() as { items: Record<string, unknown>[] };
+    expect(raw.items.map(({ id, nextPosition }) => [id, nextPosition])).toEqual([["en-1", 1], ["en-2", 2], ["en-4", 3]]);
+    for (const item of raw.items) expect(item).not.toHaveProperty("answer");
+  });
+});
+
 describe("lessons", () => {
   it("skips once, allows a later skip, syncs to an upgraded tablet, and retires without losing history", async () => {
     const tablet = mountForTest(syncRoutes, "/api/device", { db, device: DEVICE, now: () => NOW });

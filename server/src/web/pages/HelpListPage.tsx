@@ -6,7 +6,7 @@ import { Link, useSearchParams } from "react-router";
 import { api } from "../api";
 import type { HelpStatusFilter } from "../api";
 import type { HelpSummary } from "../../shared/web-api";
-import { formatWhen, reasonText, typeText } from "../format";
+import { formatWhen, reasonText, stripMarkup, typeText } from "../format";
 import { useFlash, useLoad } from "../hooks";
 import { Banner, Empty, LoadView, PageTitle, Tabs } from "../ui";
 
@@ -61,7 +61,7 @@ export function helpTarget(request: { questionLabel: string | null; questionType
 
 /** The question of a REVIEW_EXPLAIN request, for a list row or a page title. */
 export function reviewQuestionText(review: HelpValue["review"]): string {
-  return review?.question ?? "(không còn câu này trên máy chủ)";
+  return review?.question != null ? stripMarkup(review.question) : "(không còn câu này trên máy chủ)";
 }
 
 function HelpRow({ request }: { request: HelpValue }) {

@@ -692,6 +692,51 @@ class RoomLessonRepositoryTest {
         assertEquals(ReviewAvailability(1), repo.availability(KID2, today))
     }
 
+    // ---------- English-only session (server/CONTRACT.md §19) ----------
+
+    @Test
+    fun consumeSkipsOfEnglish_leavesMathRowsUnchanged() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "math", subject = Subject.TOAN)
+        readyLesson(KID2, at("08:06:00Z"), "english", subject = Subject.TIENG_ANH)
+        readyLesson(KID4, at("08:07:00Z"), "other child", subject = Subject.TIENG_ANH)
+        val ids = (repo.entries(KID2) + repo.entries(KID4)).associate { it.item.question to it.item.id }
+        ids.values.forEach { db.reviewItemDao().applyQueue(it, false, 1, 0) }
+
+        repo.consumeSkips(KID2, Subject.TIENG_ANH)
+
+        val dao = db.reviewItemDao()
+        assertEquals(1, requireNotNull(dao.byId(ids.getValue("english"))).skippedRevision)
+        assertEquals(0, requireNotNull(dao.byId(ids.getValue("math"))).skippedRevision)
+        assertEquals(0, requireNotNull(dao.byId(ids.getValue("other child"))).skippedRevision)
+
+        // Null = every pending skip of the child, as before.
+        repo.consumeSkips(KID2, null)
+        assertEquals(1, requireNotNull(dao.byId(ids.getValue("math"))).skippedRevision)
+        assertEquals(0, requireNotNull(dao.byId(ids.getValue("other child"))).skippedRevision)
+    }
+
+    @Test
+    fun openSessionWithEnglish_picksOnlyEnglishCards_andKeepsTheMathSkip() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "math", "math skipped", subject = Subject.TOAN)
+        readyLesson(KID2, at("08:06:00Z"), "english", "english skipped", subject = Subject.TIENG_ANH)
+        val today = LocalDate.of(2026, 11, 11)
+        val ids = repo.entries(KID2).associate { it.item.question to it.item.id }
+        db.reviewItemDao().applyQueue(ids.getValue("math skipped"), false, 1, 0)
+        db.reviewItemDao().applyQueue(ids.getValue("english skipped"), false, 1, 0)
+
+        assertEquals(ReviewAvailability(1), repo.availability(KID2, today, Subject.TIENG_ANH))
+        val opened = requireNotNull(repo.openSession(KID2, today, at("08:10:00Z"), Subject.TIENG_ANH))
+
+        assertEquals(listOf("english"), opened.entries.map { it.item.question })
+        val dao = db.reviewItemDao()
+        assertEquals(1, requireNotNull(dao.byId(ids.getValue("english skipped"))).skippedRevision)
+        assertEquals(0, requireNotNull(dao.byId(ids.getValue("math skipped"))).skippedRevision)
+        // The next normal session still skips the Math card once.
+        val normal = requireNotNull(repo.openSession(KID2, today, at("08:20:00Z")))
+        assertEquals(listOf("math", "english", "english skipped"), normal.entries.map { it.item.question })
+        assertEquals(1, requireNotNull(dao.byId(ids.getValue("math skipped"))).skippedRevision)
+    }
+
     // ---------- Variants and bonus cards (server/CONTRACT.md §18) ----------
 
     @Test
@@ -963,13 +1008,18 @@ class RoomLessonRepositoryTest {
     }
 
     /** A lesson that the parent approved right after it was sent. */
-    private suspend fun readyLesson(profileId: String, submittedAt: Instant, vararg questions: String): Lesson {
+    private suspend fun readyLesson(
+        profileId: String,
+        submittedAt: Instant,
+        vararg questions: String,
+        subject: Subject = Subject.TIENG_VIET,
+    ): Lesson {
         val lesson = pendingLesson(profileId, submittedAt, *questions)
         assertTrue(
             repo.approve(
                 lesson.id,
                 "Bài đã duyệt",
-                Subject.TIENG_VIET,
+                subject,
                 questions.map { itemDraft(it) },
                 submittedAt.plusSeconds(60),
             ),

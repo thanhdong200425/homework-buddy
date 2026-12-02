@@ -22,6 +22,7 @@ import {
   originText,
   photoLabels,
   reasonText,
+  stripMarkup,
   subjectLabel,
   typeText,
   verdictText,
@@ -517,12 +518,12 @@ function ReviewHelpBody({
               {shown === null ? (
                 <span className="muted">{reviewQuestionText(null)}</span>
               ) : (
-                <span className="pre-wrap">{shown.question}</span>
+                <span className="pre-wrap">{stripMarkup(shown.question)}</span>
               )}
             </Info>
             {variant !== null && item !== null && (
               <Info label="Câu gốc">
-                <span className="pre-wrap">{item.question}</span>
+                <span className="pre-wrap">{stripMarkup(item.question)}</span>
               </Info>
             )}
             {item !== null && (
@@ -537,9 +538,9 @@ function ReviewHelpBody({
             {shown !== null && (
               <>
                 <Info label="Đáp án">
-                  <span className="pre-wrap">{shown.answer}</span>
+                  <span className="pre-wrap">{stripMarkup(shown.answer)}</span>
                 </Info>
-                {shown.hint.trim() !== "" && <Info label="Gợi ý">{shown.hint}</Info>}
+                {shown.hint.trim() !== "" && <Info label="Gợi ý">{stripMarkup(shown.hint)}</Info>}
               </>
             )}
           </dl>
@@ -583,7 +584,7 @@ function ReviewAnswerList({ answers }: { answers: readonly ReviewAnswer[] }) {
               {answer.source === "DONT_KNOW" ? "(em chưa biết)" : answer.answer.trim() === "" ? "(trống)" : answer.answer}
             </span>
           </div>
-          {answer.note.trim() !== "" && <span className="attempt-note">{answer.note}</span>}
+          {answer.note.trim() !== "" && <span className="attempt-note">{stripMarkup(answer.note)}</span>}
           <span className="attempt-meta">
             {answerSourceText(answer.source)} · {formatTimeDate(answer.at)}
           </span>

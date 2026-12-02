@@ -56,18 +56,30 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dong.homeworkbuddy.core.ai.ReviewOrigin
 import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppError
+import com.dong.homeworkbuddy.core.text.SpeechPart
+import com.dong.homeworkbuddy.core.text.SpokenLang
+import com.dong.homeworkbuddy.core.text.TextPart
+import com.dong.homeworkbuddy.core.text.answerLang
+import com.dong.homeworkbuddy.core.text.choiceOptions
+import com.dong.homeworkbuddy.core.text.parseSpoken
+import com.dong.homeworkbuddy.core.text.speechParts
 import com.dong.homeworkbuddy.feature.character.Mood
 import com.dong.homeworkbuddy.feature.character.StreakCelebration
 import com.dong.homeworkbuddy.feature.character.moodFor
@@ -75,6 +87,7 @@ import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.check.friendlyError
 import com.dong.homeworkbuddy.ui.CornerOwl
 import com.dong.homeworkbuddy.ui.CornerOwlBox
+import com.dong.homeworkbuddy.ui.ENGLISH_TAG
 import com.dong.homeworkbuddy.ui.KidCountCard
 import com.dong.homeworkbuddy.ui.KidMessageCard
 import com.dong.homeworkbuddy.ui.KidTone
@@ -84,6 +97,7 @@ import com.dong.homeworkbuddy.ui.SilentSpeaker
 import com.dong.homeworkbuddy.ui.SpeakButton
 import com.dong.homeworkbuddy.ui.Speaker
 import com.dong.homeworkbuddy.ui.SummaryOwl
+import com.dong.homeworkbuddy.ui.VIETNAMESE_TAG
 import com.dong.homeworkbuddy.ui.VoiceInput
 import com.dong.homeworkbuddy.ui.VoiceUi
 import com.dong.homeworkbuddy.ui.keyboardOpen
@@ -95,6 +109,7 @@ import com.dong.homeworkbuddy.ui.theme.KidButton
 import com.dong.homeworkbuddy.ui.theme.KidButtonStyle
 import com.dong.homeworkbuddy.ui.theme.KidSize
 import com.dong.homeworkbuddy.ui.theme.TABLET_PREVIEW
+import kotlin.random.Random
 
 private const val NOTHING_DUE_TEXT = "Lượt này chưa có câu cần ôn."
 private const val NOT_GRADED_TEXT = "Câu này mình chưa chấm được. Em xem đáp án nhé."
@@ -121,7 +136,10 @@ private const val MAX_TYPED_LENGTH = 300
 @Composable
 fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, onExit: () -> Unit, modifier: Modifier = Modifier) {
     val speaker = rememberSpeaker()
-    val voice = rememberVoiceInput(onFinal = actions::onHeard)
+    // English cards with an English answer listen in en-US (§19). A new language makes a new recognizer,
+    // and the old one is cancelled and released (rememberVoiceInput is keyed on the language).
+    val card = state.entries.firstOrNull { it.item.id == state.step.itemId() }
+    val voice = rememberVoiceInput(language = micLanguage(card), onFinal = actions::onHeard)
     // Only the Ask step listens. Any other step closes the microphone.
     val asking = state.step is ReviewStep.Ask
     LaunchedEffect(asking) {
@@ -132,6 +150,15 @@ fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, onExit: () -> Uni
     LaunchedEffect(itemId) { voice.dismissMessage() }
     ReviewContent(state, actions, onExit, speaker, voice, modifier)
 }
+
+/** The mic language of a card: en-US for an English lesson card with an English answer, else vi-VN. */
+private fun micLanguage(entry: ReviewEntry?): String {
+    val englishAnswer = entry != null && entry.isEnglish && answerLang(entry.shown.answer) == SpokenLang.EN
+    return if (englishAnswer) ENGLISH_TAG else VIETNAMESE_TAG
+}
+
+/** English lesson cards use the markup (§19). Other subjects never call the parser. */
+private val ReviewEntry.isEnglish: Boolean get() = subject == Subject.TIENG_ANH
 
 private fun ReviewStep.itemId(): String? = when (this) {
     is ReviewStep.Ask -> itemId
@@ -201,6 +228,12 @@ private fun CardStep(
         else -> lastAsk
     }
     val isLast = state.index >= state.entries.lastIndex
+    val english = entry.isEnglish
+    // A choice card (§19): option buttons instead of the mic and typing. Shuffled once per card: the seed is
+    // the item id, so the order stays the same on every recomposition and after a process restart.
+    val choices = remember(itemId, entry.shown.question) {
+        if (english) choiceOptions(parseSpoken(entry.shown.question))?.shuffled(Random(itemId.hashCode())) else null
+    }
 
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         ProgressHeader(position = state.index + 1, total = state.entries.size, entry = entry)
@@ -214,9 +247,9 @@ private fun CardStep(
                     if (entry.bonus) NoteCard(BONUS_TEXT, speaker)
                     val closedBook = entry.item.origin == ReviewOrigin.SIMILAR || entry.variant != null
                     if (step is ReviewStep.Ask && closedBook) NoteCard(CLOSED_BOOK_TEXT, speaker)
-                    QuestionCard(entry.shown.question, speaker)
+                    QuestionCard(entry.shown.question, english, speaker)
                     if (ask != null && (ask.hint != null || ask.message != null)) {
-                        HintCard(hint = ask.hint, message = ask.message, speaker = speaker)
+                        HintCard(hint = ask.hint, message = ask.message, english = english, speaker = speaker)
                     }
                     // Under the question, not in the right column: there the feedback, the answer and
                     // "Câu tiếp theo" already fill the height, and a new card pushed the button off the screen.
@@ -234,7 +267,15 @@ private fun CardStep(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 when (step) {
-                    is ReviewStep.Ask -> if (voice.ui.listening) {
+                    is ReviewStep.Ask -> if (choices != null) {
+                        ChoicePanel(
+                            options = choices,
+                            wrongChoice = step.wrongChoice,
+                            busy = state.busy,
+                            onChoice = actions::onChoice,
+                            onDontKnow = actions::onDontKnow,
+                        )
+                    } else if (voice.ui.listening) {
                         ListeningPanel(voice.ui.partial, onStop = voice::stop)
                     } else {
                         AskPanel(
@@ -242,6 +283,7 @@ private fun CardStep(
                             typing = typing || (!voice.ui.available && !voice.ui.checking),
                             typed = typed,
                             busy = state.busy,
+                            english = english,
                             speaker = speaker,
                             onTypedChange = { typed = it.take(MAX_TYPED_LENGTH) },
                             onOpenTyping = { typing = true },
@@ -260,6 +302,7 @@ private fun CardStep(
                     is ReviewStep.Heard -> HeardPanel(
                         text = step.text,
                         busy = state.busy,
+                        english = english,
                         speaker = speaker,
                         onConfirm = actions::onConfirmHeard,
                         onSpeakAgain = {
@@ -321,8 +364,13 @@ private fun ProgressHeader(position: Int, total: Int, entry: ReviewEntry) {
     }
 }
 
+/**
+ * The question. An English lesson card (§19) shows the markup: `{en:}` in another color, one "🎧 Nghe" button
+ * per `{nghe:}`, and 🔊 reads each part in its language. Other subjects: plain text, as before.
+ */
 @Composable
-private fun QuestionCard(question: String, speaker: Speaker) {
+private fun QuestionCard(question: String, english: Boolean, speaker: Speaker) {
+    val parts = remember(question, english) { if (english) parseSpoken(question) else null }
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -334,14 +382,97 @@ private fun QuestionCard(question: String, speaker: Speaker) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Text(
-                question,
-                style = MaterialTheme.typography.headlineLarge,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            SpeakButton(question, speaker)
+            if (parts == null) {
+                Text(
+                    question,
+                    style = MaterialTheme.typography.headlineLarge,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                SpeakButton(question, speaker)
+            } else {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        markupText(parts),
+                        style = MaterialTheme.typography.headlineLarge,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    val listens = parts.filterIsInstance<TextPart.Listen>()
+                    listens.forEachIndexed { index, listen ->
+                        KidButton(
+                            text = if (listens.size == 1) "🎧 Nghe" else "🎧 Nghe ${index + 1}",
+                            onClick = { speaker.speak(listOf(SpeechPart(listen.text, SpokenLang.EN))) },
+                            style = KidButtonStyle.Secondary,
+                        )
+                    }
+                }
+                SpeakButton(speechParts(parts), speaker)
+            }
         }
     }
+}
+
+/**
+ * English text with `{en:}` parts in the primary color and bold. Listen and Choice parts are not shown.
+ * Spaces follow displayText(): one space where a hidden part was, no double spaces, trimmed.
+ */
+@Composable
+private fun markupText(parts: List<TextPart>): AnnotatedString {
+    val color = MaterialTheme.colorScheme.primary
+    return remember(parts, color) {
+        val englishStyle = SpanStyle(color = color, fontWeight = FontWeight.Bold)
+        var lastSpace = true
+        buildAnnotatedString {
+            fun add(raw: String, style: SpanStyle?) {
+                val text = StringBuilder()
+                raw.forEach { c ->
+                    when {
+                        c == ' ' || c == '\t' -> if (!lastSpace) text.append(' ')
+                        c == '\n' -> text.append('\n')
+                        else -> text.append(c)
+                    }
+                    lastSpace = c == ' ' || c == '\t' || c == '\n'
+                }
+                if (style == null) append(text.toString()) else withStyle(style) { append(text.toString()) }
+            }
+            parts.forEach { part ->
+                when (part) {
+                    is TextPart.Plain -> add(part.text, null)
+                    is TextPart.English -> add(part.text, englishStyle)
+                    is TextPart.Listen, is TextPart.Choice -> add(" ", null)
+                }
+            }
+        }.trimmed()
+    }
+}
+
+/** Trims spaces at the start and the end, and keeps the styles. */
+private fun AnnotatedString.trimmed(): AnnotatedString {
+    val start = text.indexOfFirst { !it.isWhitespace() }
+    if (start < 0) return AnnotatedString("")
+    val end = text.indexOfLast { !it.isWhitespace() } + 1
+    return subSequence(start, end)
+}
+
+/** Text that may hold markup (hint, grader message): rendered for English cards, plain for others. */
+@Composable
+private fun MaybeMarkupText(
+    text: String,
+    english: Boolean,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
+) {
+    if (english) {
+        Text(markupText(parseSpoken(text)), style = style, textAlign = textAlign, modifier = modifier)
+    } else {
+        Text(text, style = style, textAlign = textAlign, modifier = modifier)
+    }
+}
+
+/** The 🔊 button for text that may hold markup: each part in its language for English cards. */
+@Composable
+private fun MaybeMarkupSpeakButton(text: String, english: Boolean, speaker: Speaker) {
+    if (english) SpeakButton(speechParts(parseSpoken(text)), speaker) else SpeakButton(text, speaker)
 }
 
 /**
@@ -368,7 +499,7 @@ private fun NoteCard(text: String, speaker: Speaker) {
 
 /** Second try: the grader's message (if any) and the hint from the lesson. */
 @Composable
-private fun HintCard(hint: String?, message: String?, speaker: Speaker) {
+private fun HintCard(hint: String?, message: String?, english: Boolean, speaker: Speaker) {
     val lines = listOfNotNull(message?.takeIf { it.isNotBlank() }, hint?.takeIf { it.isNotBlank() })
     if (lines.isEmpty()) return
     Card(
@@ -383,9 +514,9 @@ private fun HintCard(hint: String?, message: String?, speaker: Speaker) {
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("💡 Gợi ý", style = MaterialTheme.typography.titleMedium)
-                lines.forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                lines.forEach { MaybeMarkupText(it, english, MaterialTheme.typography.bodyLarge) }
             }
-            SpeakButton(lines.joinToString(". "), speaker)
+            MaybeMarkupSpeakButton(lines.joinToString(". "), english, speaker)
         }
     }
 }
@@ -398,6 +529,7 @@ private fun AskPanel(
     typing: Boolean,
     typed: String,
     busy: Boolean,
+    english: Boolean,
     speaker: Speaker,
     onTypedChange: (String) -> Unit,
     onOpenTyping: () -> Unit,
@@ -414,6 +546,7 @@ private fun AskPanel(
             enabled = !busy,
             // Open the keyboard only when the child asked for it, not on every question.
             autoFocus = voice.ui.available,
+            english = english,
         )
         KidButton(
             text = "Gửi",
@@ -441,6 +574,42 @@ private fun AskPanel(
             enabled = !busy,
             icon = Icons.Filled.Keyboard,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    KidButton(
+        text = "Mình chưa nhớ",
+        onClick = onDontKnow,
+        style = KidButtonStyle.Secondary,
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/**
+ * A choice card (§19): 2–4 big option buttons and "Mình chưa nhớ". No mic and no typing.
+ * On the second try the wrong option is greyed out (disabled).
+ */
+@Composable
+private fun ChoicePanel(
+    options: List<String>,
+    wrongChoice: String?,
+    busy: Boolean,
+    onChoice: (String) -> Unit,
+    onDontKnow: () -> Unit,
+) {
+    Text(
+        "Em chọn một đáp án nhé:",
+        style = MaterialTheme.typography.titleLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    options.forEach { option ->
+        KidButton(
+            text = option,
+            onClick = { onChoice(option) },
+            style = KidButtonStyle.Outlined,
+            enabled = !busy && option != wrongChoice,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
         )
     }
     KidButton(
@@ -485,6 +654,7 @@ private fun TypingField(
     onSend: () -> Unit,
     enabled: Boolean,
     autoFocus: Boolean,
+    english: Boolean,
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(autoFocus) {
@@ -496,10 +666,16 @@ private fun TypingField(
         enabled = enabled,
         textStyle = MaterialTheme.typography.headlineSmall,
         placeholder = { Text("Em gõ câu trả lời ở đây", style = MaterialTheme.typography.titleMedium) },
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.Sentences,
-            imeAction = ImeAction.Send,
-        ),
+        // English (§19): no capital letter and no autocorrect. Why: autocorrect would hide spelling mistakes.
+        keyboardOptions = if (english) {
+            KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Send,
+            )
+        } else {
+            KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send)
+        },
         keyboardActions = KeyboardActions(onSend = { onSend() }),
         minLines = 2,
         maxLines = 4,
@@ -553,6 +729,7 @@ private fun ListeningPanel(partial: String, onStop: () -> Unit) {
 private fun HeardPanel(
     text: String,
     busy: Boolean,
+    english: Boolean,
     speaker: Speaker,
     onConfirm: () -> Unit,
     onSpeakAgain: () -> Unit,
@@ -576,7 +753,7 @@ private fun HeardPanel(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(text, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-            SpeakButton(text, speaker)
+            AnswerSpeakButton(text, english, speaker)
         }
     }
     KidButton(
@@ -680,17 +857,18 @@ private fun FeedbackPanel(
         ) {
             Text(look.emoji, fontSize = 72.sp)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
+                MaybeMarkupText(
                     text,
-                    style = MaterialTheme.typography.headlineSmall,
+                    entry.isEnglish,
+                    MaterialTheme.typography.headlineSmall,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f),
                 )
-                SpeakButton(text, speaker)
+                MaybeMarkupSpeakButton(text, entry.isEnglish, speaker)
             }
         }
     }
-    if (look.showAnswer) AnswerCard(entry.shown.answer, entry.shown.sourceQuote, speaker)
+    if (look.showAnswer) AnswerCard(entry.shown.answer, entry.shown.sourceQuote, entry.isEnglish, speaker)
     KidButton(
         text = if (isLast) "Xem kết quả" else "Câu tiếp theo",
         onClick = onNext,
@@ -720,7 +898,9 @@ private fun ExplainArea(requested: Boolean, busy: Boolean, speaker: Speaker, onA
 
 /** The right answer and the sentence from the lesson that supports it. */
 @Composable
-private fun AnswerCard(answer: String, quote: String, speaker: Speaker) {
+private fun AnswerCard(answer: String, quote: String, english: Boolean, speaker: Speaker) {
+    // English (§19): alternatives "a|b" show as "a / b", and the `*` of a personal answer as "___".
+    val shown = if (english) answer.split('|').joinToString(" / ") { it.trim().replace("*", "___") } else answer
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -730,12 +910,14 @@ private fun AnswerCard(answer: String, quote: String, speaker: Speaker) {
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(
-                    "Đáp án: $answer",
+                    "Đáp án: $shown",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                SpeakButton(answer, speaker)
+                // Only the first alternative is read, without the `*`.
+                val spoken = if (english) answer.substringBefore('|').replace("*", " ").trim() else answer
+                AnswerSpeakButton(spoken, english, speaker)
             }
             if (quote.isNotBlank()) {
                 Text(
@@ -746,6 +928,16 @@ private fun AnswerCard(answer: String, quote: String, speaker: Speaker) {
                 )
             }
         }
+    }
+}
+
+/** 🔊 for an answer: en-US when it is an English card and the text is English (§19), else Vietnamese. */
+@Composable
+private fun AnswerSpeakButton(text: String, english: Boolean, speaker: Speaker) {
+    if (english && answerLang(text) == SpokenLang.EN) {
+        SpeakButton(listOf(SpeechPart(text, SpokenLang.EN)), speaker)
+    } else {
+        SpeakButton(text, speaker)
     }
 }
 
@@ -809,6 +1001,7 @@ private object PreviewReviewActions : ReviewActions {
     override fun onConfirmHeard() = Unit
     override fun onSpeakAgain() = Unit
     override fun onTyped(text: String) = Unit
+    override fun onChoice(option: String) = Unit
     override fun onDontKnow() = Unit
     override fun onRetryGrade() = Unit
     override fun onSkip() = Unit
@@ -1001,6 +1194,50 @@ private fun AskBonusVariantPreview() = PreviewReview(
             ),
         ),
         step = ReviewStep.Ask("b1", hint = null, message = null),
+    ),
+)
+
+private fun previewEnglish(id: String, question: String, answer: String, hint: String) =
+    previewEntry(id, question, answer, quote = "").let {
+        it.copy(item = it.item.copy(hint = hint), lessonTitle = "Unit 3: My week", subject = Subject.TIENG_ANH)
+    }
+
+/** An English speaking card (§19): `{en:}` in the accent color, a "🎧 Nghe" button, mic in en-US. */
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun AskEnglishPreview() = PreviewReview(
+    PREVIEW_STATE.copy(
+        entries = listOf(
+            previewEnglish(
+                "e1",
+                "🎧 Cô hỏi: {nghe:What time do you get up?} Em trả lời theo mẫu: {en:I get up at ___.}",
+                "I get up at *",
+                "{en:I get up at six o'clock.}",
+            ),
+        ),
+        step = ReviewStep.Ask("e1", hint = null, message = null),
+    ),
+)
+
+/** A choice card on the second try: the wrong option is greyed out, the hint shows. */
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun AskEnglishChoiceSecondTryPreview() = PreviewReview(
+    PREVIEW_STATE.copy(
+        entries = listOf(
+            previewEnglish(
+                "e2",
+                "\"Thứ Hai\" tiếng Anh là gì? {chon:Monday|Tuesday|Sunday}",
+                "Monday",
+                "Từ này bắt đầu bằng chữ {en:M}.",
+            ),
+        ),
+        step = ReviewStep.Ask(
+            "e2",
+            hint = "Từ này bắt đầu bằng chữ {en:M}.",
+            message = "Chưa đúng rồi. Em đọc gợi ý rồi thử lại nhé.",
+            wrongChoice = "Sunday",
+        ),
     ),
 )
 

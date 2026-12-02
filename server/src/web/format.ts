@@ -17,6 +17,7 @@ import type {
   Subject,
   Verdict,
 } from "../shared/api";
+import { parseMarkup } from "../shared/english-level";
 
 export type SubjectValue = z.infer<typeof Subject>;
 export type QuestionTypeValue = z.infer<typeof QuestionType>;
@@ -296,6 +297,8 @@ export function answerSourceText(source: z.infer<typeof AnswerSource>): string {
       return "Em gõ";
     case "DONT_KNOW":
       return "Em bấm chưa biết";
+    case "CHOICE":
+      return "Em bấm chọn";
   }
 }
 
@@ -429,4 +432,29 @@ export function blankValue(item: MathItemValue): string {
 /** True when a math line has a part of text worth showing (not all empty). */
 export function hasMath(item: MathItemValue): boolean {
   return [item.left, item.op, item.right, item.result].some((part) => part.trim() !== "");
+}
+
+// ---------- English markup (CONTRACT.md §19) ----------
+
+/**
+ * Review text without the English markup, for places that show it as plain text.
+ * - {en:x} → x, {nghe:x} → 🎧 x, {chon:a|b} → [a / b].
+ * - A brace that is not valid markup stays as it is.
+ * - The lesson editor does not use this: the parent edits the raw text.
+ */
+export function stripMarkup(text: string): string {
+  return parseMarkup(text)
+    .map((part) => {
+      switch (part.kind) {
+        case "plain":
+          return part.text;
+        case "en":
+          return part.text;
+        case "nghe":
+          return `🎧 ${part.text}`;
+        case "chon":
+          return `[${part.options.join(" / ")}]`;
+      }
+    })
+    .join("");
 }

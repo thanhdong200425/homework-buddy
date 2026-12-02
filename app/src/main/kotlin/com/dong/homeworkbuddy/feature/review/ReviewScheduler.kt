@@ -1,5 +1,7 @@
 package com.dong.homeworkbuddy.feature.review
 
+import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.text.englishLevel
 import java.time.Instant
 import java.time.LocalDate
 
@@ -143,6 +145,7 @@ object ReviewScheduler {
 /**
  * The cards of one opening: due cards (after pending skips) first, then bonus cards, at most
  * [ReviewLimits.MAX_CARDS]. Each card gets its variant here, so it stays fixed for the session.
+ * The due cards of the session are sorted easy → hard by English level (§19).
  */
 internal fun selectReview(pool: ReviewPool, today: LocalDate): ReviewSelection {
     val entries = pool.entries
@@ -164,7 +167,12 @@ internal fun selectReview(pool: ReviewPool, today: LocalDate): ReviewSelection {
         return byId.getValue(card.id).copy(variant = variant, bonus = isBonus)
     }
 
-    val picked = available.map { entryOf(it, isBonus = false) } + bonus.map { entryOf(it, isBonus = true) }
+    // Which cards are picked does not change. Only the due cards that fit in the session are sorted:
+    // easy English cards first (§19), so the first card is a win. sortedBy is stable, so other subjects
+    // (level 0) keep their order. Bonus cards stay after the due cards.
+    val dueEntries = available.take(ReviewLimits.MAX_CARDS).map { entryOf(it, isBonus = false) }
+    val ordered = dueEntries.sortedBy(::easyFirstLevel)
+    val picked = ordered + bonus.map { entryOf(it, isBonus = true) }
     return ReviewSelection(
         availability = ReviewAvailability(
             count = available.size + bonus.size,
@@ -175,6 +183,10 @@ internal fun selectReview(pool: ReviewPool, today: LocalDate): ReviewSelection {
         hasSkips = skips.isNotEmpty(),
     )
 }
+
+/** The English level of the shown question (1 = easiest), or 0 for other subjects. */
+private fun easyFirstLevel(entry: ReviewEntry): Int =
+    if (entry.subject == Subject.TIENG_ANH) englishLevel(entry.shown.question, entry.shown.answer) else 0
 
 internal data class ReviewSelection(
     val availability: ReviewAvailability,

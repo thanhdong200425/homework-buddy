@@ -2,12 +2,16 @@ package com.dong.homeworkbuddy.feature.review
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dong.homeworkbuddy.core.ai.GradeAnswerSource
 import com.dong.homeworkbuddy.core.ai.LessonAi
 import com.dong.homeworkbuddy.core.ai.ReviewGrade
 import com.dong.homeworkbuddy.core.ai.ReviewGradeInput
+import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.ai.Verdict
 import com.dong.homeworkbuddy.core.common.AppError
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.text.choiceOptions
+import com.dong.homeworkbuddy.core.text.parseSpoken
 import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.feature.character.StreakCelebration
 import com.dong.homeworkbuddy.feature.character.StreakSource
@@ -39,6 +43,9 @@ import java.util.concurrent.atomic.AtomicInteger
  *   the session opened, so the second try after the hint asks the same question. A variant is graded with
  *   `similar = true`. A bonus card never changes the schedule: its final outcome only sets bonusDate
  *   (and everWrong when wrong).
+ * - §19 English: [EnglishAnswer] grades first on the tablet. A match (or a `*` item, or a choice tap) needs
+ *   no AI call. Only a mismatch goes to the AI, with `answerSource`. A local verdict makes no ai_call_logs row.
+ * - [subject]: only cards of that subject ("Ôn Tiếng Anh"). Null = all subjects.
  */
 class ReviewViewModel(
     private val profileId: String,
@@ -47,6 +54,7 @@ class ReviewViewModel(
     private val help: HelpRequester,
     private val clock: AppClock,
     private val streak: StreakSource,
+    private val subject: Subject? = null,
 ) : ViewModel(),
     ReviewActions {
     private val _uiState = MutableStateFlow(ReviewUiState())
@@ -77,7 +85,7 @@ class ReviewViewModel(
 
     private suspend fun start() {
         val profile = repo.profile(profileId) ?: return setStep(ReviewStep.NothingDue)
-        val opened = repo.openSession(profileId, clock.today(), clock.now())
+        val opened = repo.openSession(profileId, clock.today(), clock.now(), subject)
         if (opened == null || opened.sessionId == null) {
             _uiState.update { it.copy(profile = profile, step = ReviewStep.NothingDue) }
             return
@@ -113,6 +121,16 @@ class ReviewViewModel(
         val typed = text.trim()
         if (typed.isEmpty()) return@act
         grade(typed, AnswerSource.TYPED)
+    }
+
+    override fun onChoice(option: String) = act {
+        val step = state.step as? ReviewStep.Ask ?: return@act
+        val entry = current() ?: return@act
+        val chosen = option.trim()
+        // The greyed-out option of the second try: the child already tried it.
+        if (chosen.isEmpty() || chosen == step.wrongChoice) return@act
+        val right = isRightChoice(chosen, entry.shown)
+        onGraded(entry, chosen, AnswerSource.CHOICE, if (right) LOCAL_CORRECT else LOCAL_INCORRECT)
     }
 
     override fun onDontKnow() = act {
@@ -177,8 +195,16 @@ class ReviewViewModel(
         val entry = current() ?: return
         val grade = state.profile?.grade ?: return
         lastAnswer = answer to source
-        setStep(ReviewStep.Grading(entry.item.id))
         val shown = entry.shown
+        val english = entry.subject == Subject.TIENG_ANH
+        if (english) {
+            // Local grading first (§19). A `*` item is the child's own answer: it never goes to the AI.
+            if (EnglishAnswer.matches(answer, shown.answer, source)) {
+                return onGraded(entry, answer, source, LOCAL_CORRECT)
+            }
+            if (EnglishAnswer.isPersonal(shown.answer)) return onGraded(entry, answer, source, LOCAL_INCORRECT)
+        }
+        setStep(ReviewStep.Grading(entry.item.id))
         val input = ReviewGradeInput(
             grade = grade,
             subject = entry.subject,
@@ -190,6 +216,8 @@ class ReviewViewModel(
             sourceQuote = shown.sourceQuote,
             answer = answer,
             similar = entry.gradesAsSimilar,
+            // Only English sends it: other subjects send the same request as before.
+            answerSource = if (english) source.forGrader() else null,
         )
         when (val result = ai.gradeReview(input)) {
             is AppResult.Error -> {
@@ -220,7 +248,11 @@ class ReviewViewModel(
             Verdict.INCORRECT -> if (misses == 0) {
                 misses = 1
                 val message = graded.messageForKid.ifBlank { TRY_AGAIN }
-                showAsk(ReviewStep.Ask(entry.item.id, hint = hintOf(entry), message = message))
+                // A wrong option stays on screen, greyed out, for the second try.
+                val wrongChoice = answer.takeIf { source == AnswerSource.CHOICE }
+                showAsk(
+                    ReviewStep.Ask(entry.item.id, hint = hintOf(entry), message = message, wrongChoice = wrongChoice),
+                )
             } else {
                 finish(entry, CardOutcome.SHOWN_ANSWER, SHOWN_ANSWER_TEXT)
             }
@@ -330,6 +362,12 @@ class ReviewViewModel(
         )
     }
 
+    private fun AnswerSource.forGrader(): GradeAnswerSource? = when (this) {
+        AnswerSource.VOICE -> GradeAnswerSource.VOICE
+        AnswerSource.TYPED -> GradeAnswerSource.TYPED
+        AnswerSource.DONT_KNOW, AnswerSource.CHOICE -> null
+    }
+
     private fun showAsk(step: ReviewStep.Ask) {
         ask = step
         setStep(step)
@@ -374,7 +412,26 @@ class ReviewViewModel(
 
     private fun updateBusy() = _uiState.update { it.copy(busy = pending.get() > 0) }
 
+    /**
+     * A choice tap is right when it is the option that equals the expected answer exactly (after trim).
+     * Why: options can differ only in capital letters or an apostrophe ("monday" / "Monday").
+     * Only when no option equals the answer exactly (a small format difference from the AI) the
+     * normalized match decides.
+     */
+    private fun isRightChoice(chosen: String, shown: ShownQuestion): Boolean {
+        val expected = shown.answer.trim()
+        val options = choiceOptions(parseSpoken(shown.question)).orEmpty()
+        if (options.any { it == expected }) return chosen == expected
+        return EnglishAnswer.matches(chosen, expected, AnswerSource.CHOICE)
+    }
+
     private companion object {
+        /** A local match (§19). Short praise, like the grader's. */
+        val LOCAL_CORRECT = ReviewGrade(Verdict.CORRECT, "Đúng rồi! Em giỏi lắm.", "")
+
+        /** A local mismatch (§19). No message: the screen shows TRY_AGAIN and the hint. */
+        val LOCAL_INCORRECT = ReviewGrade(Verdict.INCORRECT, "", "")
+
         const val SAFETY_PREFIX = "AN TOÀN:"
         const val PRAISE = "Đúng rồi! Em nhớ bài giỏi lắm."
         const val TRY_AGAIN = "Chưa đúng rồi. Em đọc gợi ý rồi thử lại nhé."

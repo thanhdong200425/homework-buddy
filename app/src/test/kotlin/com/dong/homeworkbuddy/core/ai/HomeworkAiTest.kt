@@ -322,6 +322,17 @@ class HomeworkAiTest {
         assertEquals(JsonPrimitive(true), backend.requests.single().body["similar"])
     }
 
+    @Test
+    fun gradeReviewOfAnEnglishAnswerSendsTheAnswerSource() = runTest {
+        backend.enqueue("""{"verdict":"INCORRECT","messageForKid":"Gần đúng rồi.","cannotGradeReason":""}""")
+
+        ai.gradeReview(reviewInput().copy(subject = Subject.TIENG_ANH, answerSource = GradeAnswerSource.TYPED))
+
+        val body = backend.requests.single().body
+        assertEquals(JsonPrimitive("TYPED"), body["answerSource"])
+        assertEquals(JsonPrimitive("TIENG_ANH"), body["subject"])
+    }
+
     // ---------- AI log ----------
 
     @Test

@@ -409,4 +409,71 @@ class ReviewSchedulerTest {
         assertEquals(ReviewAvailability(count = 0), noVariant.availability)
         assertTrue(noVariant.entries.isEmpty())
     }
+
+    // ---------- Easy cards first (§19) ----------
+
+    private fun englishOf(card: ReviewCard, question: String, answer: String): ReviewEntry {
+        val base = entryOf(card)
+        return base.copy(item = base.item.copy(question = question, answer = answer), subject = Subject.TIENG_ANH)
+    }
+
+    @Test
+    fun selectReview_sortsEnglishDueCardsEasyFirst() {
+        // available() order: new cards by created order: s4, w3, m2, c1.
+        val entries = listOf(
+            englishOf(card("s4", createdOrder = 1), "Sắp xếp: {en:time / it / What / is}", "What time is it"),
+            englishOf(card("w3", createdOrder = 2), "\"Thứ Hai\" tiếng Anh là từ gì?", "Monday"),
+            englishOf(card("m2", createdOrder = 3), "{en:Monday} nghĩa là gì?", "thứ Hai"),
+            englishOf(card("c1", createdOrder = 4), "{chon:Monday|Sunday} Em nghe được từ nào?", "Monday"),
+        )
+
+        val selection = selectReview(ReviewPool(entries), today)
+
+        assertEquals(listOf("c1", "m2", "w3", "s4"), selection.entries.map { it.item.id })
+        assertEquals(ReviewAvailability(count = 4), selection.availability)
+    }
+
+    @Test
+    fun selectReview_sameLevelAndOtherSubjectsKeepTheirOrder() {
+        val entries = listOf(
+            entryOf(card("math-1", createdOrder = 1)),
+            englishOf(card("en-word-a", createdOrder = 2), "Viết: {nghe:cat}", "cat"),
+            entryOf(card("math-2", createdOrder = 3)),
+            englishOf(card("en-word-b", createdOrder = 4), "Viết: {nghe:dog}", "dog"),
+        )
+
+        val selection = selectReview(ReviewPool(entries), today)
+
+        // Math has level 0, so it stays first, in its own order. Equal English levels keep their order.
+        assertEquals(listOf("math-1", "math-2", "en-word-a", "en-word-b"), selection.entries.map { it.item.id })
+    }
+
+    @Test
+    fun selectReview_sortingDoesNotChangeWhichCardsArePicked() {
+        // 6 due English cards: the 6th one (the easiest) must not move into the session.
+        val sentences = (1..5).map {
+            englishOf(card("s$it", createdOrder = it.toLong()), "Sắp xếp câu $it", "What time is it")
+        }
+        val choice = englishOf(card("c6", createdOrder = 6), "{chon:on|in}", "on")
+
+        val selection = selectReview(ReviewPool(sentences + choice), today)
+
+        assertEquals(listOf("s1", "s2", "s3", "s4", "s5"), selection.entries.map { it.item.id })
+        assertEquals(6, selection.availability.count)
+    }
+
+    @Test
+    fun selectReview_bonusCardsStayAfterTheSortedDueCards() {
+        val sentenceCard = card("en-sentence", box = 2, dueDate = today, lastResultCorrect = true)
+        val choiceCard = card("en-choice", box = 2, dueDate = today, lastResultCorrect = true, createdOrder = 1)
+        val due = englishOf(sentenceCard, "Dịch câu", "I am fine thanks")
+        val easy = englishOf(choiceCard, "{chon:a|b}", "a")
+        val bonus = entryOf(retired("r1"))
+        val variants = mapOf("r1" to listOf(variant("v1", 1, "r1")))
+
+        val selection = selectReview(ReviewPool(listOf(due, easy, bonus), variants), today)
+
+        assertEquals(listOf("en-choice", "en-sentence", "r1"), selection.entries.map { it.item.id })
+        assertEquals(listOf(false, false, true), selection.entries.map { it.bonus })
+    }
 }

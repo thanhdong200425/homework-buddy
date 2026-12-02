@@ -206,6 +206,8 @@ webRoutes.get("/kids/:profileId/review-queue", async (c) => {
       .groupBy(lessons.id, lessons.title, lessons.subject)
       .orderBy(asc(lessons.title), asc(lessons.id)),
   ]);
+  // reviewItemDto keeps the answer: previewReviewQueue needs it for the English order (CONTRACT.md §19)
+  // and leaves it out of the web answer.
   const candidates = [
     ...dueRows.map((r) => ({ ...r, hasReadyVariant: false })),
     ...bonusRows.map((r) => ({ ...r, hasReadyVariant: true })),

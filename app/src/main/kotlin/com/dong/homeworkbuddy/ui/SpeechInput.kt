@@ -61,8 +61,9 @@ import kotlin.coroutines.resume
 
 private const val TAG = "SpeechInput"
 
-/** The language for the child's answers. */
-private const val LANGUAGE_TAG = "vi-VN"
+/** The default language for the child's answers. English cards use [ENGLISH_TAG] (CONTRACT.md §19). */
+const val VIETNAMESE_TAG = "vi-VN"
+const val ENGLISH_TAG = "en-US"
 
 /** How long the on-device check may take. A service that never answers counts as "no model". */
 private const val CHECK_TIMEOUT_MS = 3_000L
@@ -149,8 +150,8 @@ sealed interface ModelDownload {
 }
 
 /**
- * Android SpeechRecognizer for Vietnamese ("vi-VN"), as the user chose:
- * 1. The on-device recognizer when the tablet has the Vietnamese model (checked on Android 13+).
+ * Android SpeechRecognizer for [language] ("vi-VN" by default, "en-US" for English cards), as the user chose:
+ * 1. The on-device recognizer when the tablet has the model of that language (checked on Android 13+).
  * 2. Otherwise the normal recognizer (online, Google).
  * 3. Otherwise none: the child types.
  * - Android 12 (API 31–32) has an on-device recognizer, but it cannot tell which languages it has.
@@ -158,7 +159,7 @@ sealed interface ModelDownload {
  * - SpeechRecognizer must be used on the main thread. Every call here switches to it.
  * - One recognizer per [listen]. It is destroyed when the flow ends or is cancelled.
  */
-class SpeechInput(context: Context) {
+class SpeechInput(context: Context, private val language: String = VIETNAMESE_TAG) {
     private val context = context.applicationContext
     private val mainExecutor = ContextCompat.getMainExecutor(this.context)
 
@@ -222,9 +223,9 @@ class SpeechInput(context: Context) {
             }
             return when {
                 support == null -> OnDeviceModel.UNAVAILABLE
-                support.installedOnDeviceLanguages.any(::isVietnamese) -> OnDeviceModel.INSTALLED
-                support.pendingOnDeviceLanguages.any(::isVietnamese) -> OnDeviceModel.PENDING
-                support.supportedOnDeviceLanguages.any(::isVietnamese) -> OnDeviceModel.DOWNLOADABLE
+                support.installedOnDeviceLanguages.any(::matchesLanguage) -> OnDeviceModel.INSTALLED
+                support.pendingOnDeviceLanguages.any(::matchesLanguage) -> OnDeviceModel.PENDING
+                support.supportedOnDeviceLanguages.any(::matchesLanguage) -> OnDeviceModel.DOWNLOADABLE
                 else -> OnDeviceModel.UNAVAILABLE
             }
         } finally {
@@ -289,11 +290,11 @@ class SpeechInput(context: Context) {
     }
 
     /**
-     * Parent mode: asks the on-device service to download the Vietnamese model (Android 13+).
+     * Parent mode: asks the on-device service to download the model of [language] (Android 13+).
      * The service may show its own dialog first. [onUpdate] runs on the main thread.
      */
     @MainThread
-    fun downloadVietnameseModel(onUpdate: (ModelDownload) -> Unit) {
+    fun downloadModel(onUpdate: (ModelDownload) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             onUpdate(ModelDownload.Failed(SpeechRecognizer.ERROR_CLIENT))
             return
@@ -368,15 +369,17 @@ class SpeechInput(context: Context) {
 
     private fun recognizerIntent(mode: SpeechMode): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, LANGUAGE_TAG)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
         if (mode == SpeechMode.ON_DEVICE) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
     }
-}
 
-private fun isVietnamese(tag: String): Boolean = Locale.forLanguageTag(tag).language == "vi"
+    /** Same language code ("vi", "en"). The region can differ: "en-GB" counts for "en-US". */
+    private fun matchesLanguage(tag: String): Boolean =
+        Locale.forLanguageTag(tag).language == Locale.forLanguageTag(language).language
+}
 
 private fun firstText(bundle: Bundle?): String? =
     bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
@@ -464,19 +467,22 @@ class PreviewVoiceInput(override val ui: VoiceUi) : VoiceInput {
  * Voice input for this screen. [onFinal] gets the confirmed-to-be-heard text (not blank).
  * - Checks the mode once when the screen opens. The child never sees which mode is used.
  * - Listening stops when the app goes to the background, and the recognizer is destroyed with the screen.
+ * - [language]: "vi-VN" or "en-US" (English cards, §19). A new language makes a new controller. The old one
+ *   is released (its listening is cancelled) by the DisposableEffect below, and the mode is checked again.
  */
 @Composable
-fun rememberVoiceInput(onFinal: (String) -> Unit): VoiceInput {
+fun rememberVoiceInput(language: String = VIETNAMESE_TAG, onFinal: (String) -> Unit): VoiceInput {
     if (LocalInspectionMode.current) return remember { PreviewVoiceInput(VoiceUi(available = true)) }
     val context = LocalContext.current
     val currentOnFinal by rememberUpdatedState(onFinal)
     val scope = rememberCoroutineScope()
-    val controller = remember {
+    val controller = remember(language) {
         VoiceController(
-            speech = SpeechInput(context),
+            speech = SpeechInput(context, language),
             scope = scope,
             onFinal = { currentOnFinal(it) },
             hasPermission = { hasMicPermission(context) },
+            languageName = languageName(language),
         )
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -491,6 +497,10 @@ fun rememberVoiceInput(onFinal: (String) -> Unit): VoiceInput {
     return controller
 }
 
+/** "tiếng Anh" for English, else "tiếng Việt". Used in the "cannot hear" text. */
+private fun languageName(language: String): String =
+    if (Locale.forLanguageTag(language).language == "en") "tiếng Anh" else "tiếng Việt"
+
 private fun hasMicPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -500,6 +510,7 @@ private class VoiceController(
     private val scope: CoroutineScope,
     private val onFinal: (String) -> Unit,
     private val hasPermission: () -> Boolean,
+    private val languageName: String,
 ) : VoiceInput {
     var requestPermission: () -> Unit = {}
 
@@ -602,7 +613,7 @@ private class VoiceController(
                 message = speechErrorText(SpeechError.OTHER)
             } else {
                 mode = SpeechMode.NONE
-                message = "Mình chưa nghe được tiếng Việt. Em gõ câu trả lời nhé."
+                message = "Mình chưa nghe được $languageName. Em gõ câu trả lời nhé."
             }
 
             SpeechError.NO_PERMISSION -> {
@@ -675,7 +686,7 @@ fun SpeechStatusCard(modifier: Modifier = Modifier) {
         note = note,
         onDownload = {
             note = "Đang gửi yêu cầu tải…"
-            speech.downloadVietnameseModel { update ->
+            speech.downloadModel { update ->
                 note = downloadText(update)
                 if (update is ModelDownload.Done || update is ModelDownload.Scheduled) checks++
             }

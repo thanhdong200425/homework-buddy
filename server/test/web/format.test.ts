@@ -11,6 +11,7 @@ import {
   originText,
   photoLabels,
   reasonText,
+  stripMarkup,
   vnDay,
 } from "../../src/web/format";
 
@@ -56,5 +57,25 @@ describe("format helpers", () => {
   it("writes the math line like the tablet", () => {
     expect(mathLine({ left: "27", op: "+", right: "18", result: "45", blank: "RESULT" }, "ARITHMETIC")).toBe("27 + 18 = 45");
     expect(mathLine({ left: "45", op: ">", right: "38", result: "", blank: "OP" }, "COMPARE")).toBe("45 > 38");
+  });
+});
+
+describe("stripMarkup (CONTRACT §19)", () => {
+  it("shows the markup as plain text", () => {
+    expect(stripMarkup("{en:Monday} nghĩa là gì?")).toBe("Monday nghĩa là gì?");
+    expect(stripMarkup("Em nghe được từ nào? {nghe:Monday} {chon:Monday|Sunday|Friday}")).toBe(
+      "Em nghe được từ nào? 🎧 Monday [Monday / Sunday / Friday]",
+    );
+    expect(stripMarkup("Chọn từ đúng: {en:I play football ___ Sundays.} {chon:on|in|at}")).toBe(
+      "Chọn từ đúng: I play football ___ Sundays. [on / in / at]",
+    );
+  });
+
+  it("leaves text without markup and broken braces unchanged", () => {
+    expect(stripMarkup("25 + 13 = ?")).toBe("25 + 13 = ?");
+    expect(stripMarkup("")).toBe("");
+    expect(stripMarkup("{en:abc")).toBe("{en:abc");
+    expect(stripMarkup("{chon:on} và {chon:a|b|c|d|e}")).toBe("{chon:on} và {chon:a|b|c|d|e}");
+    expect(stripMarkup("Tập hợp {1, 2, 3}")).toBe("Tập hợp {1, 2, 3}");
   });
 });

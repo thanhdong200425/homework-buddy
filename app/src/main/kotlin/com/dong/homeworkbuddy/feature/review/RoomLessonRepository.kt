@@ -339,10 +339,17 @@ class RoomLessonRepository(
         return id
     }
 
-    override suspend fun consumeSkips(profileId: String) = itemDao.consumeSkips(profileId)
+    /** [subject] null = every pending skip of the child (§17). Else only that subject's items (§19). */
+    override suspend fun consumeSkips(profileId: String, subject: Subject?) {
+        if (subject == null) itemDao.consumeSkips(profileId) else itemDao.consumeSkips(profileId, subject)
+    }
 
-    override suspend fun openSession(profileId: String, today: LocalDate, at: Instant): ReviewOpening? =
-        db.withWriteTransaction { super<ReviewRepository>.openSession(profileId, today, at) }
+    override suspend fun openSession(
+        profileId: String,
+        today: LocalDate,
+        at: Instant,
+        subject: Subject?,
+    ): ReviewOpening? = db.withWriteTransaction { super<ReviewRepository>.openSession(profileId, today, at, subject) }
 
     /**
      * A missing session or item changes nothing (see ReviewAttemptDao.insertIfLinksExist).
