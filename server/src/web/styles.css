@@ -1133,6 +1133,16 @@ select:disabled {
   margin-bottom: 8px;
 }
 
+.review-queue-note {
+  margin-bottom: 12px;
+}
+
+.review-queue-question {
+  margin-bottom: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Lesson editor ---------- */
 
 .item-card {

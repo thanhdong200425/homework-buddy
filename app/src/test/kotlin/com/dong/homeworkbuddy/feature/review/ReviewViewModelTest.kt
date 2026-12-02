@@ -92,6 +92,16 @@ class ReviewViewModelTest {
     }
 
     @Test
+    fun allSkippedShowsTheSameEmptyStateAndConsumesTheSkip() = runTest {
+        val due = entry("a")
+        val vm = newViewModel(due.copy(item = due.item.copy(skipNext = true)))
+
+        assertEquals(ReviewStep.NothingDue, vm.step)
+        assertTrue(repo.sessions.isEmpty())
+        assertFalse(repo.entryList.single().item.skipNext)
+    }
+
+    @Test
     fun loadErrorShowsNothingDue() = runTest {
         repo.entriesError = IllegalStateException("database is locked")
 

@@ -16,6 +16,7 @@ import {
   GoogleLoginRequest,
   HelpDetail,
   HelpList,
+  KidReviewQueue,
   KidRewards,
   LessonDetail,
   LessonList,
@@ -263,6 +264,7 @@ export const api = {
     return get(`/api/web/kids/${seg(profileId)}/sessions?${query}`, SessionList);
   },
   stats: (profileId: string, weeks = 8) => get(`/api/web/kids/${seg(profileId)}/stats?weeks=${weeks}`, Stats),
+  kidReviewQueue: (profileId: string) => get(`/api/web/kids/${seg(profileId)}/review-queue`, KidReviewQueue),
   checkSession: (id: string) => get(`/api/web/check-sessions/${seg(id)}`, CheckSessionDetail),
   reviewSession: (id: string) => get(`/api/web/review-sessions/${seg(id)}`, ReviewSessionDetail),
 

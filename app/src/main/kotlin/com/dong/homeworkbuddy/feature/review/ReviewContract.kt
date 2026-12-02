@@ -348,11 +348,8 @@ enum class CardOutcome {
 sealed interface ReviewStep {
     data object Loading : ReviewStep
 
-    /** No new or due card today: "Hôm nay em ôn xong rồi!". No session row is made. */
+    /** No cards for this opening. No session row is made. */
     data object NothingDue : ReviewStep
-
-    /** Every available card was skipped for this opening. */
-    data object AllSkipped : ReviewStep
 
     /**
      * Ask the question. Input: voice (SpeechInput), typing, or "Mình chưa nhớ".

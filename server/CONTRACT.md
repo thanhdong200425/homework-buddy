@@ -602,6 +602,12 @@ Agreed with the user on 2026-11-13. This section wins over the older sections wh
   (also skips of items that are not due in that session), and its selection and consumption
   are atomic. If every eligible item is skipped, the opening consumes the skips without earning a
   completed session. Opening another session can select the previously skipped items.
+- The child's “Ôn hôm nay” tab reads `GET /api/web/kids/:profileId/review-queue`. The endpoint
+  returns all active new or due items from READY lessons as of today in Vietnam. It uses the tablet's
+  ordering (wrong, new, other due; date and created order within each group; id breaks ties).
+  `nextPosition` marks up to 5 items for the next session, excluding pending skips. The preview uses
+  the last synchronized schedules. Tablet sessions already open keep their original questions.
+  The tablet uses its usual empty review screen if all selected items were skipped.
 - The tablet schedules first-try correct answers after 3 and then 7 days. The completed review at
   the 7-day interval retires the card on either result. Earlier misses return to box 1, due tomorrow.
   A grading failure leaves scheduling to a later attempt. Existing box 3 cards have their final

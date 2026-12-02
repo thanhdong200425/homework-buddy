@@ -8,6 +8,7 @@ import {
   DeviceList,
   HelpDetail,
   HelpList,
+  KidReviewQueue,
   LessonDetail,
   LessonList,
   Overview,
@@ -134,8 +135,8 @@ async function seed() {
   ]);
 }
 
-function web() {
-  return mountForTest(webRoutes, "/api/web", { db, session: { email: "owner@example.com" }, now: () => NOW });
+function web(now = NOW) {
+  return mountForTest(webRoutes, "/api/web", { db, session: { email: "owner@example.com" }, now: () => now });
 }
 
 async function call(path: string, init: RequestInit = { method: "GET" }) {
@@ -211,11 +212,58 @@ describe("web GET routes answer the web-api.ts shapes", () => {
     for (const path of ["/lessons?status=DRAFT", "/help?status=x", "/kids/p1/stats?weeks=0", "/kids/p1/sessions?limit=500", "/kids/p1/sessions?before=nope", "/ai-usage?days=abc", "/app-events?limit=0"]) {
       expect((await call(path)).status, path).toBe(400);
     }
-    for (const path of ["/kids/nobody/stats", "/kids/nobody/sessions", "/check-sessions/x", "/review-sessions/x", "/lessons/x", "/help/x"]) {
+    for (const path of ["/kids/nobody/stats", "/kids/nobody/sessions", "/kids/nobody/review-queue", "/check-sessions/x", "/review-sessions/x", "/lessons/x", "/help/x"]) {
       const res = await call(path);
       expect(res.status, path).toBe(404);
       expect(ErrorBody.parse(await res.json()).code).toBe("NOT_FOUND");
     }
+  });
+});
+
+describe("the child's next review queue", () => {
+  it("shows all due cards as of Vietnam midnight and fills the next session after a skip", async () => {
+    const source = { srcInstall: "test-install", srcSeq: 100 };
+    await db.insert(s.profiles).values({ id: "p2", nickname: "An", grade: 4, ...source });
+    await db.insert(s.lessons).values({
+      id: "other-lesson", profileId: "p2", subject: "TOAN", title: "Bài khác",
+      status: "READY", createdAt: NOW, sourceText: "", extracted: true, ...source,
+    });
+    const [sample] = await db.select().from(s.reviewItems).where(eq(s.reviewItems.id, "ri-1"));
+    if (!sample) throw new Error("Missing review item");
+    await db.update(s.reviewItems).set({ dueDate: "2026-11-12", lastResultCorrect: true }).where(eq(s.reviewItems.id, sample.id));
+    await db.insert(s.reviewItems).values([
+      { ...sample, id: "w-today", dueDate: "2026-11-12", lastResultCorrect: false },
+      { ...sample, id: "w-old", dueDate: "2026-11-11", lastResultCorrect: false },
+      { ...sample, id: "new-b", createdOrder: 1 },
+      { ...sample, id: "new-a", createdOrder: 1 },
+      { ...sample, id: "new-c", createdOrder: 2 },
+      { ...sample, id: "future", dueDate: "2026-11-13", lastResultCorrect: false },
+      { ...sample, id: "retired", retired: true },
+      { ...sample, id: "pending-lesson", lessonId: "l1" },
+      { ...sample, id: "other-child", lessonId: "other-lesson", profileId: "p2" },
+    ]);
+    const preview = async () => {
+      const reply = await web(new Date("2026-11-11T17:30:00Z"))
+        .request("/api/web/kids/p1/review-queue", { method: "GET" }, env, fakeCtx().ctx);
+      expect(reply.status).toBe(200);
+      return KidReviewQueue.parse(await reply.json()).items;
+    };
+    const showPositions = (items: Awaited<ReturnType<typeof preview>>) => items.map(({ id, nextPosition }) => [id, nextPosition]);
+    expect(showPositions(await preview())).toEqual([
+      ["w-old", 1], ["w-today", 2], ["new-a", 3], ["new-b", 4], ["new-c", 5], ["ri-1", null],
+    ]);
+    const skip = await call("/lessons/l2/review-items/w-old", jsonInit("POST", { decisionId: uuid(91), action: "SKIP_NEXT" }));
+    expect(skip.status).toBe(200);
+    const afterSkip = await preview();
+    expect(showPositions(afterSkip)).toEqual([
+      ["w-old", null], ["w-today", 1], ["new-a", 2], ["new-b", 3], ["new-c", 4], ["ri-1", 5],
+    ]);
+    expect(afterSkip[0]?.queue).toMatchObject({ skipRevision: 1, skippedRevision: 0 });
+    const retire = await call("/lessons/l2/review-items/new-b", jsonInit("POST", { decisionId: uuid(92), action: "RETIRE" }));
+    expect(retire.status).toBe(200);
+    expect(showPositions(await preview())).toEqual([
+      ["w-old", null], ["w-today", 1], ["new-a", 2], ["new-c", 3], ["ri-1", 4],
+    ]);
   });
 });
 

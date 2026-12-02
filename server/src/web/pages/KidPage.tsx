@@ -1,6 +1,4 @@
-// /kids/:id: one child, with three tabs: "Lịch sử" (sessions, paged), "Thống kê" (charts) and
-// "Phần thưởng" (rewards). The tab is in the address (?tab=stats, ?tab=rewards), so the back button
-// and a reload keep it. The Telegram message for a used reward links to ?tab=rewards.
+// /kids/:id: one child's review queue, history, stats, and rewards. The selected tab is in the URL.
 
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
@@ -11,22 +9,24 @@ import type { SessionSummary } from "../../shared/web-api";
 import { formatDuration, formatWhen } from "../format";
 import { useLoad } from "../hooks";
 import { Chip, Empty, ErrorBox, Loading, LoadView, PageTitle, Tabs } from "../ui";
+import { KidReviewQueue } from "./KidReviewQueue";
 import { KidRewards } from "./KidRewards";
 
 // The charts library is big, so the stats tab is loaded only when it opens.
 const KidStats = lazy(() => import("./KidStats").then((module) => ({ default: module.KidStats })));
 
 type SessionValue = z.infer<typeof SessionSummary>;
-type TabKey = "history" | "stats" | "rewards";
+type TabKey = "history" | "review" | "stats" | "rewards";
 
 const TABS = [
   { key: "history", label: "Lịch sử" },
+  { key: "review", label: "Ôn hôm nay" },
   { key: "stats", label: "Thống kê" },
   { key: "rewards", label: "Phần thưởng" },
 ] as const;
 
 function tabOf(value: string | null): TabKey {
-  return value === "stats" || value === "rewards" ? value : "history";
+  return value === "review" || value === "stats" || value === "rewards" ? value : "history";
 }
 
 export function KidPage() {
@@ -51,6 +51,7 @@ export function KidPage() {
       />
       <div role="tabpanel">
         {tab === "history" && <KidHistory key={id} profileId={id} />}
+        {tab === "review" && <KidReviewQueue key={id} profileId={id} />}
         {tab === "stats" && (
           <Suspense fallback={<Loading />}>
             <KidStats key={id} profileId={id} />

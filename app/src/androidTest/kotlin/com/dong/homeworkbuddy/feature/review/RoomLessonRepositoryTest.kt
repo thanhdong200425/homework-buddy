@@ -654,6 +654,23 @@ class RoomLessonRepositoryTest {
     }
 
     @Test
+    fun queueEditsKeepTheOpenSessionAndFillTheNextSessionFromWaitingCards() = runTest {
+        readyLesson(KID2, at("08:05:00Z"), "a", "b", "c", "d", "e", "f", "g")
+        val today = LocalDate.of(2026, 11, 11)
+        val opened = requireNotNull(repo.openSession(KID2, today, at("08:10:00Z")))
+        val (skipped, retired) = opened.entries.map { it.item.id }
+
+        db.reviewItemDao().applyQueue(skipped, false, 1, 0)
+        db.reviewItemDao().applyQueue(retired, true, 0, 0)
+
+        assertEquals(listOf("a", "b", "c", "d", "e"), opened.entries.map { it.item.question })
+        val next = requireNotNull(repo.openSession(KID2, today, at("08:20:00Z")))
+        assertEquals(listOf("c", "d", "e", "f", "g"), next.entries.map { it.item.question })
+        val later = requireNotNull(repo.openSession(KID2, today, at("08:30:00Z")))
+        assertEquals(listOf("a", "c", "d", "e", "f"), later.entries.map { it.item.question })
+    }
+
+    @Test
     fun allSkippedOpeningConsumesTheRequestWithoutCreatingASession() = runTest {
         readyLesson(KID2, at("08:05:00Z"), "only")
         val today = LocalDate.of(2026, 11, 11)

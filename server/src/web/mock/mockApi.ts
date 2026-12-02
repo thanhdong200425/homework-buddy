@@ -12,6 +12,7 @@
 
 import type { z } from "zod";
 import type { Change, ChangeEntry, DecisionAnswer, DecisionItem, QuestionPatch } from "../../shared/api";
+import { previewReviewQueue } from "../../shared/review-preview";
 import type { HelpSummary, KidCard, LessonSummary, RewardDto, WebSimilarAnswer } from "../../shared/web-api";
 import { WebGenerateReviewRequest, WebManageReviewRequest } from "../../shared/web-api";
 import { vnDay, vnToday } from "../format";
@@ -183,6 +184,20 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
       if (match) {
         const stats = db.stats[decodeURIComponent(match[1] ?? "")];
         return stats ? json(200, stats) : fail(404, "NOT_FOUND", "No such profile");
+      }
+      match = /^\/api\/web\/kids\/([^/]+)\/review-queue$/.exec(path);
+      if (match) {
+        const profileId = decodeURIComponent(match[1] ?? "");
+        if (!db.profiles.some((p) => p.id === profileId)) return fail(404, "NOT_FOUND", "No such profile");
+        const candidates = Object.values(db.lessons)
+          .filter(({ lesson }) => lesson.status === "READY" && lesson.profileId === profileId)
+          .flatMap(({ lesson, items }) => items.map((item) => ({
+            ...item,
+            lessonTitle: lesson.title,
+            subject: lesson.subject,
+          })));
+        const today = Date.parse(`${vnToday()}T00:00:00Z`) / 86_400_000;
+        return json(200, previewReviewQueue(candidates, today));
       }
       match = /^\/api\/web\/kids\/([^/]+)\/rewards$/.exec(path);
       if (match) {

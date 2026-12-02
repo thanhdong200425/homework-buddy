@@ -96,7 +96,7 @@ import com.dong.homeworkbuddy.ui.theme.KidButtonStyle
 import com.dong.homeworkbuddy.ui.theme.KidSize
 import com.dong.homeworkbuddy.ui.theme.TABLET_PREVIEW
 
-private const val NOTHING_DUE_TEXT = "Hôm nay em ôn xong rồi!"
+private const val NOTHING_DUE_TEXT = "Lượt này chưa có câu cần ôn."
 private const val NOT_GRADED_TEXT = "Câu này mình chưa chấm được. Em xem đáp án nhé."
 
 /** Above the question of a SIMILAR card: the child answers without the book (server/CONTRACT.md §16.1). */
@@ -136,7 +136,7 @@ private fun ReviewStep.itemId(): String? = when (this) {
     is ReviewStep.Grading -> itemId
     is ReviewStep.GradeFailed -> itemId
     is ReviewStep.Feedback -> itemId
-    ReviewStep.Loading, ReviewStep.NothingDue, ReviewStep.AllSkipped, is ReviewStep.Summary -> null
+    ReviewStep.Loading, ReviewStep.NothingDue, is ReviewStep.Summary -> null
 }
 
 /** The screen without the real microphone, so previews can show every voice state. */
@@ -156,10 +156,6 @@ private fun ReviewContent(
             ReviewStep.Loading -> CornerOwlBox(mood) { KidWaiting("Em chờ mình một chút nhé…") }
 
             ReviewStep.NothingDue -> CornerOwlBox(mood) { NothingDueStep(speaker, onExit) }
-
-            ReviewStep.AllSkipped -> CornerOwlBox(mood) {
-                NothingDueStep(speaker, onExit, "Anh/chị đã bỏ qua các câu của lượt này.")
-            }
 
             is ReviewStep.Summary -> SummaryStep(step.summary, mood, state.celebration, speaker, onExit)
 
@@ -285,7 +281,7 @@ private fun CardStep(
                     )
 
                     // Not card steps: ReviewContent shows them.
-                    ReviewStep.Loading, ReviewStep.NothingDue, ReviewStep.AllSkipped, is ReviewStep.Summary -> Unit
+                    ReviewStep.Loading, ReviewStep.NothingDue, is ReviewStep.Summary -> Unit
                 }
             }
         }
@@ -747,7 +743,7 @@ private fun AnswerCard(answer: String, quote: String, speaker: Speaker) {
 // ---------- End of the session ----------
 
 @Composable
-private fun NothingDueStep(speaker: Speaker, onExit: () -> Unit, message: String = NOTHING_DUE_TEXT) {
+private fun NothingDueStep(speaker: Speaker, onExit: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(KidSize.ScreenPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -755,8 +751,8 @@ private fun NothingDueStep(speaker: Speaker, onExit: () -> Unit, message: String
     ) {
         Text("🌟", fontSize = 120.sp)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(message, style = MaterialTheme.typography.displaySmall, textAlign = TextAlign.Center)
-            SpeakButton(message, speaker)
+            Text(NOTHING_DUE_TEXT, style = MaterialTheme.typography.displaySmall, textAlign = TextAlign.Center)
+            SpeakButton(NOTHING_DUE_TEXT, speaker)
         }
         KidButton("Về trang chính", onExit, icon = Icons.Filled.Home)
     }

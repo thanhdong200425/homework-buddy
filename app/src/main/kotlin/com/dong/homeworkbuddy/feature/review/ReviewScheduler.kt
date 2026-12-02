@@ -36,14 +36,14 @@ object ReviewScheduler {
      * 1. Due cards that were wrong last time, oldest due date first.
      * 2. New cards, oldest created order first.
      * 3. Other due cards, oldest due date first.
-     * Equal due dates are sorted by created order.
+     * Equal due dates are sorted by created order. The id breaks ties so the web preview can match.
      */
     fun available(cards: List<ReviewCard>, today: LocalDate): List<ReviewCard> {
         val active = cards.filterNot { it.retired }
-        val byDue = compareBy<ReviewCard>({ it.dueDate }, { it.createdOrder })
+        val byDue = compareBy(ReviewCard::dueDate, ReviewCard::createdOrder, ReviewCard::id)
         val due = active.filter { it.dueDate != null && !it.dueDate.isAfter(today) }
         val wrong = due.filter { it.lastResultCorrect == false }.sortedWith(byDue)
-        val new = active.filter { it.dueDate == null }.sortedBy { it.createdOrder }
+        val new = active.filter { it.dueDate == null }.sortedWith(byDue)
         val other = due.filter { it.lastResultCorrect != false }.sortedWith(byDue)
         return wrong + new + other
     }

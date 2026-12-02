@@ -269,7 +269,6 @@ private fun ReviewCard(availability: ReviewAvailability?, onReview: () -> Unit, 
         title = "Ôn bài",
         note = when {
             count == null -> null
-            allSkipped -> "Anh/chị đã bỏ qua các câu của lượt kế tiếp."
             count == 0 -> NOTHING_DUE_TEXT
             else -> "Hôm nay có $count câu"
         },

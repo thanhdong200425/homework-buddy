@@ -2,10 +2,11 @@
 // profiles, pin, devices, ai usage. Shapes: src/shared/web-api.ts. Auth (/auth/*) and GET /photos/:id
 // belong to server-core. Every write is a decision: applyDecision with source "web".
 // The lesson generation routes save their AI calls and return proposals to the editor.
-import { and, asc, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { type Decision, type ReviewItemDto, Subject } from "../../shared/api";
+import { previewReviewQueue } from "../../shared/review-preview";
 import {
   type AppEventList,
   type CheckSessionDetail,
@@ -60,6 +61,7 @@ import { isReviewExplain } from "../help-kind";
 import { fail } from "../http/errors";
 import { aiUsage, doneDaysByProfile, kidStats, overviewRows, sessionSummaries, vnDay } from "../stats/queries";
 import { currentStreak } from "../stats/streak";
+import { epochDay } from "../sync/bootstrap";
 import { readJson } from "../sync/routes";
 import {
   draftItemsOf,
@@ -138,6 +140,28 @@ webRoutes.get("/kids/:profileId/stats", async (c) => {
   const profileId = c.req.param("profileId");
   if (!(await profileExists(c.var.db, profileId))) return fail(c, "NOT_FOUND", "Unknown profile");
   return c.json(await kidStats(c.var.db, profileId, weeks, c.var.now()));
+});
+
+webRoutes.get("/kids/:profileId/review-queue", async (c) => {
+  const db = c.var.db;
+  const profileId = c.req.param("profileId");
+  if (!(await profileExists(db, profileId))) return fail(c, "NOT_FOUND", "Unknown profile");
+  const today = vnDay(c.var.now());
+  const rows = await db
+    .select({ item: reviewItems, lessonTitle: lessons.title, subject: lessons.subject })
+    .from(reviewItems)
+    .innerJoin(lessons, eq(lessons.id, reviewItems.lessonId))
+    .where(and(
+      eq(reviewItems.profileId, profileId),
+      eq(lessons.status, "READY"),
+      eq(reviewItems.retired, false),
+      or(isNull(reviewItems.dueDate), lte(reviewItems.dueDate, today)),
+    ));
+  return c.json(previewReviewQueue(rows.map(({ item, lessonTitle, subject }) => ({
+    ...reviewItemDto(item),
+    lessonTitle,
+    subject: subject as Out<typeof Subject>,
+  })), epochDay(today)));
 });
 
 webRoutes.get("/check-sessions/:id", async (c) => {
@@ -454,7 +478,7 @@ function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
     sourceQuote: r.sourceQuote,
     origin: r.origin as ReviewItemDto["origin"],
     box: r.box,
-    dueDate: r.dueDate === null ? null : Math.round(Date.parse(`${r.dueDate}T00:00:00Z`) / 86_400_000),
+    dueDate: r.dueDate === null ? null : epochDay(r.dueDate),
     lastResultCorrect: r.lastResultCorrect,
     createdOrder: r.createdOrder,
     similarOf: r.similarOf,

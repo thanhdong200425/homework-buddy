@@ -2,7 +2,7 @@
 // The lesson page parts of CONTRACT.md §17: "Tạo câu" in the editor, and "Bỏ qua" / "Xóa khỏi danh
 // sách ôn" on an approved lesson.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { SKIP_NEXT_LABEL, SKIP_PENDING_LABEL } from "../../src/web/pages/LessonDetailPage";
+import { SKIP_NEXT_LABEL, SKIP_PENDING_LABEL } from "../../src/web/pages/ReviewItemActions";
 import { fakeFetch, json, renderAt, UUID_RE } from "./helpers";
 import type { RecordedCall } from "./helpers";
 

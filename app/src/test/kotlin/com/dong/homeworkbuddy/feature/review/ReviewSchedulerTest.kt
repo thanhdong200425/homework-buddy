@@ -50,6 +50,18 @@ class ReviewSchedulerTest {
     }
 
     @Test
+    fun availableBreaksEqualCreatedOrderTiesById() {
+        val cards = listOf(
+            card("new-b"),
+            card("new-a"),
+            card("due-b", dueDate = today),
+            card("due-a", dueDate = today),
+        )
+
+        assertEquals(listOf("new-a", "new-b", "due-a", "due-b"), ids(ReviewScheduler.available(cards, today)))
+    }
+
+    @Test
     fun availableSkipsFutureCards() {
         val cards = listOf(
             card("wrong-tomorrow", dueDate = today.plusDays(1), lastResultCorrect = false),

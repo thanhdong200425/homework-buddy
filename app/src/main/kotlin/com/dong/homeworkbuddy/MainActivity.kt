@@ -171,7 +171,7 @@ private fun ReviewRoute(container: AppContainer, profileId: String, onExit: () -
     var askExit by remember { mutableStateOf(false) }
     // Nothing to lose while loading, when nothing is due, or after the summary.
     val asks = when (state.step) {
-        ReviewStep.Loading, ReviewStep.NothingDue, ReviewStep.AllSkipped, is ReviewStep.Summary -> false
+        ReviewStep.Loading, ReviewStep.NothingDue, is ReviewStep.Summary -> false
         else -> true
     }
     BackHandler(enabled = asks) { askExit = true }

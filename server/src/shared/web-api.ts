@@ -79,6 +79,21 @@ export const SessionSummary = z.object({
 });
 export const SessionList = z.object({ sessions: z.array(SessionSummary), nextBefore: Iso.nullable() });
 
+/** GET /api/web/kids/:profileId/review-queue — all active new or due items in tablet order. */
+export const KidReviewQueueItem = ReviewItemDto.pick({
+  id: true,
+  lessonId: true,
+  question: true,
+  queue: true,
+}).extend({
+  lessonTitle: z.string(),
+  subject: Subject,
+  /** Position in the next session, or null when waiting or skipped. */
+  nextPosition: z.number().int().positive().nullable(),
+});
+export const KidReviewQueue = z.object({ items: z.array(KidReviewQueueItem) });
+export type KidReviewQueue = z.infer<typeof KidReviewQueue>;
+
 export const PhotoRef = z.object({
   id: z.string(),
   kind: PhotoKind,

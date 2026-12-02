@@ -52,7 +52,7 @@ fun moodFor(state: ReviewUiState): Mood = when (val step = state.step) {
 
     is ReviewStep.Summary -> if (state.celebration != null) Mood.CHEER else Mood.HAPPY
 
-    ReviewStep.NothingDue, ReviewStep.AllSkipped -> Mood.HAPPY
+    ReviewStep.NothingDue -> Mood.HAPPY
 
     ReviewStep.Loading, is ReviewStep.Heard -> Mood.IDLE
 }

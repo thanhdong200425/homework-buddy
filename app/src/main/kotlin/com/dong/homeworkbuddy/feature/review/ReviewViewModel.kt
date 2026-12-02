@@ -75,8 +75,7 @@ class ReviewViewModel(
         val profile = repo.profile(profileId) ?: return setStep(ReviewStep.NothingDue)
         val opened = repo.openSession(profileId, clock.today(), clock.now())
         if (opened == null || opened.sessionId == null) {
-            val step = if (opened == null) ReviewStep.NothingDue else ReviewStep.AllSkipped
-            _uiState.update { it.copy(profile = profile, step = step) }
+            _uiState.update { it.copy(profile = profile, step = ReviewStep.NothingDue) }
             return
         }
         val sessionId = opened.sessionId

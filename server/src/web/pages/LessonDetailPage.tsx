@@ -15,12 +15,13 @@ import type { z } from "zod";
 import { useNavigate, useParams } from "react-router";
 import { api, toApiError } from "../api";
 import type { ApiError } from "../api";
-import type { DecisionItem, ReviewItemDto, ReviewOrigin } from "../../shared/api";
+import type { DecisionItem, ReviewOrigin } from "../../shared/api";
 import type { LessonDetail } from "../../shared/web-api";
 import { MaxReviewPromptLength } from "../../shared/web-api";
 import { decidedByText, formatTimeDate, originText, SUBJECTS, subjectLabel } from "../format";
 import type { SubjectValue } from "../format";
 import { useDecision, useLoad } from "../hooks";
+import { ReviewItemActions } from "./ReviewItemActions";
 import { Banner, Chip, ConfirmDialog, Empty, LoadView, PageTitle, PhotoGrid, Section, decisionErrorText } from "../ui";
 import type { BannerTone } from "../ui";
 import { lessonTitle } from "./LessonsPage";
@@ -647,71 +648,6 @@ function ItemEditor({
         {generating ? "Đang tạo câu tương tự…" : <><span aria-hidden="true">✨</span> Tạo câu tương tự</>}
       </button>
     </article>
-  );
-}
-
-/** Text of the skip button. The skip is for the child's next review session (CONTRACT.md §17). */
-export const SKIP_NEXT_LABEL = "Bỏ qua ở lượt ôn kế tiếp của bé";
-export const SKIP_PENDING_LABEL = "Sẽ bỏ qua ở lượt ôn kế tiếp của bé";
-
-/**
- * "Bỏ qua" and "Xóa khỏi danh sách ôn" for one approved item.
- * @param onStale called when the server changed nothing (applied = false): this page shows an old
- *   state, so the page loads the lesson again.
- */
-function ReviewItemActions({ item, onStale }: { item: ReviewItemDto; onStale: () => void }) {
-  const [queue, setQueue] = useState(item.queue);
-  const [confirmRetire, setConfirmRetire] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const { run, busy } = useDecision();
-  const pending = (queue?.skipRevision ?? 0) > (queue?.skippedRevision ?? 0);
-
-  async function manage(action: "SKIP_NEXT" | "RETIRE") {
-    setError(null);
-    const outcome = await run(action, (decisionId) => api.manageReview(item.lessonId, item.id, { decisionId, action }));
-    if (!outcome) return;
-    if (outcome.kind === "done") {
-      if (!outcome.answer.applied) {
-        setConfirmRetire(false);
-        onStale();
-        return;
-      }
-      const change = outcome.answer.change?.change;
-      if (change?.kind === "REVIEW_ITEM_MANAGED") {
-        setQueue(change.queue);
-        setConfirmRetire(false);
-        return;
-      }
-    }
-    setError(outcome.kind === "failed" ? decisionErrorText(outcome.error) : "Chưa lưu được thay đổi. Anh/chị thử lại nhé.");
-    setConfirmRetire(false);
-  }
-
-  if (queue?.retired) return <p className="muted">Đã ngừng ôn</p>;
-  return (
-    <>
-      {error && <Banner tone="error" onClose={() => setError(null)}>{error}</Banner>}
-      <div className="action-buttons">
-        <button type="button" className="btn btn-small" disabled={busy || pending} onClick={() => void manage("SKIP_NEXT")}>
-          {pending ? SKIP_PENDING_LABEL : SKIP_NEXT_LABEL}
-        </button>
-        <button type="button" className="btn btn-small btn-danger-ghost" disabled={busy} onClick={() => setConfirmRetire(true)}>
-          Xóa khỏi danh sách ôn
-        </button>
-      </div>
-      {confirmRetire && (
-        <ConfirmDialog
-          title="Xóa câu khỏi danh sách ôn?"
-          confirmLabel="Xóa khỏi danh sách ôn"
-          tone="danger"
-          busy={busy}
-          onCancel={() => setConfirmRetire(false)}
-          onConfirm={() => void manage("RETIRE")}
-        >
-          Câu sẽ ngừng xuất hiện trong các lượt ôn mới. Anh/chị vẫn xem được các lần trả lời trong lịch sử.
-        </ConfirmDialog>
-      )}
-    </>
   );
 }
 
