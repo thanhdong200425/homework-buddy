@@ -195,6 +195,8 @@ data class CheckUiState(
     val error: AppError? = null,
     /** M4: set on Summary when this was the child's first finished session today. */
     val celebration: StreakCelebration? = null,
+    /** Why the parent PIN for "App đọc sai bài em" did not work. Null when there is nothing to say. */
+    val pinMessage: String? = null,
 )
 
 sealed interface CheckEvent {
@@ -242,8 +244,20 @@ interface CheckActions {
     fun onOpenFix(questionId: String)
     fun onMoreHint(questionId: String)
 
-    /** A new answer typed on the number pad, for math types. Checked at once by ArithmeticChecker. */
+    /**
+     * A new answer typed on the number pad, for math types. Checked at once by ArithmeticChecker.
+     * When the code cannot check it, AI grades it, so the child always gets an answer.
+     */
     fun onMathFix(questionId: String, answer: String)
+
+    /**
+     * "App đọc sai bài em" on Fix: checks the parent [pin]. When it is right, the INCORRECT question goes back
+     * to Confirm, and its next grading counts as a first grading. Otherwise [CheckUiState.pinMessage] says why.
+     */
+    fun onReopenRead(questionId: String, pin: String)
+
+    /** Hides [CheckUiState.pinMessage] (the PIN box was closed). */
+    fun onDismissPinMessage()
     fun onBackToResults()
 
     /** Ends the session and shows the summary. */

@@ -16,6 +16,7 @@ import com.dong.homeworkbuddy.core.time.AppClock
 import com.dong.homeworkbuddy.feature.character.StreakCelebration
 import com.dong.homeworkbuddy.feature.character.StreakSource
 import com.dong.homeworkbuddy.feature.character.Streaks
+import com.dong.homeworkbuddy.feature.parent.PinCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +49,8 @@ class CheckFlowViewModel(
     private val help: HelpRequester,
     private val clock: AppClock,
     private val streak: StreakSource,
+    /** Checks the parent PIN (PinStore.verify). "App đọc sai bài em" needs it. */
+    private val verifyParentPin: suspend (String) -> PinCheck,
 ) : ViewModel(),
     CheckActions {
     private val _uiState = MutableStateFlow(CheckUiState())
@@ -75,6 +78,12 @@ class CheckFlowViewModel(
      * False when it started on Fix: the child changed the answer, so the read was not wrong.
      */
     private var retakeFixesRead = false
+
+    /**
+     * The question a parent opened again with "App đọc sai bài em" ([onReopenRead]), until it is graded.
+     * Its next grading counts as a first grading (FIRST_TRY when right), not as a fix.
+     */
+    private var regradeAsNewId: String? = null
 
     private val state: CheckUiState get() = _uiState.value
 
@@ -198,8 +207,9 @@ class CheckFlowViewModel(
         val question = questionOn(CheckStep.Confirm(questionId)) ?: return@act
         save(
             question.copy(
-                confirmedAnswer = question.readAnswer,
-                confirmedMath = if (question.type.isMath()) question.math else null,
+                // A reopened question keeps what was confirmed before. On the first pass both are null.
+                confirmedAnswer = question.confirmedAnswer ?: question.readAnswer,
+                confirmedMath = if (question.type.isMath()) question.confirmedMath ?: question.math else null,
                 status = QuestionStatus.CONFIRMED,
             ),
         )
@@ -370,6 +380,7 @@ class CheckFlowViewModel(
             val error = gradeOne(question)
             if (error != null) return setError(error)
         }
+        regradeAsNewId = null
         val fixing = fixId?.let(::question)
         when {
             fixing == null -> setStep(CheckStep.Results)
@@ -380,7 +391,7 @@ class CheckFlowViewModel(
 
     /** Returns the AI error, or null when [question] is graded and saved. */
     private suspend fun gradeOne(question: CheckQuestion): AppError? {
-        val isFix = question.id == fixId
+        val isFix = question.id == fixId && question.id != regradeAsNewId
         val math = question.confirmedMath
         if (question.type.isMath() && math != null) {
             when (ArithmeticChecker.check(math, question.type)) {
@@ -494,37 +505,126 @@ class CheckFlowViewModel(
         val base = question.confirmedMath ?: question.math
         val item = withAnswer(base, question.type, answer.trim()) ?: return@act
         when (ArithmeticChecker.check(item, question.type)) {
-            // Nothing typed, or a part the code cannot check: no attempt, the child stays on Fix.
-            MathVerdict.CannotParse -> Unit
+            MathVerdict.Correct -> typedFixCorrect(question, item, MATH_PRAISE)
 
-            MathVerdict.Correct -> {
-                val line = mathLine(item, question.type)
-                repo.addAttempt(question.id, line, AttemptSource.KEYPAD, correct = true)
+            is MathVerdict.Incorrect -> typedFixIncorrect(question, item, hints = question.hints)
+
+            // The code cannot check it (for example units, or a type the AI labeled oddly).
+            // Before, nothing happened and the child was stuck. Now AI grades the typed line.
+            MathVerdict.CannotParse -> gradeTypedWithAi(question, item)
+        }
+    }
+
+    /** Grades a typed fix that the code cannot check. An AI error shows on Fix; the child can tap again. */
+    private suspend fun gradeTypedWithAi(question: CheckQuestion, item: MathItem) {
+        val grade = state.profile?.grade ?: return setError(AppError.Unexpected("No profile"))
+        val line = mathLine(item, question.type)
+        val result = when (
+            val graded = ai.grade(grade, question.type, question.taskText, question.passageText, line)
+        ) {
+            is AppResult.Ok -> graded.value
+            is AppResult.Error -> return setError(graded.error)
+        }
+        when (result.verdict) {
+            Verdict.CORRECT -> typedFixCorrect(question, item, result.messageForKid.ifBlank { MATH_PRAISE })
+
+            Verdict.INCORRECT -> typedFixIncorrect(
+                question = question,
+                item = item,
+                hints = result.hints.ifEmpty { question.hints },
+                message = result.messageForKid,
+            )
+
+            Verdict.CANNOT_GRADE -> {
+                repo.addAttempt(question.id, line, AttemptSource.KEYPAD, correct = null)
                 save(
                     question.copy(
-                        status = QuestionStatus.CORRECT,
-                        outcome = outcomeAfterFix(question.helpLevel),
-                        confirmedMath = item,
-                        confirmedAnswer = line,
+                        status = QuestionStatus.NEEDS_HELP,
+                        outcome = null,
                         hints = emptyList(),
-                        messageForKid = MATH_PRAISE,
+                        messageForKid = result.messageForKid,
                     ),
                 )
+                askHelp(question.id, HelpReason.CANNOT_GRADE)
                 leaveFix()
             }
-
-            is MathVerdict.Incorrect -> {
-                repo.addAttempt(question.id, mathLine(item, question.type), AttemptSource.KEYPAD, correct = false)
-                // The confirmed answer stays what the child wrote in the notebook. Attempts keep the typed ones.
-                val wrongAttempts = question.wrongAttempts + 1
-                save(
-                    question.copy(
-                        wrongAttempts = wrongAttempts,
-                        helpLevel = helpLevelAfterWrong(question.helpLevel, wrongAttempts),
-                    ),
-                )
-            }
         }
+    }
+
+    private suspend fun typedFixCorrect(question: CheckQuestion, item: MathItem, message: String) {
+        val line = mathLine(item, question.type)
+        repo.addAttempt(question.id, line, AttemptSource.KEYPAD, correct = true)
+        save(
+            question.copy(
+                status = QuestionStatus.CORRECT,
+                outcome = outcomeAfterFix(question.helpLevel),
+                confirmedMath = item,
+                confirmedAnswer = line,
+                hints = emptyList(),
+                messageForKid = message,
+            ),
+        )
+        leaveFix()
+    }
+
+    /** The confirmed answer stays what the child wrote in the notebook. Attempts keep the typed ones. */
+    private suspend fun typedFixIncorrect(
+        question: CheckQuestion,
+        item: MathItem,
+        hints: List<String>,
+        message: String = "",
+    ) {
+        repo.addAttempt(question.id, mathLine(item, question.type), AttemptSource.KEYPAD, correct = false)
+        val wrongAttempts = question.wrongAttempts + 1
+        save(
+            question.copy(
+                wrongAttempts = wrongAttempts,
+                helpLevel = helpLevelAfterWrong(question.helpLevel, wrongAttempts),
+                hints = hints,
+                messageForKid = message.ifBlank { question.messageForKid },
+            ),
+        )
+    }
+
+    /**
+     * "App đọc sai bài em" on Fix, after the parent PIN. The INCORRECT question goes back to Confirm.
+     * After the child confirms it again, it is graded as a first grading ([regradeAsNewId]).
+     * Leaving before the grading (for example "Quay lại" on its camera) puts the old result back ([fixSnapshot]).
+     */
+    override fun onReopenRead(questionId: String, pin: String) = act {
+        val question = questionOn(CheckStep.Fix(questionId)) ?: return@act
+        if (question.status != QuestionStatus.INCORRECT) return@act
+        _uiState.update { it.copy(pinMessage = null) }
+        val message = when (verifyParentPin(pin)) {
+            PinCheck.Ok -> null
+            PinCheck.Wrong -> WRONG_PIN
+            is PinCheck.Locked -> PIN_LOCKED
+            PinCheck.NoPin -> NO_PIN
+        }
+        if (message != null) {
+            _uiState.update { it.copy(pinMessage = message) }
+            return@act
+        }
+        fixId = questionId
+        fixSnapshot = question
+        regradeAsNewId = questionId
+        // A new photo from this Confirm means the app read the answer wrong.
+        retakeFixesRead = true
+        save(
+            question.copy(
+                status = QuestionStatus.READ,
+                outcome = null,
+                hints = emptyList(),
+                helpLevel = 0,
+                wrongAttempts = 0,
+                messageForKid = "",
+            ),
+        )
+        setStep(CheckStep.Confirm(questionId))
+    }
+
+    override fun onDismissPinMessage() {
+        _uiState.update { it.copy(pinMessage = null) }
     }
 
     override fun onBackToResults() = act {
@@ -548,6 +648,7 @@ class CheckFlowViewModel(
         if (snapshot != null && halfDone) save(snapshot)
         fixId = null
         fixSnapshot = null
+        regradeAsNewId = null
         setStep(CheckStep.Results)
     }
 
@@ -665,6 +766,9 @@ class CheckFlowViewModel(
         const val MATH_PRAISE = "Đúng rồi! Em tính giỏi lắm."
         const val PRAISE = "Đúng rồi! Em làm tốt lắm."
         const val TRY_AGAIN = "Chưa đúng, em xem lại nhé."
+        const val WRONG_PIN = "Sai mã PIN."
+        const val PIN_LOCKED = "Sai quá nhiều lần. Anh/chị thử lại sau ít phút."
+        const val NO_PIN = "Anh/chị cần đặt mã PIN trong chế độ anh/chị trước."
     }
 }
 

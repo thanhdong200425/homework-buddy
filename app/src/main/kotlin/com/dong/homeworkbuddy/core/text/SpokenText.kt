@@ -99,6 +99,24 @@ fun speechParts(parts: List<TextPart>): List<SpeechPart> = parts.mapNotNull { pa
     }
 }
 
+/**
+ * Blanks for the child to fill: "___", "M _ _ _", "......", "…", and the " / " between words to put in order.
+ * A run of them, with spaces between, is one blank.
+ */
+private val BLANKS =
+    Regex("""(?:[\s\p{Z}]*(?:_+|…+|\.{3,})|[\s\p{Z}]+/(?=[\s\p{Z}]))(?:[\s\p{Z}]*(?:_+|…+|\.{3,}|/))*""")
+
+private val SPACES = Regex("""[\s\p{Z}]+""")
+
+/**
+ * The text a voice should read. Each blank becomes a short pause (", "), so the voice never reads
+ * "underscore underscore …" or "slash". Returns "" when nothing is left to read.
+ */
+fun speakableText(text: String): String {
+    val spoken = text.replace(BLANKS, ", ").replace(SPACES, " ").trim().trimStart(',', ' ')
+    return if (spoken.any { it.isLetterOrDigit() }) spoken else ""
+}
+
 /** The options of the first `{chon:}`, or null when the text has none. */
 fun choiceOptions(parts: List<TextPart>): List<String>? =
     parts.firstNotNullOfOrNull { (it as? TextPart.Choice)?.options }

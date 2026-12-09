@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 import com.dong.homeworkbuddy.core.text.SpeechPart
 import com.dong.homeworkbuddy.core.text.SpokenLang
+import com.dong.homeworkbuddy.core.text.speakableText
 import com.dong.homeworkbuddy.ui.theme.KidSize
 import java.util.Locale
 
@@ -115,7 +116,8 @@ private class TtsSpeaker(context: Context) : Speaker {
 
     override fun speak(parts: List<SpeechPart>) {
         val engine = tts ?: return
-        val spoken = parts.filter { it.text.isNotBlank() }
+        // Blanks ("___", "M _ _ _") become pauses, so the voice does not read "underscore" again and again.
+        val spoken = parts.map { it.copy(text = speakableText(it.text)) }.filter { it.text.isNotBlank() }
         if (released || spoken.isEmpty()) return
         if (initDone) speakNow(engine, spoken) else pending = spoken
     }

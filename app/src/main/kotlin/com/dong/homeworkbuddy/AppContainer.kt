@@ -220,5 +220,6 @@ class AppContainer(private val context: Context) {
         help = helpRequester,
         clock = clock,
         streak = streakSource,
+        verifyParentPin = pinStore::verify,
     )
 }

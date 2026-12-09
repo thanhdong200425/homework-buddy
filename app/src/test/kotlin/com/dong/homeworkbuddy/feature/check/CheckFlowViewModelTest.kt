@@ -12,6 +12,7 @@ import com.dong.homeworkbuddy.core.remote.FakeBackend
 import com.dong.homeworkbuddy.core.time.FixedAppClock
 import com.dong.homeworkbuddy.feature.character.FakeStreakSource
 import com.dong.homeworkbuddy.feature.character.StreakCelebration
+import com.dong.homeworkbuddy.feature.parent.PinCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,6 +43,10 @@ class CheckFlowViewModelTest {
     private var prepError: AppError? = null
     private val clock = FixedAppClock(Instant.parse("2026-11-11T09:30:00Z"))
 
+    /** What the parent PIN check answers, and the PINs it was asked about. */
+    private var pinResult: PinCheck = PinCheck.Ok
+    private val pinsChecked = mutableListOf<String>()
+
     /** Finished sessions from before this test's session. */
     private val earlierSessions = mutableListOf<Instant>()
 
@@ -68,6 +73,10 @@ class CheckFlowViewModelTest {
         },
         clock = clock,
         streak = streak,
+        verifyParentPin = { pin ->
+            pinsChecked += pin
+            pinResult
+        },
     )
 
     /** Takes one task photo and one answer photo, then reads them. Claude answers [readAnswer]. */
@@ -595,6 +604,212 @@ class CheckFlowViewModelTest {
 
         assertEquals(Outcome.AFTER_GUIDANCE, vm.question("q0").outcome)
         assertEquals(CheckStep.Summary(SessionSummary(1, 0, 0, afterGuidance = 1, needsHelp = 0)), vm.finish())
+    }
+
+    // ---------- Typed fix the code cannot check (Todoist: "21+19 = 40, ấn Kiểm tra thì lỗi") ----------
+
+    /** "21 cm + 19 cm = 30": the code cannot check units, so AI grades it. AI says INCORRECT, then Fix opens. */
+    private fun openFixTheCodeCannotCheck(): CheckFlowViewModel {
+        val vm = readPage(readJson(mathQuestion("Bài 2", "21 cm", "+", "19 cm", "30")))
+        fakeAi.enqueue(gradeJson("INCORRECT", "Em cộng lại nhé.", listOf("G1", "G2", "G3")))
+        vm.onConfirmCorrect("q0")
+        vm.onOpenFix("q0")
+        assertEquals(CheckStep.Fix("q0"), vm.step)
+        return vm
+    }
+
+    @Test
+    fun mathFixTheCodeCannotCheckIsGradedByAi() = runTest {
+        val vm = openFixTheCodeCannotCheck()
+        fakeAi.enqueue(gradeJson("CORRECT", "Đúng rồi, 40 cm."))
+
+        vm.onMathFix("q0", "40")
+
+        // Before the fix, nothing happened here: no attempt, no answer, the child was stuck on Fix.
+        val question = vm.question("q0")
+        assertEquals(QuestionStatus.CORRECT, question.status)
+        assertEquals(Outcome.AFTER_HINT, question.outcome)
+        assertEquals("21 cm + 19 cm = 40", question.confirmedAnswer)
+        assertEquals("Đúng rồi, 40 cm.", question.messageForKid)
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(listOf(AiCallKind.READ, AiCallKind.GRADE, AiCallKind.GRADE), kinds())
+        assertEquals(
+            listOf(FakeCheckRepository.SavedAttempt("q0", "21 cm + 19 cm = 40", AttemptSource.KEYPAD, correct = true)),
+            repo.attempts,
+        )
+        assertEquals(question, repo.question("q0"))
+    }
+
+    @Test
+    fun mathFixTheCodeCannotCheckStillWrongStaysOnFix() = runTest {
+        val vm = openFixTheCodeCannotCheck()
+        fakeAi.enqueue(gradeJson("INCORRECT", "Chưa đúng, em cộng hàng chục nhé.", listOf("A", "B", "C")))
+
+        vm.onMathFix("q0", "41")
+
+        val question = vm.question("q0")
+        assertEquals(QuestionStatus.INCORRECT, question.status)
+        assertEquals(1, question.wrongAttempts)
+        assertEquals(2, question.helpLevel)
+        assertEquals(listOf("A", "B", "C"), question.hints)
+        assertEquals("Chưa đúng, em cộng hàng chục nhé.", question.messageForKid)
+        assertEquals(CheckStep.Fix("q0"), vm.step)
+        assertEquals(listOf(false), repo.attempts.map { it.correct })
+    }
+
+    @Test
+    fun mathFixAiErrorShowsAnErrorAndStaysOnFix() = runTest {
+        val vm = openFixTheCodeCannotCheck()
+        val before = vm.question("q0")
+        fakeAi.enqueue(AppError.Network)
+
+        vm.onMathFix("q0", "40")
+
+        assertEquals(AppError.Network, vm.uiState.value.error)
+        assertEquals(CheckStep.Fix("q0"), vm.step)
+        assertEquals(before, vm.question("q0"))
+        assertTrue(repo.attempts.isEmpty())
+        assertFalse(vm.uiState.value.busy)
+    }
+
+    @Test
+    fun mathFixAiCannotGradeGoesToTheParent() = runTest {
+        val vm = openFixTheCodeCannotCheck()
+        fakeAi.enqueue(gradeJson("CANNOT_GRADE", reason = "Cần xem hình"))
+
+        vm.onMathFix("q0", "40")
+
+        assertEquals(QuestionStatus.NEEDS_HELP, vm.question("q0").status)
+        assertEquals(listOf(HelpCall("kid-2", "q0", HelpReason.CANNOT_GRADE)), helpCalls)
+        assertEquals(listOf<Boolean?>(null), repo.attempts.map { it.correct })
+        assertEquals(CheckStep.Results, vm.step)
+    }
+
+    // ---------- "App đọc sai bài em" (Todoist: no undo after the check of each question) ----------
+
+    /** The child wrote 45, the app read 35, and the child tapped "Đúng rồi" by mistake. Now on Fix. */
+    private fun openMisreadFix(): CheckFlowViewModel {
+        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
+        vm.onConfirmCorrect("q0")
+        vm.onOpenFix("q0")
+        assertEquals(QuestionStatus.INCORRECT, vm.question("q0").status)
+        return vm
+    }
+
+    @Test
+    fun reopenWithTheRightPinGoesBackToConfirmAndGradesAsAFirstTry() = runTest {
+        val vm = openMisreadFix()
+
+        vm.onReopenRead("q0", "2468")
+
+        assertEquals(listOf("2468"), pinsChecked)
+        assertEquals(CheckStep.Confirm("q0"), vm.step)
+        val reopened = vm.question("q0")
+        assertEquals(QuestionStatus.READ, reopened.status)
+        assertEquals(0, reopened.helpLevel)
+        assertEquals(0, reopened.wrongAttempts)
+        assertTrue(reopened.hints.isEmpty())
+        assertEquals(reopened, repo.question("q0"))
+        assertNull(vm.uiState.value.pinMessage)
+
+        vm.onConfirmEditMath("q0", MathItem("27", "+", "18", "45", MathBlank.RESULT))
+
+        val graded = vm.question("q0")
+        assertEquals(QuestionStatus.CORRECT, graded.status)
+        assertEquals(Outcome.FIRST_TRY, graded.outcome)
+        assertTrue(graded.readFixedByKid)
+        assertEquals(CheckStep.Results, vm.step)
+        // A first grading: no fix attempt is saved.
+        assertTrue(repo.attempts.isEmpty())
+        assertEquals(
+            CheckStep.Summary(SessionSummary(total = 1, firstTry = 1, afterHint = 0, afterGuidance = 0, needsHelp = 0)),
+            vm.finish(),
+        )
+    }
+
+    @Test
+    fun reopenThenStillWrongIsAFirstGradingThenANormalFix() = runTest {
+        val vm = openMisreadFix()
+        vm.onMathFix("q0", "44") // one wrong try before the parent comes
+        assertEquals(1, vm.question("q0").wrongAttempts)
+        repo.attempts.clear()
+
+        vm.onReopenRead("q0", "2468")
+        vm.onConfirmCorrect("q0") // the same read again: still 35
+
+        var question = vm.question("q0")
+        assertEquals(QuestionStatus.INCORRECT, question.status)
+        assertEquals(1, question.helpLevel)
+        assertEquals(0, question.wrongAttempts)
+        assertEquals("27 + 18 = 35", question.confirmedAnswer)
+        assertTrue(repo.attempts.isEmpty())
+        assertEquals(CheckStep.Fix("q0"), vm.step)
+
+        // After that grading, the question is a normal fix again.
+        vm.onMathFix("q0", "45")
+        question = vm.question("q0")
+        assertEquals(QuestionStatus.CORRECT, question.status)
+        assertEquals(Outcome.AFTER_HINT, question.outcome)
+        assertEquals(listOf(true), repo.attempts.map { it.correct })
+    }
+
+    @Test
+    fun reopenRetakeThenBackPutsTheOldResultBack() = runTest {
+        val vm = openMisreadFix()
+        val before = vm.question("q0")
+        vm.onReopenRead("q0", "2468")
+        vm.onRetake("q0")
+        assertEquals(CheckStep.RetakeOne("q0"), vm.step)
+
+        vm.onCancelRetake("q0")
+
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(before, vm.question("q0"))
+        assertEquals(before, repo.question("q0"))
+    }
+
+    @Test
+    fun reopenWithAWrongPinStaysOnFix() = runTest {
+        val vm = openMisreadFix()
+        val before = vm.question("q0")
+        pinResult = PinCheck.Wrong
+
+        vm.onReopenRead("q0", "1111")
+
+        assertEquals("Sai mã PIN.", vm.uiState.value.pinMessage)
+        assertEquals(CheckStep.Fix("q0"), vm.step)
+        assertEquals(before, vm.question("q0"))
+        assertEquals(before, repo.question("q0"))
+
+        vm.onDismissPinMessage()
+        assertNull(vm.uiState.value.pinMessage)
+    }
+
+    @Test
+    fun reopenWithoutAPinOrWhenLockedIsBlocked() = runTest {
+        val vm = openMisreadFix()
+
+        pinResult = PinCheck.NoPin
+        vm.onReopenRead("q0", "2468")
+        assertEquals("Anh/chị cần đặt mã PIN trong chế độ anh/chị trước.", vm.uiState.value.pinMessage)
+        assertEquals(CheckStep.Fix("q0"), vm.step)
+
+        pinResult = PinCheck.Locked(clock.instant.plusSeconds(60))
+        vm.onReopenRead("q0", "2468")
+        assertEquals("Sai quá nhiều lần. Anh/chị thử lại sau ít phút.", vm.uiState.value.pinMessage)
+        assertEquals(QuestionStatus.INCORRECT, vm.question("q0").status)
+    }
+
+    @Test
+    fun reopenOnlyWorksOnTheFixOfAnIncorrectQuestion() = runTest {
+        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "45")))
+        vm.onConfirmCorrect("q0") // CORRECT, on Results
+
+        vm.onReopenRead("q0", "2468")
+
+        assertTrue(pinsChecked.isEmpty())
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(QuestionStatus.CORRECT, vm.question("q0").status)
     }
 
     // ---------- Streak celebration (M4) ----------

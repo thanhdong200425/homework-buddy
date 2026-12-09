@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -227,7 +228,7 @@ private fun StepContent(state: CheckUiState, actions: CheckActions, speaker: Spe
             if (question == null) {
                 WaitingStep("Em chờ mình một chút nhé…", mood)
             } else {
-                FixStep(question, state.busy, mood, actions, speaker)
+                FixStep(question, state.busy, state.pinMessage, mood, actions, speaker)
             }
         }
 
@@ -926,7 +927,14 @@ private fun ResultCard(question: CheckQuestion, enabled: Boolean, onOpenFix: () 
 // ---------- Fix ----------
 
 @Composable
-private fun FixStep(question: CheckQuestion, busy: Boolean, mood: Mood, actions: CheckActions, speaker: Speaker) {
+private fun FixStep(
+    question: CheckQuestion,
+    busy: Boolean,
+    pinMessage: String?,
+    mood: Mood,
+    actions: CheckActions,
+    speaker: Speaker,
+) {
     val math = question.confirmedMath ?: question.math
     val mathFix = canEditMath(question)
     val stillWrong = question.status == QuestionStatus.INCORRECT
@@ -934,6 +942,18 @@ private fun FixStep(question: CheckQuestion, busy: Boolean, mood: Mood, actions:
     var answer by remember(question.id, question.wrongAttempts) { mutableStateOf("") }
     val canMoreHint = stillWrong && question.helpLevel < MAX_HINTS && question.helpLevel < question.hints.size
     val showCallParent = question.wrongAttempts >= MAX_WRONG_ATTEMPTS || (question.helpLevel >= MAX_HINTS && stillWrong)
+    var askPin by remember(question.id) { mutableStateOf(false) }
+    if (askPin && stillWrong) {
+        ParentPinDialog(
+            message = pinMessage,
+            busy = busy,
+            onSubmit = { pin -> actions.onReopenRead(question.id, pin) },
+            onDismiss = {
+                askPin = false
+                actions.onDismissPinMessage()
+            },
+        )
+    }
 
     Row(
         modifier = Modifier.fillMaxSize().padding(KidSize.ScreenPadding),
@@ -983,6 +1003,18 @@ private fun FixStep(question: CheckQuestion, busy: Boolean, mood: Mood, actions:
                         )
                     }
                 }
+            }
+            // The app read the notebook wrong and the child confirmed it by mistake. A parent opens the
+            // check of this question again (PIN), so the child is not stuck with a wrong ❌.
+            // In this column, not on the right: there the number pad needs all the height.
+            if (stillWrong) {
+                KidButton(
+                    text = "App đọc sai bài em",
+                    onClick = { askPin = true },
+                    style = KidButtonStyle.Outlined,
+                    enabled = !busy,
+                    icon = Icons.Filled.Lock,
+                )
             }
         }
         // Right: the fix input and the way back.
@@ -1177,6 +1209,10 @@ private object PreviewActions : CheckActions {
     override fun onOpenFix(questionId: String) = Unit
     override fun onMoreHint(questionId: String) = Unit
     override fun onMathFix(questionId: String, answer: String) = Unit
+
+    override fun onReopenRead(questionId: String, pin: String) = Unit
+
+    override fun onDismissPinMessage() = Unit
     override fun onBackToResults() = Unit
     override fun onFinish() = Unit
 }

@@ -136,4 +136,37 @@ class SpokenTextTest {
         // A personal sentence with `*`.
         assertEquals(4, englishLevel("🎧 Cô hỏi: {nghe:What time do you get up?} Em trả lời.", "I get up at *"))
     }
+
+    @Test
+    fun speakableTextReplacesUnderscoreBlanks() {
+        assertEquals("I get up at, .", speakableText("I get up at ___."))
+        assertEquals("I play football, Sundays.", speakableText("I play football ___ Sundays."))
+        assertEquals("Em điền, vào chỗ trống", speakableText("Em điền ...... vào chỗ trống"))
+        assertEquals("Wait, here", speakableText("Wait … here"))
+    }
+
+    @Test
+    fun speakableTextJoinsALetterHintIntoOnePause() {
+        assertEquals("M,", speakableText("M _ _ _ _ _"))
+        assertEquals("Gợi ý: M,", speakableText("Gợi ý: M _ _ _ _ _"))
+    }
+
+    @Test
+    fun speakableTextReadsWordsToOrderWithoutSlash() {
+        assertEquals("time, it, What, is", speakableText("time / it / What / is"))
+    }
+
+    @Test
+    fun speakableTextKeepsNormalText() {
+        assertEquals("What time is it?", speakableText("What time is it?"))
+        assertEquals("Đúng rồi! Em giỏi quá.", speakableText("  Đúng rồi!   Em giỏi quá.  "))
+        assertEquals("1/2", speakableText("1/2"))
+    }
+
+    @Test
+    fun speakableTextIsEmptyWhenOnlyBlanksAreLeft() {
+        assertEquals("", speakableText("___"))
+        assertEquals("", speakableText(" _ _ _ "))
+        assertEquals("is my friend.", speakableText("___ is my friend."))
+    }
 }
