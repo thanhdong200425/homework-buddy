@@ -2,6 +2,23 @@
 
 Moved here from Claude memory on 2026-11-27. Newest first.
 
+## 2026-12-09
+
+- Three bugs from Todoist are fixed in `4167b73` and are on the real tablet (installed on the owner's request).
+  - "App đọc sai bài em" on the fix screen: after the parent PIN, a ❌ question goes back to the
+    confirm step and is graded again as a first try.
+  - "Kiểm tra" on a typed fix that the code cannot check (for example "21 cm + 19 cm") now asks AI.
+    Before, nothing happened.
+  - The 🔊 voice reads a blank ("___", "M _ _ _") as a short pause, not "underscore".
+- Tested on the real tablet with a separate debug app (`.debug`), a local Worker on the Mac
+  (`adb reverse tcp:8787`) and the mock Claude. The real app and its data were not touched.
+  The debug app was removed after the test.
+  - Local DB `hb-pg-dev` was missing migration 0005. It is applied now (6 migrations).
+- The real tablet (SM-X520) was upgraded in place to the release of `4167b73` (same signature,
+  `adb install -r`, first install time 2026-11-11 kept). No Room change. It opens with no crash.
+  Both streaks are the same before and after the update (24 and 23 days). No Worker change.
+- Not checked: the voice itself (the tablet was muted). See `docs/pending-tests.md`.
+
 ## 2026-12-02
 
 - The English fixes (`9687308`) are in production. Owner OK on 2026-12-02.
