@@ -15,7 +15,10 @@ Moved here from Claude memory on 2026-11-27. Newest first.
     1102). Fix: the skill now makes the bot work slowly. The second run had no 503.
   - Problem 2: the daily stale check failed on postgres.js (a Date inside raw sql). Fixed in
     `2e4ee02`, deployed (version `712e9375`). Its first real run is the next day at 20:00 VN.
-- Not tested yet: a bot flag and its Telegram message, a lesson the bot edits.
+- Synthetic E2E test (server only, temporary profile "E2E Test" and device, all deleted after):
+  2 rendered book pages → upload → Haiku read → push → webhook → Grok Bot. Lesson with 1 wrong
+  answer: bot fixed it and approved after 53 s (before/after saved). Lesson with an absurd question:
+  bot flagged `ABSURD` after 85 s; the Telegram message was sent in the same second. 0 errors (503).
 - Tested: `npm run verify` (975 tests), and locally in the browser with a local Worker and Postgres:
   bot sign-in (wrong password message), bot sees only "Duyệt bài", flag → `REVIEW_FLAG` row without
   the note, 3 edits refused (422), 1 edit approved, owner sees the badge, the flag and the before/after.
