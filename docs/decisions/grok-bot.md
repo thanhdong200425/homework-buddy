@@ -36,11 +36,11 @@ Rules for the API: `server/CONTRACT.md` §21. Instructions for the bot: `docs/gr
 
 ## Owner setup (after deploy)
 
-1. Make an email address for the bot and a long password.
+1. Make an email address for the bot and a password of at least 10 characters.
 2. In `server/`:
 
    ```bash
-   npm run bot:hash | npx wrangler secret put BOT_PASSWORD_HASH
+   npm run --silent bot:hash | npx wrangler secret put BOT_PASSWORD_HASH
    ```
 
    ```bash

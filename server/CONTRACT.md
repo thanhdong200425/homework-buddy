@@ -872,7 +872,7 @@ The tablet does not change. The app and the Worker never call Grok.
 - The bot is on only when the Worker secrets `BOT_EMAIL` and `BOT_PASSWORD_HASH` are both set.
 - Off: `POST /api/web/auth/password` → 404, bot sessions stop working, and Telegram works as before.
 - `BOT_PASSWORD_HASH` = `pbkdf2-sha256$20000$<salt>$<hash>` (base64url). Made by `npm run bot:hash`,
-  which asks for a password of 20+ characters.
+  which asks for a password of 10+ characters.
   - New hashes use 20 000 rounds: 100 000 took 8.5 ms on a Mac, too close to the free plan's 10 ms CPU limit.
   - The check accepts up to 100 000 rounds (the Workers WebCrypto maximum).
 

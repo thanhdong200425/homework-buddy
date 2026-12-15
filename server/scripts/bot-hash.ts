@@ -1,13 +1,13 @@
 // OWNER: server-core. Makes the BOT_PASSWORD_HASH secret for Grok Bot (CONTRACT.md §21).
 //
-//   npm run bot:hash | npx wrangler secret put BOT_PASSWORD_HASH
+//   npm run --silent bot:hash | npx wrangler secret put BOT_PASSWORD_HASH   (--silent: no npm header in the pipe)
 //
 // - Reads the password from stdin. In a terminal the typed text is not shown (echo off).
 // - Prints only the hash string on stdout. The prompt goes to stderr, so a pipe gets only the hash.
 // - Never prints or saves the password.
 import { hashPassword } from "../src/worker/auth/password";
 
-const MIN_LENGTH = 20; // long, because new hashes use only 20 000 rounds (see password.ts)
+const MIN_LENGTH = 10; // the owner chose 10 on 2026-12-15; the login lock (5 tries / 15 min) stops guessing
 
 /** The password from a terminal, with echo off. Enter ends it, Ctrl+C stops the script. */
 function readHidden(): Promise<string> {

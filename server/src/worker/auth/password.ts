@@ -6,8 +6,8 @@ import { base64url, fromBase64url } from "./crypto";
 export const PBKDF2_MAX_ROUNDS = 100_000;
 /**
  * Rounds for a new hash. 100 000 rounds took 8.5 ms on an M-series Mac, too close to the 10 ms CPU
- * limit of the Workers free plan. 20 000 took 1.8 ms. The bot password is long (scripts/bot-hash.ts
- * asks for 20+ characters), so the round count adds little safety here.
+ * limit of the Workers free plan. 20 000 took 1.8 ms. Online guessing is stopped by the login lock
+ * (5 tries, then 15 min). The rounds only matter if the hash itself leaks (it is a Worker secret).
  */
 export const PBKDF2_ROUNDS = 20_000;
 const SALT_BYTES = 16;
