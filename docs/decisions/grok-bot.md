@@ -34,6 +34,17 @@ Rules for the API: `server/CONTRACT.md` §21. Instructions for the bot: `docs/gr
 | Bot off | The bot is on only when `BOT_EMAIL` and `BOT_PASSWORD_HASH` are set. Without them the web works as before |
 | Model rule | The app and the Worker still call only Claude Haiku 5.5. Grok Bot is an outside reviewer, like a person |
 
+## Free plan CPU limit (found 2026-12-15, first real run)
+
+- Production logs: web lesson pages and variant decisions use 12–30 ms CPU per request. The Workers
+  free plan allows 10 ms, with a short burst allowance.
+- The bot's first run (46 decisions, fast clicks) used up the allowance. Then every page answered
+  503 (Cloudflare 1102 `exceededCpu`) for a few minutes, for the owner too.
+- Owner's choice: slow the bot down, no paid plan. `SKILL.md` "Work slowly": 10 s between actions,
+  at most 20 decisions per run, wait 5 min after a 503.
+- If 503s still happen: Workers Paid ($5/month) removes the limit with no code change
+  (`server/README.md` → "Free plan limits").
+
 ## Owner setup (after deploy)
 
 1. Make an email address for the bot and a password of at least 10 characters.

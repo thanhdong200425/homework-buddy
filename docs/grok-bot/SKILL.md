@@ -16,6 +16,20 @@ Website: https://homework-buddy.thanhdong200425.workers.dev
 - Never type the children's data anywhere outside this website. Do not save photos.
 - Do not write the parent's or children's names in your report.
 
+## Work slowly (the server is on a free plan)
+
+The server allows only a little computing time. Fast clicking makes it fail with 503
+(Cloudflare 1102 "Worker exceeded resource limits") on every page for a few minutes.
+
+- Wait **10 seconds** after each "Duyệt", "Bỏ", "Từ chối" or "Cần anh/chị xem" before the next click.
+- Wait **10 seconds** before you open the next lesson page.
+- Do at most **20 decisions** in one run. Then stop and write the report. The next webhook or the
+  daily run does the rest.
+- If you see 503 or 1102: stop clicking, wait **5 minutes**, then reload once.
+  - Still 503: stop the run and report it. Do not retry again.
+  - Before you click again after a 503, reload the page and check the item's status. It may
+    already be decided.
+
 ## 1. Sign in
 
 1. Open `/login`.
@@ -24,6 +38,7 @@ Website: https://homework-buddy.thanhdong200425.workers.dev
 
 ## 2. Work list
 
+- New lessons come first. They wait for you, and similar questions can wait longer.
 - Open `/lessons?status=PENDING_REVIEW`. Work from the oldest lesson to the newest.
 - Skip a lesson with the badge "Chờ anh/chị". The parent will handle it.
 - Then open `/lessons?status=READY` and look for lessons with new similar questions (step 4).
@@ -60,7 +75,7 @@ Under a READY lesson, some items have similar questions with status "Chờ duy�
 | What you found | What you do |
 |---|---|
 | Correct, clear, same level as the original | "Duyệt" |
-| Wrong answer, unclear, too hard, or the same as the original | "Bỏ" (the app makes a new one) |
+| Wrong answer, unclear, too hard, the same as the original, or a spelling mistake (in the question, answer or hint) | "Bỏ" (the app makes a new one) |
 | One of the flag cases below | "Cần anh/chị xem" |
 
 You cannot edit similar questions.
