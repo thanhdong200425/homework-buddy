@@ -29,8 +29,17 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 - Merged into `main` on this Mac. No Worker change, no Room change.
 - Tested: build, 584 unit tests, spotless, and the emulator `Galaxy_Tab_S10_FE` with the mock Claude
   and a local Worker (Recheck 1/2 for the wrong question, 2/2 for the unsure one, then Results).
-- **Not installed on the real tablet yet.** The tablet still runs the release of `4167b73`.
-- Not checked on a device: "Đọc sai, chụp lại" (unit tests only).
+- Installed on the real tablet (SM-X520) at 21:10: release of `9adf3c8`, `adb install -r`,
+  first install time 2026-11-11 kept. The real app opens with no crash and syncs (2 pulls, 200).
+- Tested on the real tablet with a separate debug app (`.debug`), a local Worker
+  (`adb reverse tcp:8787`), the mock Claude (one unsure answer) and a synthetic photo. Cost $0.
+  The real app and the children's data were not touched. The debug app and the photo were removed.
+  - Round 1: Recheck 1/2 (wrong 1a), 2/2 (unsure 1b), then Results 1/2 correct.
+  - Round 2: "Đọc sai, chụp lại" on 1a opens the camera for 1a only. The new photo is graded at
+    once, 1a is not asked again, and the flow goes on to 1b.
+  - The Mac's default adb server could not reach the tablet ("No route to host"). A second adb
+    server (`adb -P 5038`) worked.
+- Not checked: a real homework page with the real Haiku (the unsure list comes from the real model).
 
 ## 2026-12-09
 
