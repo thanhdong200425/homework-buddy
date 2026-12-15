@@ -11,6 +11,7 @@
 //
 // Times are timestamptz. The tablet sends epoch millis; sync code converts them.
 
+import { sql } from "drizzle-orm";
 import {
   bigint,
   bigserial,
@@ -330,6 +331,7 @@ export const webSessions = pgTable("web_sessions", {
   createdAt: ts("created_at").notNull().defaultNow(),
   expiresAt: ts("expires_at").notNull(),
   lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
+  role: text("role").notNull().default("owner"), // "owner" (Google) | "bot" (Grok Bot, CONTRACT.md §21)
 });
 
 /**
@@ -370,7 +372,9 @@ export const notifications = pgTable(
   "notifications",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
-    kind: text("kind").notNull(), // HELP | LESSON_REVIEW | LESSON_UNREAD | REWARD_USED (target = grant id)
+    // HELP | LESSON_REVIEW | LESSON_UNREAD | REWARD_USED (target = grant id) | VARIANT_REVIEW
+    // | REVIEW_FLAG (target = flag id) | REVIEW_STALE (target = lesson id)
+    kind: text("kind").notNull(),
     targetId: text("target_id").notNull(),
     text: text("text").notNull(),
     createdAt: ts("created_at").notNull().defaultNow(),
@@ -464,5 +468,55 @@ export const rewardGrants = pgTable(
   (t) => [
     uniqueIndex("reward_grants_run_idx").on(t.rewardId, t.runStart),
     index("reward_grants_profile_idx").on(t.profileId, t.earnedAt),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Grok Bot (CONTRACT.md §21). Server-only.
+// ---------------------------------------------------------------------------------------------
+
+/** One item that the bot changed before its approve. null = added (before) or removed (after). */
+export type BotItemChangeRow = { before: Record<string, unknown> | null; after: Record<string, unknown> | null };
+
+/**
+ * What Grok Bot did. One row per decision (unique decision_id), so a replayed decision adds no second row.
+ * FLAG rows use the flag id as decision_id.
+ */
+export const botActions = pgTable(
+  "bot_actions",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(), // LESSON_APPROVE | LESSON_REJECT | VARIANT_APPROVE | VARIANT_REJECT | FLAG
+    lessonId: text("lesson_id").notNull(),
+    targetId: text("target_id").notNull(), // lesson id or variant id
+    decisionId: text("decision_id").notNull(),
+    editedCount: integer("edited_count").notNull().default(0),
+    changes: jsonb("changes").$type<BotItemChangeRow[]>(), // edited items only (LESSON_APPROVE)
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("bot_actions_lesson_idx").on(t.lessonId), uniqueIndex("bot_actions_decision_idx").on(t.decisionId)],
+);
+
+/**
+ * "Cần anh/chị xem" flags on a lesson or a review variant. At most one open flag per target.
+ * The note is shown on the web only, never in Telegram (it may quote a question).
+ */
+export const reviewFlags = pgTable(
+  "review_flags",
+  {
+    id: text("id").primaryKey(),
+    targetKind: text("target_kind").notNull(), // LESSON | VARIANT
+    targetId: text("target_id").notNull(),
+    lessonId: text("lesson_id").notNull(),
+    category: text("category").notNull(), // FlagCategory (web-api.ts)
+    note: text("note").notNull(),
+    createdBy: text("created_by").notNull(), // "web" | "web-bot"
+    createdAt: ts("created_at").notNull().defaultNow(),
+    resolvedAt: ts("resolved_at"),
+    resolvedBy: text("resolved_by"), // the source of the decision that closed it
+  },
+  (t) => [
+    uniqueIndex("review_flags_open_idx").on(t.targetKind, t.targetId).where(sql`resolved_at IS NULL`),
+    index("review_flags_lesson_idx").on(t.lessonId),
   ],
 );

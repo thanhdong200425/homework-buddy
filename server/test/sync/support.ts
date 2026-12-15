@@ -26,7 +26,8 @@ export async function resetDb(): Promise<Db> {
   await db.execute(sql`
     TRUNCATE profiles, check_sessions, photos, questions, attempts, help_requests, lessons, lesson_pages,
       review_items, review_sessions, review_attempts, app_events, devices, web_sessions, ai_calls,
-      ai_budget_daily, notifications, lesson_drafts, change_feed, rewards, reward_grants RESTART IDENTITY CASCADE`);
+      ai_budget_daily, notifications, lesson_drafts, change_feed, rewards, reward_grants, review_flags, bot_actions
+      RESTART IDENTITY CASCADE`);
   await db.insert(devices).values({ id: DEVICE_ID, name: DEVICE.name, tokenHash: "hash-1" });
   return db;
 }

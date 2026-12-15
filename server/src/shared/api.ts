@@ -24,6 +24,11 @@ export const ERROR_CODES = [
   "AI_TRUNCATED",
   "AI_BAD_RESPONSE",
   "INTERNAL",
+  // Web only (Grok Bot, CONTRACT.md §21). The tablet never gets these, so the Kotlin list does not need them.
+  "RATE_LIMITED",
+  "TOO_MANY_EDITS",
+  "ALREADY_FLAGGED",
+  "NOT_PENDING",
 ] as const;
 export const ErrorCode = z.enum(ERROR_CODES);
 export type ErrorCode = z.infer<typeof ErrorCode>;

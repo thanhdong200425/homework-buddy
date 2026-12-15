@@ -17,6 +17,8 @@ import {
   type ReviewItemDto,
 } from "../shared/api";
 import { runGrade } from "./ai/tasks";
+import { resolveFlags } from "./bot/flags";
+import { isWebSource } from "./bot/source";
 import type { Db } from "./db/client";
 import { changeFeed, helpRequests, lessons, profiles, questions, reviewItems, reviewVariants, rewardGrants } from "./db/schema";
 import { depsOf } from "./deps";
@@ -112,7 +114,7 @@ export function normalizeDecision(d: Decision): Decision | null {
   }
 }
 
-/** Applies one decision for the web ("web") or a tablet (device id). First decision wins. */
+/** Applies one decision for the web ("web" or "web-bot") or a tablet (device id). First decision wins. */
 export async function applyDecision(deps: Deps, decision: Decision, source: string): Promise<DecisionResult> {
   const d = normalizeDecision(decision);
   if (d === null) throw new InvalidDecisionError("invalid decision");
@@ -219,6 +221,7 @@ async function decideVariant(deps: Deps, d: Extract<Decision, { kind: "variant.d
       .update(reviewVariants)
       .set({ status, decidedAt: now, decidedBy: source })
       .where(eq(reviewVariants.id, d.variantId));
+    await resolveFlags(tx, "VARIANT", d.variantId, source, now);
     const variants = await readyVariants(tx, variant.itemId);
     const entry = await writeFeed(tx, {
       decisionId: d.decisionId,
@@ -238,12 +241,21 @@ async function decideVariant(deps: Deps, d: Extract<Decision, { kind: "variant.d
   return applied(result.entry);
 }
 
-/** The HTTP answer for a decision: 200 DecisionAnswer, 409 AlreadyDecidedBody, 404, or 400. */
-export async function answerDecision(c: Context<AppEnv>, decision: Decision, source: string) {
+/**
+ * The HTTP answer for a decision: 200 DecisionAnswer, 409 AlreadyDecidedBody, 404, or 400.
+ * [onApplied] runs when the decision changed something (also for a replay of it), before the answer.
+ */
+export async function answerDecision(
+  c: Context<AppEnv>,
+  decision: Decision,
+  source: string,
+  onApplied?: (answer: DecisionAnswer) => Promise<void>,
+) {
   if (normalizeDecision(decision) === null) return fail(c, "INVALID_BODY", "Empty text after trim");
   const result = await applyDecision(depsOf(c), decision, source);
   switch (result.kind) {
     case "applied":
+      if (onApplied && result.answer.applied) await onApplied(result.answer);
       return c.json(result.answer, 200);
     case "already_decided":
       return fail(c, "ALREADY_DECIDED", "Already decided", { winner: result.winner });
@@ -270,6 +282,7 @@ async function approveLesson(deps: Deps, d: ApproveDecision, source: string): Pr
       .where(and(eq(lessons.id, d.lessonId), eq(lessons.status, "PENDING_REVIEW")))
       .returning({ profileId: lessons.profileId });
     if (!lesson) return null;
+    await resolveFlags(tx, "LESSON", d.lessonId, source, now);
 
     const ids = await itemIds(tx, d.lessonId, d.items);
     const roots = similarRoots(d.items, ids);
@@ -390,6 +403,7 @@ async function rejectLesson(deps: Deps, d: RejectDecision, source: string): Prom
       .where(and(eq(lessons.id, d.lessonId), eq(lessons.status, "PENDING_REVIEW")))
       .returning({ title: lessons.title, subject: lessons.subject });
     if (!lesson) return null;
+    await resolveFlags(tx, "LESSON", d.lessonId, source, now);
     const change: Change = {
       kind: "LESSON_DECIDED",
       lessonId: d.lessonId,
@@ -543,7 +557,7 @@ async function regradePatch(
   try {
     out = await runGrade(deps, {
       taskId: `decision:${d.decisionId}`,
-      deviceId: source === "web" ? null : source,
+      deviceId: isWebSource(source) ? null : source,
       grade,
       type,
       taskText: question.taskText,

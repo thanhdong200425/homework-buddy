@@ -38,8 +38,19 @@ const DecisionId = z.uuid();
 export const AuthConfig = z.object({ googleClientId: z.string() });
 /** POST /api/web/auth/google — body: the Google ID token from Google Identity Services. */
 export const GoogleLoginRequest = z.object({ credential: z.string().min(10) });
-/** GET /api/web/auth/me (200 when logged in, 401 otherwise) and the answer of POST /google. */
-export const Me = z.object({ email: z.string() });
+/** "owner" = the Google login. "bot" = Grok Bot (email + password, CONTRACT.md §21). */
+export const WebRole = z.enum(["owner", "bot"]);
+export type WebRole = z.infer<typeof WebRole>;
+/**
+ * GET /api/web/auth/me (200 when logged in, 401 otherwise) and the answer of POST /google and POST /password.
+ * role is missing from an older server: read it as "owner".
+ */
+export const Me = z.object({ email: z.string(), role: WebRole.optional() });
+/**
+ * POST /api/web/auth/password — Grok Bot sign-in (CONTRACT.md §21). → Me.
+ * 401 UNAUTHENTICATED (wrong email or password) · 429 RATE_LIMITED (locked 15 min) · 404 when the bot is off.
+ */
+export const PasswordLoginRequest = z.object({ email: z.string().trim().min(3).max(200), password: z.string().min(1).max(200) });
 // POST /api/web/auth/logout → 204
 
 // ---------- Overview (server-sync): GET /api/web/overview ----------
@@ -262,6 +273,18 @@ export const AppEventList = z.object({
 
 // ---------- Lessons (server-sync) ----------
 
+/** Why Grok Bot (or the owner) asks the owner to look at a lesson or a variant (CONTRACT.md §21). */
+export const FlagCategory = z.enum(["OFFENSIVE", "ABSURD", "UNETHICAL", "ILLEGAL", "UNSURE", "TOO_MANY_EDITS"]);
+export type FlagCategory = z.infer<typeof FlagCategory>;
+/** POST /api/web/lessons/:id/flag and POST /api/web/review-variants/:id/flag → 201 OpenFlag, or 409 ALREADY_FLAGGED / NOT_PENDING. */
+export const WebFlagRequest = z.object({ category: FlagCategory, note: z.string().trim().min(1).max(500) });
+/** An open flag ("Cần anh/chị xem"). The note is shown on the web only, never in Telegram. */
+export const OpenFlag = z.object({ id: z.string(), category: FlagCategory, note: z.string(), createdAt: Iso });
+export type OpenFlag = z.infer<typeof OpenFlag>;
+/** One item that Grok Bot changed before it approved a lesson. null = added (before) or removed (after). */
+export const BotItemChange = z.object({ before: DraftItem.nullable(), after: DecisionItem.nullable() });
+export type BotItemChange = z.infer<typeof BotItemChange>;
+
 /** GET /api/web/lessons?status=PENDING_REVIEW (default) | READY | REJECTED */
 export const LessonSummary = z.object({
   id: z.string(),
@@ -274,6 +297,12 @@ export const LessonSummary = z.object({
   submittedAt: Iso.nullable(),
   pageCount: z.number().int(),
   itemCount: z.number().int(),
+  /** "web", "Grok Bot" or a device name. null while PENDING_REVIEW. Missing from an older server. */
+  decidedBy: z.string().nullable().optional(),
+  /** Items Grok Bot changed before its approve (0 when it changed nothing or did not decide). */
+  botEditCount: z.number().int().optional(),
+  /** The open "Cần anh/chị xem" flag on the lesson or one of its PENDING variants. */
+  openFlag: OpenFlag.nullable().optional(),
 });
 export const LessonList = z.object({ lessons: z.array(LessonSummary) });
 
@@ -291,12 +320,16 @@ export const WebReviewVariant = z.object({
   status: ReviewVariantStatus,
   createdAt: Iso,
   decidedAt: Iso.nullable(),
+  /** The open flag of this variant. Missing from an older server. */
+  openFlag: OpenFlag.nullable().optional(),
 });
 export type WebReviewVariant = z.infer<typeof WebReviewVariant>;
 
 /** GET /api/web/lessons/:id */
 export const LessonDetail = z.object({
   lesson: LessonSummary.extend({ sourceText: z.string(), reviewedAt: Iso.nullable(), decidedBy: z.string().nullable() }),
+  /** The items Grok Bot changed before its approve, with before/after. [] when none. Missing from an older server. */
+  botChanges: z.array(BotItemChange).optional(),
   pages: z.array(z.object({ id: z.string(), url: z.string() })),
   /** The AI proposals (PENDING_REVIEW). null when the lesson was sent unread. */
   draft: z.object({ imageQuality: ImageQuality, items: z.array(DraftItem) }).nullable(),

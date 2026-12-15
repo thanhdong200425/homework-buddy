@@ -23,8 +23,17 @@ import {
  * REWARD_USED: targetId = the grant id (one message per grant).
  * VARIANT_REVIEW (CONTRACT.md §18): targetId = the first new PENDING variant of the lesson in one cron run,
  * so each run sends at most one message per lesson. The cron builds the text itself (review/variants.ts).
+ * REVIEW_FLAG (CONTRACT.md §21): targetId = the flag id. Built by bot/flags.ts.
+ * REVIEW_STALE (§21): targetId = the lesson id (one message per lesson). Built by bot/stale.ts.
  */
-export type NotificationKind = "HELP" | "LESSON_REVIEW" | "LESSON_UNREAD" | "REWARD_USED" | "VARIANT_REVIEW";
+export type NotificationKind =
+  | "HELP"
+  | "LESSON_REVIEW"
+  | "LESSON_UNREAD"
+  | "REWARD_USED"
+  | "VARIANT_REVIEW"
+  | "REVIEW_FLAG"
+  | "REVIEW_STALE";
 
 /** KV key that says "some message could not be sent". The cron reads only this when it is missing. */
 export const PENDING_FLAG = "tg_pending";
@@ -80,8 +89,8 @@ export async function messageFor(
     const reward = await rewardText(deps.db, n.targetId);
     return reward && withLink(reward.text, `${origin}/kids/${encodeURIComponent(reward.profileId)}?tab=rewards`);
   }
-  // The variant cron builds its own text (it knows the count).
-  if (n.kind === "VARIANT_REVIEW") return null;
+  // The variant cron and the bot code build their own texts (they know the count or the category).
+  if (n.kind === "VARIANT_REVIEW" || n.kind === "REVIEW_FLAG" || n.kind === "REVIEW_STALE") return null;
   const text = await lessonText(deps.db, n.targetId, n.kind);
   return text && withLink(text, `${origin}/lessons/${encodeURIComponent(n.targetId)}`);
 }

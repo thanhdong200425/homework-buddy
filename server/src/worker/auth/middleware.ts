@@ -7,7 +7,8 @@ import { vnDay } from "../ai/budget";
 import { withDbTimeout } from "../ai/tasks";
 import type { Db } from "../db/client";
 import { devices, webSessions } from "../db/schema";
-import type { AppEnv, DeviceCtx, Env } from "../env";
+import type { AppEnv, DeviceCtx, Env, WebSessionCtx } from "../env";
+import { botEnabled } from "../bot/source";
 import { fail } from "../http/errors";
 import { sha256Hex } from "./crypto";
 import { cachedDevice, forgetDevice, rememberDevice } from "./device-cache";
@@ -272,8 +273,34 @@ export const requireWebSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!isSafeMethod(c.req.method) && !csrfOk(c)) return fail(c, "FORBIDDEN", "CSRF check failed");
   const session = await findSession(c);
   if (!session) return fail(c, "UNAUTHENTICATED", "Not logged in");
-  c.set("session", { email: session.email });
+  c.set("session", { email: session.email, role: session.role });
   await next();
+};
+
+/**
+ * Grok Bot may call only these routes (CONTRACT.md §21). Everything else → 403.
+ * Why an allow list: a new owner route stays closed to the bot until someone adds it here.
+ * /api/web/auth/* (me, logout) skips requireWebSession, so it is not in this list.
+ */
+const BOT_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
+  ["GET", /^\/api\/web\/lessons$/],
+  ["GET", /^\/api\/web\/lessons\/[^/]+$/],
+  ["GET", /^\/api\/web\/photos\/[^/]+$/],
+  ["POST", /^\/api\/web\/lessons\/[^/]+\/(approve|reject|flag)$/],
+  ["POST", /^\/api\/web\/review-variants\/[^/]+(\/flag)?$/],
+];
+
+/** True when a bot session may call [method] [path]. */
+export function botMayCall(method: string, path: string): boolean {
+  return BOT_ROUTES.some(([m, p]) => m === method && p.test(path));
+}
+
+/** Runs after requireWebSession. Owner sessions pass; bot sessions only on BOT_ROUTES. */
+export const botAllowed: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (c.var.session.role !== "bot") return next();
+  if (botMayCall(c.req.method, c.req.path)) return next();
+  console.warn("bot_route_denied", c.req.method);
+  return fail(c, "FORBIDDEN", "Not for the bot");
 };
 
 /**
@@ -305,24 +332,35 @@ export function isLocalOrigin(env: Env): boolean {
 
 /**
  * The session of the request cookie, or null (no cookie, unknown id, or expired).
+ * A bot session also counts as none when the bot is off or BOT_EMAIL changed (CONTRACT.md §21).
  * Also writes last_seen_at, at most once per minute.
  */
-export async function findSession(c: Context<AppEnv>): Promise<{ idHash: string; email: string } | null> {
+export async function findSession(
+  c: Context<AppEnv>,
+): Promise<{ idHash: string; email: string; role: WebSessionCtx["role"] } | null> {
   const id = getCookie(c, SESSION_COOKIE);
   if (!id) return null;
   const db: Db = c.get("db");
   const now = c.get("now")();
   const idHash = await sha256Hex(id);
   const [row] = await db
-    .select({ email: webSessions.email, lastSeenAt: webSessions.lastSeenAt })
+    .select({ email: webSessions.email, lastSeenAt: webSessions.lastSeenAt, role: webSessions.role })
     .from(webSessions)
     .where(and(eq(webSessions.idHash, idHash), gt(webSessions.expiresAt, now)))
     .limit(1);
   if (!row) return null;
+  // Any other value than "owner" gets the bot's narrow rights.
+  const role = row.role === "owner" ? "owner" : "bot";
+  if (role === "bot" && !botSessionValid(c.env, row.email)) return null;
   if (isStale(row.lastSeenAt, now)) {
     await db.update(webSessions).set({ lastSeenAt: now }).where(eq(webSessions.idHash, idHash));
   }
-  return { idHash, email: row.email };
+  return { idHash, email: row.email, role };
+}
+
+/** A bot session works only while the bot is on and BOT_EMAIL is still its email. */
+function botSessionValid(env: Env, email: string): boolean {
+  return botEnabled(env) && email === env.BOT_EMAIL!.trim().toLowerCase();
 }
 
 function bearerToken(header: string | undefined): string | null {

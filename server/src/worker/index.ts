@@ -2,8 +2,10 @@
 // must be mounted or changed here.
 import { Hono } from "hono";
 import { aiRoutes } from "./ai/routes";
-import { deviceAuth, requireWebSession } from "./auth/middleware";
+import { botAllowed, deviceAuth, requireWebSession } from "./auth/middleware";
 import { authRoutes } from "./auth/routes";
+import { retryMissedPing } from "./bot/ping";
+import { runStaleCron } from "./bot/stale";
 import { createDb } from "./db/client";
 import type { AppEnv, Env } from "./env";
 import { fail } from "./http/errors";
@@ -38,6 +40,11 @@ export function buildApp() {
     if (c.req.path.startsWith("/api/web/auth/")) return next();
     return requireWebSession(c, next);
   });
+  // Grok Bot sessions may call only an allow list of routes (CONTRACT.md §21).
+  app.use("/api/web/*", async (c, next) => {
+    if (c.req.path.startsWith("/api/web/auth/")) return next();
+    return botAllowed(c, next);
+  });
 
   app.route("/", imageRoutes);
   app.route("/api/web/auth", authRoutes);
@@ -65,10 +72,13 @@ const app = buildApp();
  * Every 15 minutes. Each part reads its own KV flag first and opens Postgres only when needed.
  * 1. Review variants (CONTRACT.md §18). Its new messages are sent in the background (waitUntil).
  * 2. Telegram messages that could not be sent before (§10).
+ * 3. Grok Bot (§21): a missed webhook ping (KV only), and once a day at 20:00 VN the stale lesson check.
  */
 export async function runCron(env: Env, ctx: ExecutionContext): Promise<void> {
   await runVariantsCron(env, ctx);
   await handleCron(env, ctx);
+  await retryMissedPing(env);
+  await runStaleCron(env, ctx);
 }
 
 export default {

@@ -231,7 +231,7 @@ describe("web pages", () => {
       ["v2", "i1", 2, "PENDING", null],
       ["v3", "i2", 1, "REJECTED", "2026-11-11T06:00:00.000Z"],
     ]);
-    expect(before.variants?.[0]).toEqual({ ...dto("v1", "i1", 1), status: "READY", createdAt: "2026-11-11T05:00:00.000Z", decidedAt: null });
+    expect(before.variants?.[0]).toEqual({ ...dto("v1", "i1", 1), status: "READY", createdAt: "2026-11-11T05:00:00.000Z", decidedAt: null, openFlag: null });
     await decideOk("v2", uuid(20), "APPROVE");
     const after = LessonDetail.parse(await (await call("/lessons/l1")).json());
     expect(after.variants?.find((v) => v.id === "v2")).toMatchObject({ status: "READY", decidedAt: NOW.toISOString() });

@@ -4,6 +4,13 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 
 ## 2026-12-15
 
+- Grok Bot reviewer (`docs/decisions/grok-bot.md`, CONTRACT §21) built on branch `claude/grok-bot`.
+  Not merged, not deployed. Migration `0006_grok_bot.sql` is not applied to Neon yet.
+- Tested: `npm run verify` (975 tests), and locally in the browser with a local Worker and Postgres:
+  bot sign-in (wrong password message), bot sees only "Duyệt bài", flag → `REVIEW_FLAG` row without
+  the note, 3 edits refused (422), 1 edit approved, owner sees the badge, the flag and the before/after.
+- Not tested: a real Grok Bot run, the routine webhook format, Telegram delivery of the new kinds.
+
 - Check flow: no more confirm step for every question (Todoist "duyệt từng câu khi chấm bài").
   The app grades at once, then rechecks only wrong or unsure questions (`CheckStep.Recheck`).
 - Merged into `main` on this Mac. No Worker change, no Room change.

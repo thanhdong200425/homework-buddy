@@ -165,6 +165,29 @@ describe("generateVariants", () => {
     expect(vi.mocked(queueNotification).mock.calls[0]![1].text).toContain("Có 4 câu ôn mới");
   });
 
+  it("noVariantReviewMessageWhenBotOn: no Telegram message, one webhook ping instead (CONTRACT.md §21)", async () => {
+    env = fakeEnv({ BOT_EMAIL: "bot@example.com", BOT_PASSWORD_HASH: "pbkdf2-sha256$1$a$b", GROK_ROUTINE_WEBHOOK_URL: "https://grok.example.com/hook" });
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await addLesson("tv", "TIENG_VIET", "Mùa thu");
+      await addItem("t1", "tv", { createdOrder: 1 });
+      const { deps: d } = deps(() => message({ variants: [v("Câu A", "Đáp A")] }));
+      const pending: Promise<unknown>[] = [];
+      d.waitUntil = (p) => void pending.push(p);
+      expect(await generateVariants(d)).toMatchObject({ pending: 1 });
+      await Promise.all(pending);
+      expect(queueNotification).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.parse((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toEqual({
+        reason: "VARIANT",
+        link: "https://hb.example.workers.dev/lessons?status=READY",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("picks at most 4 items in created order; skips English, retired, unapproved, full, failed and recent items", async () => {
     await addLesson("en", "TIENG_ANH");
     await addLesson("draft", "TOAN", "Bài", "PENDING_REVIEW");

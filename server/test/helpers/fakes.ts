@@ -93,7 +93,8 @@ export interface MountOptions {
   db: Db;
   now?: () => Date;
   device?: DeviceCtx;
-  session?: WebSessionCtx;
+  /** role defaults to "owner". */
+  session?: Omit<WebSessionCtx, "role"> & { role?: WebSessionCtx["role"] };
   anthropic?: AppEnv["Variables"]["anthropic"];
 }
 
@@ -108,7 +109,7 @@ export function mountForTest(routes: HonoType<AppEnv>, path: string, opts: Mount
     c.set("closeDb", async () => {});
     c.set("now", opts.now ?? (() => new Date()));
     if (opts.device) c.set("device", opts.device);
-    if (opts.session) c.set("session", opts.session);
+    if (opts.session) c.set("session", { role: "owner", ...opts.session });
     if (opts.anthropic) c.set("anthropic", opts.anthropic);
     await next();
   });

@@ -1094,6 +1094,7 @@ legend.field-label {
 }
 
 input[type="text"],
+input[type="email"],
 input[type="password"],
 textarea,
 select {
@@ -1754,4 +1755,90 @@ details summary {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* ---------- Grok Bot (CONTRACT.md §21) ---------- */
+
+/* "Đăng nhập bằng email": a quiet text link under the Google button. */
+.text-link {
+  min-height: var(--tap);
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.text-link:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
+
+.login-form {
+  width: 100%;
+  display: grid;
+  text-align: left;
+}
+
+.login-form .btn {
+  width: 100%;
+}
+
+/* Badges under a lesson title in the list. */
+.row-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.flag-box p {
+  margin: 0;
+}
+
+.bot-changes h2 {
+  margin: 0 0 12px;
+  font-size: 1.05rem;
+}
+
+/* Before → after. Stacked on a phone, side by side on a wide screen. */
+.bot-change {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.bot-change:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.bot-change-side h4 {
+  margin: 0 0 4px;
+  font-size: 0.85rem;
+  color: var(--ink-3);
+}
+
+.bot-change-arrow {
+  color: var(--ink-3);
+  justify-self: center;
+  transform: rotate(90deg);
+}
+
+@media (min-width: 720px) {
+  .bot-change {
+    grid-template-columns: 1fr auto 1fr;
+    align-items: start;
+  }
+
+  .bot-change-arrow {
+    transform: none;
+    padding-top: 22px;
+  }
 }

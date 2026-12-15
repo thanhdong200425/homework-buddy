@@ -19,6 +19,7 @@ import type {
   Verdict,
 } from "../shared/api";
 import { parseMarkup } from "../shared/english-level";
+import type { FlagCategory } from "../shared/web-api";
 
 export type SubjectValue = z.infer<typeof Subject>;
 export type QuestionTypeValue = z.infer<typeof QuestionType>;
@@ -414,11 +415,30 @@ export function aiErrorText(code: string): string {
   }
 }
 
-/** Who made a decision: "web" or a device name. */
+/** The decidedBy name the Worker sends for a Grok Bot decision (source "web-bot", CONTRACT.md §21). */
+export const BOT_NAME = "Grok Bot";
+
+/** Who made a decision: "web", "Grok Bot" or a device name. */
 export function decidedByText(decidedBy: string | null): string {
   if (decidedBy === null) return "";
+  if (decidedBy === BOT_NAME) return `bởi ${BOT_NAME}`;
   return decidedBy === "web" ? "trên web" : `trên ${decidedBy}`;
 }
+
+// ---------- Grok Bot flags ("Cần anh/chị xem", CONTRACT.md §21) ----------
+
+/** The one place for the flag category words. The lesson page and the variant list both use it. */
+export const FLAG_CATEGORY_TEXT: Readonly<Record<FlagCategory, string>> = {
+  OFFENSIVE: "Xúc phạm",
+  ABSURD: "Phi lý",
+  UNETHICAL: "Sai đạo đức",
+  ILLEGAL: "Phạm luật",
+  UNSURE: "Bot không chắc",
+  TOO_MANY_EDITS: "Phải sửa nhiều",
+};
+
+/** The categories in the order of the radio list. */
+export const FLAG_CATEGORIES: readonly FlagCategory[] = ["OFFENSIVE", "ABSURD", "UNETHICAL", "ILLEGAL", "UNSURE", "TOO_MANY_EDITS"];
 
 // ---------- Math (copy of the helpers in ParentViewModel.kt) ----------
 

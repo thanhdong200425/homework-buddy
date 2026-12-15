@@ -10,12 +10,17 @@
 // - Writes without the X-HB header answer 403, like the Worker.
 // - Rewards: POST with the same id again answers the saved row (like the Worker).
 // - Lesson l4 has review variants (CONTRACT.md §18): one PENDING to try "Duyệt" / "Bỏ", and one bonus card.
+// - Grok Bot (CONTRACT.md §21): "Đăng nhập bằng email" logs in as the bot with any email and password,
+//   except password "sai" (401) and "khoa" (429). The bot gets 403 outside its allow list.
+//   Lesson l6 has an open flag, lesson l7 was approved by the bot with 1 edit. A bot approve that
+//   changes more than 1/3 of the items answers 422 TOO_MANY_EDITS, like the Worker.
 
 import type { z } from "zod";
 import type { Change, ChangeEntry, DecisionAnswer, DecisionItem, QuestionPatch } from "../../shared/api";
 import { previewReviewQueue } from "../../shared/review-preview";
-import type { HelpSummary, KidCard, LessonSummary, RewardDto, WebSimilarAnswer } from "../../shared/web-api";
-import { WebGenerateReviewRequest, WebManageReviewRequest, WebVariantDecide } from "../../shared/web-api";
+import type { DraftItem } from "../../shared/api";
+import type { BotItemChange, HelpSummary, KidCard, LessonSummary, OpenFlag, RewardDto, WebRole, WebSimilarAnswer } from "../../shared/web-api";
+import { WebFlagRequest, WebGenerateReviewRequest, WebManageReviewRequest, WebVariantDecide } from "../../shared/web-api";
 import { vnDay, vnToday } from "../format";
 import { createMockDb } from "./fixtures";
 import type { MockDb, MockReward } from "./fixtures";
@@ -33,21 +38,52 @@ function fail(status: number, code: string, message: string, extra: Json = {}): 
   return json(status, { code, message, ...extra });
 }
 
-function readLogin(): boolean {
+/** null = logged out. "1" (older value) = the owner. */
+function readLogin(): WebRole | null {
   try {
-    return window.sessionStorage.getItem(LOGIN_KEY) === "1";
+    const value = window.sessionStorage.getItem(LOGIN_KEY);
+    if (value === "bot") return "bot";
+    return value === null ? null : "owner";
   } catch {
-    return false;
+    return null;
   }
 }
 
-function writeLogin(on: boolean) {
+function writeLogin(role: WebRole | null) {
   try {
-    if (on) window.sessionStorage.setItem(LOGIN_KEY, "1");
+    if (role !== null) window.sessionStorage.setItem(LOGIN_KEY, role === "bot" ? "bot" : "1");
     else window.sessionStorage.removeItem(LOGIN_KEY);
   } catch {
     // Private mode: the login is only kept in memory.
   }
+}
+
+/** Like the Worker's allow list (CONTRACT.md §21): the only API routes a bot session may call. */
+const BOT_ROUTES: ReadonlyArray<[method: string, path: RegExp]> = [
+  ["GET", /^\/api\/web\/auth\/me$/],
+  ["GET", /^\/api\/web\/lessons$/],
+  ["GET", /^\/api\/web\/lessons\/[^/]+$/],
+  ["GET", /^\/api\/web\/photos\/[^/]+$/],
+  ["POST", /^\/api\/web\/lessons\/[^/]+\/(approve|reject|flag)$/],
+  ["POST", /^\/api\/web\/review-variants\/[^/]+(\/flag)?$/],
+];
+
+/** Items added, removed, or changed (compared by id with the draft). Same idea as the Worker's itemChanges. */
+export function mockItemChanges(draft: readonly DraftItem[], approved: readonly DecisionItem[]): BotItemChange[] {
+  const changes: BotItemChange[] = [];
+  const byId = new Map(approved.filter((item) => item.id !== undefined).map((item) => [item.id, item]));
+  for (const before of draft) {
+    const after = byId.get(before.id) ?? null;
+    if (after === null) changes.push({ before, after: null });
+    else if (after.question !== before.question || after.answer !== before.answer || after.hint !== before.hint || after.criteria !== before.criteria) {
+      changes.push({ before, after });
+    }
+  }
+  const draftIds = new Set(draft.map((item) => item.id));
+  for (const after of approved) {
+    if (after.id === undefined || !draftIds.has(after.id)) changes.push({ before: null, after });
+  }
+  return changes;
 }
 
 /** Builds the mock handler. Exported for tests; the app uses installMockApi(). */
@@ -95,8 +131,14 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
   function lessonSummary(id: string): z.infer<typeof LessonSummary> | null {
     const detail = db.lessons[id];
     if (!detail) return null;
-    const { sourceText: _s, reviewedAt: _r, decidedBy: _d, ...summary } = detail.lesson;
-    return summary;
+    const { sourceText: _s, reviewedAt: _r, ...summary } = detail.lesson;
+    // Like the Worker: the flag of the lesson, or of one of its PENDING variants.
+    const variantFlag = (detail.variants ?? []).find((v) => v.status === "PENDING" && v.openFlag)?.openFlag ?? null;
+    return {
+      ...summary,
+      botEditCount: detail.lesson.decidedBy === "Grok Bot" ? (detail.botChanges?.length ?? 0) : 0,
+      openFlag: detail.lesson.openFlag ?? variantFlag,
+    };
   }
 
   function helpSummary(id: string): z.infer<typeof HelpSummary> | null {
@@ -154,16 +196,29 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
     if (path === "/api/web/auth/config") return json(200, { googleClientId: "mock-client-id.apps.googleusercontent.com" });
     if (path === "/api/web/auth/google" && method === "POST") {
       db.loggedIn = true;
-      writeLogin(true);
-      return json(200, { email: db.email });
+      db.role = "owner";
+      writeLogin("owner");
+      return json(200, { email: db.email, role: "owner" });
+    }
+    if (path === "/api/web/auth/password" && method === "POST") {
+      const email = typeof body.email === "string" ? body.email.trim() : "";
+      const password = typeof body.password === "string" ? body.password : "";
+      if (password === "khoa") return fail(429, "RATE_LIMITED", "Too many tries");
+      if (email === "" || password === "" || password === "sai") return fail(401, "UNAUTHENTICATED", "Wrong email or password");
+      db.loggedIn = true;
+      db.role = "bot";
+      writeLogin("bot");
+      return json(200, { email, role: "bot" });
     }
     if (path === "/api/web/auth/logout" && method === "POST") {
       db.loggedIn = false;
-      writeLogin(false);
+      db.role = "owner";
+      writeLogin(null);
       return new Response(null, { status: 204 });
     }
     if (!db.loggedIn) return fail(401, "UNAUTHENTICATED", "Not logged in");
-    if (path === "/api/web/auth/me") return json(200, { email: db.email });
+    if (db.role === "bot" && !BOT_ROUTES.some(([m, p]) => m === method && p.test(path))) return fail(403, "FORBIDDEN", "Not for the bot");
+    if (path === "/api/web/auth/me") return json(200, { email: db.email, role: db.role });
 
     // ---------- Read ----------
     if (method === "GET") {
@@ -319,6 +374,7 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         if (found.status !== "PENDING") return { applied: false, change: null, message: null };
         found.status = input.data.action === "APPROVE" ? "READY" : "REJECTED";
         found.decidedAt = new Date().toISOString();
+        found.openFlag = null;
         const variants = (detail.variants ?? [])
           .filter((v) => v.itemId === found.itemId && v.status === "READY")
           .sort((a, b) => a.position - b.position)
@@ -362,6 +418,28 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
       return json(200, result);
     }
 
+    match = /^\/api\/web\/(lessons|review-variants)\/([^/]+)\/flag$/.exec(path);
+    if (match) {
+      const id = decodeURIComponent(match[2] ?? "");
+      const input = WebFlagRequest.safeParse(body);
+      if (!input.success) return fail(400, "INVALID_BODY", "Bad flag body");
+      const flag: OpenFlag = { id: crypto.randomUUID(), ...input.data, createdAt: new Date().toISOString() };
+      if (match[1] === "lessons") {
+        const detail = db.lessons[id];
+        if (!detail) return fail(404, "NOT_FOUND", "No such lesson");
+        if (detail.lesson.status !== "PENDING_REVIEW") return fail(409, "NOT_PENDING", "Lesson is not waiting for review");
+        if (detail.lesson.openFlag) return fail(409, "ALREADY_FLAGGED", "Already flagged");
+        detail.lesson = { ...detail.lesson, openFlag: flag };
+        return json(201, flag);
+      }
+      const found = Object.values(db.lessons).flatMap(({ variants = [] }) => variants).find((v) => v.id === id);
+      if (!found) return fail(404, "NOT_FOUND", "No such variant");
+      if (found.status !== "PENDING") return fail(409, "NOT_PENDING", "Variant is not waiting for review");
+      if (found.openFlag) return fail(409, "ALREADY_FLAGGED", "Already flagged");
+      found.openFlag = flag;
+      return json(201, flag);
+    }
+
     match = /^\/api\/web\/lessons\/([^/]+)\/(approve|reject)$/.exec(path);
     if (match) {
       const id = decodeURIComponent(match[1] ?? "");
@@ -387,8 +465,9 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         });
         return fail(409, "ALREADY_DECIDED", "Already decided", { winner });
       }
+      const decidedBy = db.role === "bot" ? "Grok Bot" : "web";
       if (match[2] === "reject") {
-        detail.lesson = { ...detail.lesson, status: "REJECTED", reviewedAt: new Date(reviewedAt).toISOString(), decidedBy: "web" };
+        detail.lesson = { ...detail.lesson, status: "REJECTED", reviewedAt: new Date(reviewedAt).toISOString(), decidedBy, openFlag: null };
         return decide(decisionId, () => ({
           applied: true,
           change: entry(decisionId, { kind: "LESSON_DECIDED", lessonId: id, status: "REJECTED", title: detail.lesson.title, subject: detail.lesson.subject, reviewedAt, items: [] }),
@@ -396,6 +475,9 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
         }));
       }
       const list = body.items as DecisionItem[];
+      const draftItems = detail.draft?.items ?? [];
+      const botChanges = db.role === "bot" ? mockItemChanges(draftItems, list) : [];
+      if (botChanges.length > Math.floor(draftItems.length / 3)) return fail(422, "TOO_MANY_EDITS", "Flag this lesson instead");
       const finalIds = list.map((item) => item.id ?? crypto.randomUUID());
       // Like the Worker (CONTRACT.md §16): follow similarOf to a non-SIMILAR item of the same list.
       const rootOf = (index: number): string | null => {
@@ -433,9 +515,19 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
       const subject = body.subject as typeof detail.lesson.subject;
       db.lessons[id] = {
         ...detail,
-        lesson: { ...detail.lesson, title, subject, status: "READY", itemCount: items.length, reviewedAt: new Date(reviewedAt).toISOString(), decidedBy: "web" },
+        lesson: {
+          ...detail.lesson,
+          title,
+          subject,
+          status: "READY",
+          itemCount: items.length,
+          reviewedAt: new Date(reviewedAt).toISOString(),
+          decidedBy,
+          openFlag: null,
+        },
         draft: null,
         items,
+        botChanges,
       };
       return decide(decisionId, () => ({
         applied: true,
@@ -615,7 +707,9 @@ export function createMockHandler(db: MockDb = createMockDb(), options: { latenc
 /** Replaces window.fetch for /api/web/* with the mock (dev only, see main.tsx). */
 export function installMockApi(): void {
   const db = createMockDb();
-  db.loggedIn = readLogin();
+  const login = readLogin();
+  db.loggedIn = login !== null;
+  db.role = login ?? "owner";
   const original = window.fetch.bind(window);
   window.fetch = createMockHandler(db)(original);
   console.info("Homework Buddy: mock API is on (fake data). Add ?mock=0 to the address to turn it off.");

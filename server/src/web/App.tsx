@@ -2,10 +2,18 @@
 // - Mobile first: on a phone the main menu is a bar at the bottom (easy to reach with the thumb).
 //   On a wide screen the same menu sits in the top bar.
 // - A 401 from any API call sends the user to /login (and back to this page after login).
+// - Grok Bot (role "bot", CONTRACT.md §21): the menu has only "Duyệt bài", and every other page goes
+//   to /lessons. The page shows at once (no wait for /me, so the owner gets no extra delay). When /me
+//   says "bot", an owner page is replaced by /lessons. The menu stays empty until /me answers.
+//   When /me fails (not 401), the layout acts as the owner: an older server has no role.
+//   After the email login, LoginPage already sends the bot to /lessons.
 
 import { lazy, Suspense, useEffect, useRef } from "react";
-import { BrowserRouter, Link, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from "react-router";
-import { setUnauthorizedHandler } from "./api";
+import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from "react-router";
+import type { WebRole } from "../shared/web-api";
+import { api, roleOf, setUnauthorizedHandler } from "./api";
+import { botMayOpen } from "./botRoutes";
+import { useLoad } from "./hooks";
 import { isMockMode } from "./mode";
 import { Empty, Loading, PageTitle } from "./ui";
 import { HelpDetailPage } from "./pages/HelpDetailPage";
@@ -85,6 +93,11 @@ const NAV = [
 
 function Layout() {
   const location = useLocation();
+  // Loaded once: the layout stays mounted while the user moves between pages.
+  const [me] = useLoad(() => api.me(), []);
+  const role: WebRole | null = me.status === "loading" ? null : me.status === "ready" ? roleOf(me.data) : "owner";
+  const nav = role === null ? [] : role === "bot" ? NAV.filter((item) => item.to === "/lessons") : NAV;
+  const redirect = role === "bot" && !botMayOpen(location.pathname);
   // Scroll to the top on a new page (not on a tab change inside the same page).
   useEffect(() => {
     window.scrollTo?.(0, 0);
@@ -96,12 +109,12 @@ function Layout() {
         Tới nội dung chính
       </a>
       <header className="topbar">
-        <Link to="/" className="brand">
+        <Link to={role === "bot" ? "/lessons" : "/"} className="brand">
           <span aria-hidden="true">📚</span> Homework Buddy
         </Link>
         {import.meta.env.DEV && isMockMode() && <span className="mock-badge">Dữ liệu giả</span>}
         <nav className="main-nav" aria-label="Menu chính">
-          {NAV.map((item) => (
+          {nav.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => (isActive ? "nav-item nav-active" : "nav-item")}>
               <NavIcon name={item.icon} />
               <span>{item.label}</span>
@@ -110,7 +123,7 @@ function Layout() {
         </nav>
       </header>
       <main id="main" className="main">
-        <Outlet />
+        {redirect ? <Navigate to="/lessons" replace /> : <Outlet />}
       </main>
     </div>
   );

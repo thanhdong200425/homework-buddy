@@ -32,6 +32,8 @@ older sibling, Neon Postgres (Hyperdrive) and R2 for photos.
   Worker) contain no photos and no real names. Logs hold only ids, codes and numbers.
 - Model: only Claude Haiku 5.5 (`claude-haiku-5-5`). The user decided this. Do not add another model,
   a model setting, or a fallback to another model (not even Sonnet for hard photos).
+  - Grok Bot (`docs/decisions/grok-bot.md`) is an outside reviewer. It signs in to the web dashboard
+    like a person. The app and the Worker never call Grok; the Worker only calls its routine webhook.
 - No free chat with the AI. The app only shows fields from structured outputs.
 - Dates and "today" use `Asia/Ho_Chi_Minh` through `AppClock`. Never use the device zone directly.
 - Versions: only use versions in `gradle/libs.versions.toml`. Do not bump versions in a drive-by.

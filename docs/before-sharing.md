@@ -32,6 +32,10 @@ family gets the APK, the web link, or a paid plan.
      prompt (done), monitoring (ai_calls), and a public page about compliance (not done).
    - Use nicknames, not real names (Telegram messages and the web show the nickname).
    - Photos are kept 90 days in R2 (lifecycle rule `photos-90d`). Say this in the policy.
+   - Grok Bot (`docs/decisions/grok-bot.md`) reads lesson photos and text on the web dashboard.
+     That sends children's homework pages to xAI, which may use third-party models. xAI's consumer
+     terms say Grok is not for children under 13. Turn the bot off, or get consent and say it in the
+     policy, before sharing.
 6. **Google sign-in app.** It is in "Testing". Publishing needs a homepage, a privacy policy and terms,
    and maybe Google verification.
 7. **Free plan limits.** Workers 10 ms CPU per request, Neon 100 CU-hours per month, KV 1000 writes per

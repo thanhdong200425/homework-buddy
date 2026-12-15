@@ -9,23 +9,29 @@
 // - The new item has origin SIMILAR and similarOf = the id of the root item. Nothing is saved before "Duyệt".
 // - A PARENT root has no id yet, so the browser gives it one (the server keeps a browser id).
 // - While the AI works, "Duyệt" and "Từ chối" are off, so the parent does not approve in the middle.
+// Grok Bot (CONTRACT.md §21):
+// - "Cần anh/chị xem" sends a flag (category + note). An open flag shows as a yellow box on top,
+//   and the flag button is hidden while it is open.
+// - Approve can answer 422 TOO_MANY_EDITS (the bot changed more than 1/3 of the items).
+// - A READY lesson that the bot edited shows the changed items, before → after.
 
 import { useRef, useState } from "react";
 import type { z } from "zod";
 import { useNavigate, useParams } from "react-router";
-import { api, toApiError } from "../api";
+import { api, isTooManyEdits, toApiError } from "../api";
 import type { ApiError } from "../api";
 import type { DecisionItem, ReviewOrigin } from "../../shared/api";
-import type { LessonDetail } from "../../shared/web-api";
+import type { BotItemChange, LessonDetail } from "../../shared/web-api";
 import { MaxReviewPromptLength } from "../../shared/web-api";
 import { decidedByText, formatTimeDate, originText, stripMarkup, SUBJECTS, subjectLabel } from "../format";
 import type { SubjectValue } from "../format";
 import { useDecision, useLoad } from "../hooks";
 import { ReviewItemActions } from "./ReviewItemActions";
 import { ReviewVariantList } from "./ReviewVariantList";
-import { Banner, Chip, ConfirmDialog, Empty, LoadView, PageTitle, PhotoGrid, Section, decisionErrorText } from "../ui";
+import { Banner, Chip, ConfirmDialog, Empty, Info, LoadView, PageTitle, PhotoGrid, Section, decisionErrorText } from "../ui";
 import type { BannerTone } from "../ui";
 import { lessonTitle } from "./LessonsPage";
+import { FLAG_BUTTON_LABEL, FlagDialog, OpenFlagBox } from "./FlagParts";
 
 type Detail = z.infer<typeof LessonDetail>;
 type Origin = z.infer<typeof ReviewOrigin>;
@@ -37,6 +43,7 @@ const MAX_AVOID_LENGTH = 1000;
 export const MSG_ALREADY_DECIDED = "Bài này đã được xử lý trên tablet";
 const MSG_NEEDS_ITEM = "Bài cần ít nhất 1 câu hỏi có đáp án.";
 const MSG_TOO_MANY = `Một bài chỉ có tối đa ${MAX_ITEMS} câu hỏi.`;
+export const MSG_TOO_MANY_EDITS = "Sửa quá nhiều câu, hãy bấm Cần anh/chị xem";
 
 export interface EditItem {
   /** Local key for React (stable while the list changes, never used twice). */
@@ -141,6 +148,10 @@ export function LessonDetailPage() {
                 setNotice({ tone: "warn", text: MSG_ALREADY_DECIDED });
                 reload();
               }}
+              onStale={(text) => {
+                setNotice({ tone: "warn", text });
+                reload();
+              }}
             />
           ) : (
             <LessonResult detail={detail} onStale={reload} />
@@ -187,10 +198,13 @@ function LessonEditor({
   detail,
   onNotice,
   onAlreadyDecided,
+  onStale,
 }: {
   detail: Detail;
   onNotice: (notice: Notice | null) => void;
   onAlreadyDecided: () => void;
+  /** The page is old (for example someone flagged first): show [text] and load again. */
+  onStale: (text: string) => void;
 }) {
   const navigate = useNavigate();
   const { lesson } = detail;
@@ -210,6 +224,8 @@ function LessonEditor({
     })),
   );
   const [confirmReject, setConfirmReject] = useState(false);
+  const [flagging, setFlagging] = useState(false);
+  const openFlag = lesson.openFlag ?? null;
   const { run, busy } = useDecision();
   // Keys are never used twice, so the per-item state below never moves to another item.
   const nextKey = useRef(detail.draft?.items.length ?? 0);
@@ -376,7 +392,7 @@ function LessonEditor({
         onAlreadyDecided();
         return;
       case "failed":
-        onNotice({ tone: "error", text: decisionErrorText(outcome.error) });
+        onNotice({ tone: "error", text: isTooManyEdits(outcome.error) ? MSG_TOO_MANY_EDITS : decisionErrorText(outcome.error) });
         return;
     }
   }
@@ -415,6 +431,7 @@ function LessonEditor({
         subtitle={`${lesson.nickname}${lesson.submittedAt ? ` · gửi lúc ${formatTimeDate(lesson.submittedAt)}` : ""}`}
         back={{ to: "/lessons", label: "Duyệt bài" }}
       />
+      {openFlag && <OpenFlagBox flag={openFlag} />}
       {(!lesson.extracted || detail.draft === null) && (
         <Banner tone="warn">AI chưa đọc được các trang này. Anh/chị có thể nhập hướng dẫn cho AI hoặc tự thêm câu.</Banner>
       )}
@@ -511,19 +528,53 @@ function LessonEditor({
           <p className="field-help">AI đang tạo {generatingReview ? "câu hỏi" : "câu tương tự"}. Anh/chị chờ xong rồi duyệt nhé.</p>
         )}
         <div className="action-buttons">
+          {openFlag === null && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setFlagging(true)}
+              disabled={busy || anyGenerating}
+              data-testid="flag-open"
+            >
+              {FLAG_BUTTON_LABEL}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-danger-ghost"
             onClick={() => setConfirmReject(true)}
             disabled={busy || anyGenerating}
+            data-testid="lesson-reject"
           >
             Từ chối
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => void approve()} disabled={busy || anyGenerating}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void approve()}
+            disabled={busy || anyGenerating}
+            data-testid="lesson-approve"
+          >
             {busy ? "Đang gửi…" : "Duyệt"}
           </button>
         </div>
       </div>
+
+      {flagging && (
+        <FlagDialog
+          title="Nhờ anh/chị xem bài này"
+          send={(body) => api.flagLesson(lesson.id, body)}
+          onSent={() => {
+            setFlagging(false);
+            void navigate("/lessons", { state: { flash: "Đã gửi bài này cho anh/chị xem." } });
+          }}
+          onConflict={(text) => {
+            setFlagging(false);
+            onStale(text);
+          }}
+          onCancel={() => setFlagging(false)}
+        />
+      )}
 
       {confirmReject && (
         <ConfirmDialog
@@ -678,6 +729,7 @@ function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void
   return (
     <>
       <PageTitle title={lessonTitle(lesson)} subtitle={`${lesson.nickname} · ${subjectLabel(lesson.subject)}`} back={{ to: "/lessons", label: "Duyệt bài" }} />
+      {lesson.openFlag && <OpenFlagBox flag={lesson.openFlag} />}
       <div className="card">
         <p>
           <Chip tone={approved ? "good" : lesson.status === "REJECTED" ? "bad" : "neutral"}>
@@ -687,6 +739,7 @@ function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void
           {lesson.reviewedAt && <span className="muted"> · {formatTimeDate(lesson.reviewedAt)}</span>}
         </p>
       </div>
+      {approved && (detail.botChanges?.length ?? 0) > 0 && <BotChangesBox changes={detail.botChanges ?? []} />}
       <Section title="Ảnh các trang">
         <PhotoGrid photos={pages} />
       </Section>
@@ -745,5 +798,53 @@ function LessonResult({ detail, onStale }: { detail: Detail; onStale: () => void
         </Section>
       )}
     </>
+  );
+}
+
+/** One side of a bot change: the item fields, or "—" when the item did not exist on that side. */
+function ChangeSide({
+  label,
+  item,
+  other,
+}: {
+  label: string;
+  item: BotItemChange["before"] | BotItemChange["after"];
+  other: BotItemChange["before"] | BotItemChange["after"];
+}) {
+  return (
+    <div className="bot-change-side">
+      <h4>{label}</h4>
+      {item === null ? (
+        <p className="muted">—</p>
+      ) : (
+        <dl className="facts">
+          <Info label="Câu hỏi">{stripMarkup(item.question)}</Info>
+          <Info label="Đáp án">{stripMarkup(item.answer)}</Info>
+          {/* Hint and criteria only when they changed, so the box stays short. */}
+          {item.hint !== (other?.hint ?? "") && item.hint !== "" && <Info label="Gợi ý">{stripMarkup(item.hint)}</Info>}
+          {item.criteria !== (other?.criteria ?? "") && item.criteria !== "" && <Info label="Tiêu chí chấm">{item.criteria}</Info>}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/** "Bot đã sửa N câu": each item Grok Bot changed before its approve, before → after. */
+export function BotChangesBox({ changes }: { changes: readonly BotItemChange[] }) {
+  return (
+    <section className="card bot-changes" data-testid="bot-changes" aria-label={`Bot đã sửa ${changes.length} câu`}>
+      <h2>Bot đã sửa {changes.length} câu</h2>
+      <ol className="plain-list stack">
+        {changes.map((change, index) => (
+          <li key={index} className="bot-change">
+            <ChangeSide label="Trước" item={change.before} other={change.after} />
+            <span className="bot-change-arrow" aria-hidden="true">
+              →
+            </span>
+            <ChangeSide label="Sau" item={change.after} other={change.before} />
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

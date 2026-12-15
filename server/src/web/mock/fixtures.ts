@@ -17,6 +17,7 @@ import type {
   SessionSummary,
   Stats,
   WebReviewVariant,
+  WebRole,
 } from "../../shared/web-api";
 import { addDays, vnToday } from "../format";
 
@@ -58,6 +59,8 @@ export const EXPIRED_PHOTO_URL = "/api/web/photos/mock-expired";
 
 export interface MockDb {
   loggedIn: boolean;
+  /** "bot" after the email + password login (Grok Bot, CONTRACT.md §21). */
+  role: WebRole;
   email: string;
   profiles: z.infer<typeof ProfileList>["profiles"];
   devices: Device[];
@@ -341,6 +344,73 @@ export function createMockDb(now: number = Date.now()): MockDb {
       pages: [{ id: "l5-p1", url: EXPIRED_PHOTO_URL }],
       draft: null,
       items: [],
+    },
+    // Grok Bot (CONTRACT.md §21): a lesson the bot flagged ("Cần anh/chị xem"). It still waits for review.
+    l6: {
+      lesson: lessonSummary("l6", 1, {
+        title: "Bài 8: Chuyện trong rừng",
+        itemCount: 2,
+        pageCount: 1,
+        submittedAt: ago(5 * 60, now),
+        openFlag: {
+          id: "f-l6",
+          category: "ABSURD",
+          note: "Câu 2 hỏi \"con hổ bay lên trời\", trong ảnh không có câu này.",
+          createdAt: ago(4 * 60, now),
+        },
+      }),
+      pages: [{ id: "l6-p1", url: fakePhoto("Tiếng Việt", 300) }],
+      draft: {
+        imageQuality: "CLEAR",
+        items: [
+          {
+            id: "d-61",
+            question: "Các con vật trong rừng làm gì khi trời mưa?",
+            answer: "Chúng trú mưa dưới gốc cây.",
+            hint: "",
+            criteria: "",
+            sourceQuote: "trú mưa dưới gốc cây",
+            origin: "BOOK",
+          },
+          {
+            id: "d-62",
+            question: "Vì sao con hổ bay lên trời?",
+            answer: "Vì nó có cánh.",
+            hint: "",
+            criteria: "",
+            sourceQuote: "",
+            origin: "GENERATED",
+          },
+        ],
+      },
+      items: [],
+    },
+    // Grok Bot: a lesson the bot approved after it fixed 1 of 3 items.
+    l7: {
+      lesson: lessonSummary("l7", 1, {
+        title: "Phép chia có dư",
+        subject: "TOAN",
+        status: "READY",
+        itemCount: 3,
+        pageCount: 1,
+        submittedAt: ago(2 * 24 * 60, now),
+        reviewedAt: ago(2 * 24 * 60 - 20, now),
+        decidedBy: "Grok Bot",
+        botEditCount: 1,
+      }),
+      pages: [{ id: "l7-p1", url: fakePhoto("Toán", 160) }],
+      draft: null,
+      items: [
+        reviewItem("l7", "p2", 0, "17 : 5 bằng bao nhiêu?", "3 dư 2"),
+        reviewItem("l7", "p2", 1, "23 : 4 bằng bao nhiêu?", "5 dư 3"),
+        reviewItem("l7", "p2", 2, "30 : 7 bằng bao nhiêu?", "4 dư 2"),
+      ],
+      botChanges: [
+        {
+          before: { id: "l7-i1", question: "23 : 4 bằng bao nhiêu?", answer: "5 dư 2", hint: "", criteria: "", sourceQuote: "", origin: "BOOK" },
+          after: { id: "l7-i1", question: "23 : 4 bằng bao nhiêu?", answer: "5 dư 3", hint: "", criteria: "", sourceQuote: "", origin: "BOOK" },
+        },
+      ],
     },
   };
 
@@ -660,6 +730,7 @@ export function createMockDb(now: number = Date.now()): MockDb {
 
   return {
     loggedIn: false,
+    role: "owner",
     email: "anh.chi@example.com",
     profiles,
     devices: [
