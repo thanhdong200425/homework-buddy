@@ -5,7 +5,12 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 ## 2026-12-15
 
 - Check flow: no more confirm step for every question (Todoist "duyệt từng câu khi chấm bài").
-  The app grades at once, then rechecks only wrong or unsure questions. Not merged yet.
+  The app grades at once, then rechecks only wrong or unsure questions (`CheckStep.Recheck`).
+- Merged into `main` on this Mac. No Worker change, no Room change.
+- Tested: build, 584 unit tests, spotless, and the emulator `Galaxy_Tab_S10_FE` with the mock Claude
+  and a local Worker (Recheck 1/2 for the wrong question, 2/2 for the unsure one, then Results).
+- **Not installed on the real tablet yet.** The tablet still runs the release of `4167b73`.
+- Not checked on a device: "Đọc sai, chụp lại" (unit tests only).
 
 ## 2026-12-09
 
