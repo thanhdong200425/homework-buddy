@@ -8,6 +8,14 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 - Migration `0006_grok_bot.sql` applied to Neon. Worker deployed (version `82cbd985`).
   The bot stays off until the owner sets `BOT_EMAIL` and `BOT_PASSWORD_HASH`.
   Checked after deploy: web page 200, `/me` 401 without a cookie, `/auth/password` 404 (bot off).
+- First real bot run (owner's Grok routine): 46 + 3 similar questions approved, and the grade 4
+  lesson "Unit 7" (sent from the real tablet) approved with no edits. Webhook ping worked (a held
+  ping was sent by the 20:45 cron).
+  - Problem 1: web pages use 12–30 ms CPU; fast clicking hit the free plan limit (503, Cloudflare
+    1102). Fix: the skill now makes the bot work slowly. The second run had no 503.
+  - Problem 2: the daily stale check failed on postgres.js (a Date inside raw sql). Fixed in
+    `2e4ee02`, deployed (version `712e9375`). Its first real run is the next day at 20:00 VN.
+- Not tested yet: a bot flag and its Telegram message, a lesson the bot edits.
 - Tested: `npm run verify` (975 tests), and locally in the browser with a local Worker and Postgres:
   bot sign-in (wrong password message), bot sees only "Duyệt bài", flag → `REVIEW_FLAG` row without
   the note, 3 edits refused (422), 1 edit approved, owner sees the badge, the flag and the before/after.
