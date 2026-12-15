@@ -4,8 +4,8 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 
 ## 2026-12-15
 
-- Grok Bot reviewer (`docs/decisions/grok-bot.md`, CONTRACT §21) built on branch `claude/grok-bot`.
-  Not merged, not deployed. Migration `0006_grok_bot.sql` is not applied to Neon yet.
+- Grok Bot reviewer (`docs/decisions/grok-bot.md`, CONTRACT §21) merged into `main` on this Mac.
+  Not pushed, not deployed. Migration `0006_grok_bot.sql` is not applied to Neon yet.
 - Tested: `npm run verify` (975 tests), and locally in the browser with a local Worker and Postgres:
   bot sign-in (wrong password message), bot sees only "Duyệt bài", flag → `REVIEW_FLAG` row without
   the note, 3 edits refused (422), 1 edit approved, owner sees the badge, the flag and the before/after.
