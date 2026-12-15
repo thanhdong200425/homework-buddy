@@ -221,6 +221,24 @@ private fun StepContent(state: CheckUiState, actions: CheckActions, speaker: Spe
             }
         }
 
+        is CheckStep.Recheck -> {
+            val question = state.questions.firstOrNull { it.id == step.questionId }
+            if (question == null) {
+                WaitingStep("Em chờ mình một chút nhé…", mood)
+            } else {
+                RecheckStep(
+                    question = question,
+                    position = step.position,
+                    total = step.total,
+                    photos = state.fixPhotos[question.id]?.let(::listOf) ?: state.answerPhotos,
+                    busy = state.busy,
+                    mood = mood,
+                    actions = actions,
+                    speaker = speaker,
+                )
+            }
+        }
+
         CheckStep.Results -> ResultsStep(state.questions, state.busy, mood, actions)
 
         is CheckStep.Fix -> {
@@ -579,6 +597,95 @@ private fun ConfirmStep(
                     )
                 }
             }
+            CallParentButton(onClick = { actions.onCallParent(question.id) }, enabled = !busy)
+        }
+    }
+}
+
+// ---------- Recheck ----------
+
+/**
+ * After grading: one wrong or unsure question. It shows only what the app read, never ✅ / ❌.
+ * The only fix is a new photo: the child cannot type an answer here (decided 2026-12-15).
+ */
+@Composable
+private fun RecheckStep(
+    question: CheckQuestion,
+    position: Int,
+    total: Int,
+    photos: List<File>,
+    busy: Boolean,
+    mood: Mood,
+    actions: CheckActions,
+    speaker: Speaker,
+) {
+    val math = question.confirmedMath ?: question.math
+    Row(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+        PhotoPages(photos, mood, Modifier.weight(0.5f).fillMaxHeight())
+        Column(
+            modifier = Modifier.weight(0.5f).fillMaxHeight().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Mình xem lại vài câu nhé ($position/$total)",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(question.label, style = MaterialTheme.typography.titleLarge)
+            }
+            if (question.taskText.isNotBlank()) {
+                Text(
+                    question.taskText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        "App đọc bài em là thế này, đúng không?",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            if (canEditMath(question)) {
+                                MathLine(math, question.type)
+                            } else {
+                                ReadText(question.readAnswer, question.unsure)
+                            }
+                        }
+                        SpeakButton(spokenAnswer(question), speaker)
+                    }
+                }
+            }
+            KidButton(
+                text = "Đúng rồi",
+                onClick = { actions.onRecheckOk(question.id) },
+                style = KidButtonStyle.Positive,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            KidButton(
+                text = "Đọc sai, chụp lại",
+                onClick = { actions.onRetake(question.id) },
+                style = KidButtonStyle.Secondary,
+                enabled = !busy,
+                icon = Icons.Filled.PhotoCamera,
+                modifier = Modifier.fillMaxWidth(),
+            )
             CallParentButton(onClick = { actions.onCallParent(question.id) }, enabled = !busy)
         }
     }
@@ -1212,6 +1319,8 @@ private object PreviewActions : CheckActions {
 
     override fun onReopenRead(questionId: String, pin: String) = Unit
 
+    override fun onRecheckOk(questionId: String) = Unit
+
     override fun onDismissPinMessage() = Unit
     override fun onBackToResults() = Unit
     override fun onFinish() = Unit
@@ -1325,6 +1434,16 @@ private fun ConfirmMathPreview() = PreviewFlow(SAMPLE_STATE.copy(step = CheckSte
 @Preview(device = TABLET_PREVIEW, showBackground = true)
 @Composable
 private fun ConfirmTextPreview() = PreviewFlow(SAMPLE_STATE.copy(step = CheckStep.Confirm("3")))
+
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun RecheckMathPreview() =
+    PreviewFlow(SAMPLE_STATE.copy(step = CheckStep.Recheck("1", position = 1, total = 2)))
+
+@Preview(device = TABLET_PREVIEW, showBackground = true)
+@Composable
+private fun RecheckTextPreview() =
+    PreviewFlow(SAMPLE_STATE.copy(step = CheckStep.Recheck("3", position = 2, total = 2)))
 
 @Preview(device = TABLET_PREVIEW, showBackground = true)
 @Composable

@@ -85,6 +85,21 @@ class CheckFlowViewModel(
      */
     private var regradeAsNewId: String? = null
 
+    /** The question whose camera was opened from Recheck ("Đọc sai, chụp lại"), until its new photo is read. */
+    private var recheckId: String? = null
+
+    /** The questions still to show on Recheck after the first grading, in order. */
+    private val recheckQueue = ArrayDeque<String>()
+
+    /** True once [recheckQueue] was filled for the current read. A new read sets it back to false. */
+    private var recheckBuilt = false
+
+    /** How many questions the current read puts on Recheck. */
+    private var recheckTotal = 0
+
+    /** The Recheck step shown last. The camera from Recheck goes back to it. */
+    private var lastRecheck: CheckStep.Recheck? = null
+
     private val state: CheckUiState get() = _uiState.value
 
     init {
@@ -191,14 +206,22 @@ class CheckFlowViewModel(
         if (unreadableCount == UNREADABLE_HELP_AFTER) askHelp(questionId = null, reason = HelpReason.UNREADABLE)
     }
 
+    /**
+     * Grades every question at once, without asking the child to confirm each one (decided 2026-12-15).
+     * After grading, only wrong or unsure questions come back on Recheck.
+     */
     private suspend fun showReadQuestions(sessionId: String, read: ReadResult) {
         val questions = repo.saveReadResult(sessionId, read).sortedBy { it.index }
-        val first = questions.firstOrNull()
-        if (first == null) {
+        if (questions.isEmpty()) {
             setStep(CheckStep.ReadFailed(AppError.Unexpected("No question was saved")))
             return
         }
-        _uiState.update { it.copy(questions = questions, step = CheckStep.Confirm(first.id), error = null) }
+        recheckQueue.clear()
+        recheckBuilt = false
+        _uiState.update { it.copy(questions = questions, error = null) }
+        for (question in questions) save(question.autoConfirmed())
+        setStep(CheckStep.Grading)
+        gradeAll()
     }
 
     // ---------- Confirm ----------
@@ -250,14 +273,48 @@ class CheckFlowViewModel(
         }
     }
 
+    // ---------- Recheck ----------
+
+    override fun onRecheckOk(questionId: String) = act {
+        if (!onRecheck(questionId)) return@act
+        nextRecheckOrResults()
+    }
+
+    /** The next question to recheck, or Results when none is left. The list is made once per read. */
+    private fun nextRecheckOrResults() {
+        if (!recheckBuilt) {
+            recheckQueue.clear()
+            recheckQueue.addAll(state.questions.filter(::needsRecheck).sortedBy { it.index }.map { it.id })
+            recheckTotal = recheckQueue.size
+            recheckBuilt = true
+        }
+        val next = recheckQueue.removeFirstOrNull()
+        if (next == null) {
+            lastRecheck = null
+            setStep(CheckStep.Results)
+            return
+        }
+        val step = CheckStep.Recheck(next, position = recheckTotal - recheckQueue.size, total = recheckTotal)
+        lastRecheck = step
+        setStep(step)
+    }
+
+    private fun onRecheck(questionId: String): Boolean = (state.step as? CheckStep.Recheck)?.questionId == questionId
+
     // ---------- Retake one question ----------
 
     override fun onRetake(questionId: String) = act {
         val question = question(questionId) ?: return@act
-        when (state.step) {
-            CheckStep.Confirm(questionId) -> retakeFixesRead = true
+        val step = state.step
+        when {
+            step == CheckStep.Confirm(questionId) -> retakeFixesRead = true
 
-            CheckStep.Fix(questionId) -> {
+            onRecheck(questionId) -> {
+                retakeFixesRead = true
+                recheckId = questionId
+            }
+
+            step == CheckStep.Fix(questionId) -> {
                 if (question.status != QuestionStatus.INCORRECT) return@act
                 retakeFixesRead = false
                 fixId = questionId
@@ -289,6 +346,29 @@ class CheckFlowViewModel(
         if (read.imageQuality == ImageQuality.UNREADABLE || reread == null) {
             // AppError has no "unreadable" case. The screen shows a general error and the child can try again.
             return@act setError(AppError.BadResponse("The retake photo could not be read"))
+        }
+        if (recheckId == questionId) {
+            // From Recheck: the app read it wrong. Grade the new read at once, as a first grading.
+            recheckId = null
+            val newRead = reread.answerLines.joinToString("\n")
+            save(
+                question.copy(
+                    readAnswer = newRead,
+                    math = reread.math,
+                    unsure = reread.unsure,
+                    confirmedAnswer = newRead,
+                    confirmedMath = if (question.type.isMath()) reread.math else null,
+                    readFixedByKid = true,
+                    status = QuestionStatus.CONFIRMED,
+                    outcome = null,
+                    hints = emptyList(),
+                    helpLevel = 0,
+                    messageForKid = "",
+                ),
+            )
+            setStep(CheckStep.Grading)
+            gradeAll()
+            return@act
         }
         save(
             question.copy(
@@ -322,7 +402,7 @@ class CheckFlowViewModel(
             }
             askHelp(questionId = null, reason = HelpReason.CANNOT_GRADE)
             clearError()
-            setStep(CheckStep.Results)
+            if (fixId == null) nextRecheckOrResults() else setStep(CheckStep.Results)
             return@act
         }
         if (questionId == null) {
@@ -334,13 +414,16 @@ class CheckFlowViewModel(
         val question = question(questionId) ?: return@act
         val step = state.step
         val inFix = questionId == fixId && step in fixSteps(questionId)
-        val inFirstPass = !inFix && (step == CheckStep.Confirm(questionId) || step == CheckStep.RetakeOne(questionId))
+        val inRecheck = !inFix && (onRecheck(questionId) || recheckId == questionId)
+        val inFirstPass = !inFix && !inRecheck &&
+            (step == CheckStep.Confirm(questionId) || step == CheckStep.RetakeOne(questionId))
         val onResults = step == CheckStep.Results &&
             (question.status == QuestionStatus.INCORRECT || question.status == QuestionStatus.NEEDS_HELP)
-        if (!inFix && !inFirstPass && !onResults) return@act
+        if (!inFix && !inFirstPass && !inRecheck && !onResults) return@act
 
         // The child already got this question wrong: tell the parent it is "too many tries".
-        val reason = if (inFix || question.status == QuestionStatus.INCORRECT) {
+        // On Recheck the child has not seen the grade, so it is a plain request.
+        val reason = if (!inRecheck && (inFix || question.status == QuestionStatus.INCORRECT)) {
             HelpReason.TOO_MANY_TRIES
         } else {
             HelpReason.KID_ASKED
@@ -351,7 +434,14 @@ class CheckFlowViewModel(
         askHelp(questionId, reason)
         when {
             inFix -> leaveFix()
+
+            inRecheck -> {
+                recheckId = null
+                nextRecheckOrResults()
+            }
+
             inFirstPass -> nextConfirmOrGrade()
+
             else -> Unit // stay on Results
         }
     }
@@ -383,7 +473,7 @@ class CheckFlowViewModel(
         regradeAsNewId = null
         val fixing = fixId?.let(::question)
         when {
-            fixing == null -> setStep(CheckStep.Results)
+            fixing == null -> nextRecheckOrResults()
             fixing.status == QuestionStatus.INCORRECT -> setStep(CheckStep.Fix(fixing.id))
             else -> leaveFix()
         }
@@ -633,6 +723,12 @@ class CheckFlowViewModel(
         when {
             fixing != null && step in fixSteps(fixing) -> leaveFix()
 
+            // From Recheck: back to the same question. Nothing was changed yet.
+            step is CheckStep.RetakeOne && recheckId == step.questionId -> {
+                recheckId = null
+                setStep(lastRecheck ?: CheckStep.Results)
+            }
+
             // First pass: the camera for one question has no other way back, so go back to its check.
             step is CheckStep.RetakeOne -> setStep(CheckStep.Confirm(step.questionId))
 
@@ -821,3 +917,14 @@ private fun withAnswer(item: MathItem, type: QuestionType, answer: String): Math
         MathBlank.NONE -> null
     }
 }
+
+/** After a read, the app confirms the read text itself: grading uses exactly what the AI read. */
+private fun CheckQuestion.autoConfirmed(): CheckQuestion = copy(
+    confirmedAnswer = readAnswer,
+    confirmedMath = if (type.isMath()) math else null,
+    status = QuestionStatus.CONFIRMED,
+)
+
+/** A question to show on Recheck: graded wrong, or graded right while the AI was unsure of some words. */
+private fun needsRecheck(question: CheckQuestion): Boolean = question.status == QuestionStatus.INCORRECT ||
+    (question.status == QuestionStatus.CORRECT && question.unsure.isNotEmpty())

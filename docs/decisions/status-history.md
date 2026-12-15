@@ -2,6 +2,11 @@
 
 Moved here from Claude memory on 2026-11-27. Newest first.
 
+## 2026-12-15
+
+- Check flow: no more confirm step for every question (Todoist "duyệt từng câu khi chấm bài").
+  The app grades at once, then rechecks only wrong or unsure questions. Not merged yet.
+
 ## 2026-12-09
 
 - Three bugs from Todoist are fixed in `4167b73` and are on the real tablet (installed on the owner's request).

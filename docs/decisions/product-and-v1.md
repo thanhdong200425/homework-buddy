@@ -58,6 +58,12 @@
 - No backend in v1. Review on the tablet in a PIN parent mode.
 - Push messages go through a Telegram bot (text only).
 - The child confirms the read text of EVERY question before grading.
+  - Changed on 2026-12-15 (owner's choice): the app grades every question at once after the read.
+    The child then checks only the questions graded wrong, or graded right while the AI was unsure
+    (`CheckStep.Recheck`). This screen shows no ✅ / ❌.
+  - "Đọc sai, chụp lại" is the only fix there: a new photo is read and graded again as a first grading.
+    The child cannot type an answer on this screen.
+  - The parent reopen ("App đọc sai bài em", with PIN) still uses the old confirm step.
 - Fixes: math on a number pad; Vietnamese text by taking a new photo.
 - v1 kept the API key in the app (local.properties → BuildConfig) with a spend limit. This was a
   conscious exception. v2 removed it (see `v2-remote.md`).

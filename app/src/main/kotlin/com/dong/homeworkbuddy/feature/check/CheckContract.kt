@@ -28,10 +28,13 @@ data class KidProfile(
 enum class PhotoKind { TASK, ANSWER, FIX }
 
 enum class QuestionStatus {
-    /** Claude read it. The child has not confirmed the text yet. */
+    /** Claude read it. Not graded yet. Only a parent reopen ("App đọc sai bài em") shows it on Confirm. */
     READ,
 
-    /** The child confirmed the text. Not graded yet. */
+    /**
+     * Ready to grade. After a read the app sets it at once (the child no longer confirms every question).
+     * After a parent reopen, the child confirmed the text. Not graded yet.
+     */
     CONFIRMED,
     CORRECT,
     INCORRECT,
@@ -162,7 +165,10 @@ sealed interface CheckStep {
     /** The photo could not be read (UNREADABLE or no question found). Ask for a new answer photo. */
     data class Unreadable(val attempts: Int) : CheckStep
 
-    /** The child checks the text of one question: "App đọc được: ...". */
+    /**
+     * The child checks the text of one question: "App đọc được: ...".
+     * Only after a parent reopen ("App đọc sai bài em"). A normal read goes straight to grading.
+     */
     data class Confirm(val questionId: String) : CheckStep
 
     /** Camera for one question: a new photo of the fixed answer (or a clearer photo). */
@@ -170,6 +176,12 @@ sealed interface CheckStep {
 
     /** Grading all confirmed questions. */
     data object Grading : CheckStep
+
+    /**
+     * After the first grading: the child checks what the app read for one question that was graded wrong,
+     * or graded right with unsure words. The screen shows no ✅ / ❌, so the child cannot tell which.
+     */
+    data class Recheck(val questionId: String, val position: Int, val total: Int) : CheckStep
 
     /** List of all questions with ✅ / ❌ / ❓. */
     data object Results : CheckStep
@@ -223,13 +235,19 @@ interface CheckActions {
     /** The child fixed the numbers that the app read wrong (math types only). */
     fun onConfirmEditMath(questionId: String, math: MathItem)
 
-    /** "Chụp lại": open the camera for this one question. */
+    /** "Đúng rồi" on Recheck: the read text is what the child wrote. The grade stays. */
+    fun onRecheckOk(questionId: String)
+
+    /** "Chụp lại" (Confirm, Fix) or "Đọc sai, chụp lại" (Recheck): open the camera for this one question. */
     fun onRetake(questionId: String)
 
-    /** A new photo for one question (from Confirm or from Fix). Reads it again, then asks to confirm. */
+    /**
+     * A new photo for one question. From Confirm or Fix: reads it again, then asks to confirm.
+     * From Recheck: reads it again and grades it at once as a first grading.
+     */
     fun onRetakePhoto(questionId: String, file: File)
 
-    /** Leaves the camera for one question without a new photo: back to Confirm or to Results. */
+    /** Leaves the camera for one question without a new photo: back to Confirm, Recheck or Results. */
     fun onCancelRetake(questionId: String)
 
     /**

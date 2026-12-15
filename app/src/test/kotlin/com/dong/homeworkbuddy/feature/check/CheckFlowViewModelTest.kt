@@ -79,22 +79,28 @@ class CheckFlowViewModelTest {
         },
     )
 
-    /** Takes one task photo and one answer photo, then reads them. Claude answers [readAnswer]. */
-    private fun readPage(readAnswer: Any): CheckFlowViewModel {
+    /**
+     * Takes one task photo and one answer photo, then reads them. Claude answers [readAnswer].
+     * The app grades at once after the read, so the AI grade answers ([grades]) are queued before.
+     */
+    private fun readPage(readAnswer: Any, vararg grades: Any): CheckFlowViewModel {
         val vm = newViewModel()
         vm.onTaskPhoto(File("task.jpg"))
         vm.onTaskDone()
         vm.onAnswerPhoto(File("answer.jpg"))
         fakeAi.enqueue(readAnswer)
+        grades.forEach(fakeAi::enqueue)
         vm.onAnswerDone()
         return vm
     }
 
-    /** Reads one wrong reading question and grades it INCORRECT, then opens its fix. */
+    /** Reads one wrong reading question and grades it INCORRECT, keeps it on Recheck, then opens its fix. */
     private fun openReadingFix(): CheckFlowViewModel {
-        val vm = readPage(readJson(textQuestion("Câu 1", "READING", "Vì sao Lan vui?", "Vì Lan đi chơi")))
-        fakeAi.enqueue(gradeJson("INCORRECT", "Em đọc lại đoạn cuối nhé.", listOf("Gợi ý 1", "Gợi ý 2", "Gợi ý 3")))
-        vm.onConfirmCorrect("q0")
+        val vm = readPage(
+            readJson(textQuestion("Câu 1", "READING", "Vì sao Lan vui?", "Vì Lan đi chơi")),
+            gradeJson("INCORRECT", "Em đọc lại đoạn cuối nhé.", listOf("Gợi ý 1", "Gợi ý 2", "Gợi ý 3")),
+        )
+        vm.onRecheckOk("q0")
         vm.onOpenFix("q0")
         return vm
     }
@@ -119,13 +125,11 @@ class CheckFlowViewModelTest {
         assertEquals("kid-2", vm.uiState.value.profile?.id)
         assertEquals(listOf(PhotoKind.TASK, PhotoKind.ANSWER), repo.savedPhotos.map { it.kind })
         assertEquals(1, vm.uiState.value.taskPhotos.size)
-        assertEquals(CheckStep.Confirm("q0"), vm.step)
-        assertEquals(listOf(QuestionStatus.READ, QuestionStatus.READ), vm.uiState.value.questions.map { it.status })
         assertEquals(2, fakeAi.requests.single().imageCount)
+        // No confirm step: both are graded at once. Only the wrong one comes back on Recheck.
+        assertEquals(CheckStep.Recheck("q1", position = 1, total = 1), vm.step)
 
-        vm.onConfirmCorrect("q0")
-        assertEquals(CheckStep.Confirm("q1"), vm.step)
-        vm.onConfirmCorrect("q1")
+        vm.onRecheckOk("q1")
 
         // Math is graded by code: no grade request to Claude.
         assertEquals(listOf(AiCallKind.READ), kinds())
@@ -195,50 +199,288 @@ class CheckFlowViewModelTest {
         assertEquals(CheckStep.CaptureTask, vm.step)
     }
 
-    // ---------- Confirm ----------
+    // ---------- Grade at once, then Recheck ----------
 
     @Test
-    fun editMathOnConfirmSetsReadFixedByKid() = runTest {
+    fun readGradesAllQuestionsWithoutConfirm() = runTest {
         val vm = readPage(
             readJson(
-                mathQuestion("Bài 1", "27", "+", "18", "35"),
-                mathQuestion("Bài 2", "45", "<", "38", "", type = "COMPARE", blank = "OP"),
+                mathQuestion("Bài 1", "27", "+", "18", "45"),
+                textQuestion("Câu 2", "READING", "Bạn nhỏ tên là gì?", "Bạn tên là Lan"),
+                passage = "Lan đi học.",
             ),
+            gradeJson("CORRECT", "Đúng rồi."),
         )
 
-        vm.onConfirmEditMath("q0", MathItem("27", "+", "18", "45", MathBlank.RESULT))
-
-        val edited = vm.question("q0")
-        assertTrue(edited.readFixedByKid)
-        assertEquals("27 + 18 = 45", edited.confirmedAnswer)
-        assertEquals(MathItem("27", "+", "18", "45", MathBlank.RESULT), edited.confirmedMath)
-        assertEquals(QuestionStatus.CONFIRMED, edited.status)
-        assertEquals(CheckStep.Confirm("q1"), vm.step)
-
-        vm.onConfirmEditMath("q1", MathItem("45", ">", "38", "", MathBlank.OP))
-
-        assertEquals("45 > 38", vm.question("q1").confirmedAnswer)
         assertEquals(CheckStep.Results, vm.step)
-        val statuses = vm.uiState.value.questions.map { it.status }
-        assertEquals(listOf(QuestionStatus.CORRECT, QuestionStatus.CORRECT), statuses)
+        assertEquals(listOf(AiCallKind.READ, AiCallKind.GRADE), kinds())
+        val math = vm.question("q0")
+        assertEquals(QuestionStatus.CORRECT, math.status)
+        assertEquals("27 + 18 = 45", math.confirmedAnswer)
+        assertEquals(MathItem("27", "+", "18", "45", MathBlank.RESULT), math.confirmedMath)
+        assertFalse(math.readFixedByKid)
+        val reading = vm.question("q1")
+        assertEquals(QuestionStatus.CORRECT, reading.status)
+        assertEquals("Bạn tên là Lan", reading.confirmedAnswer)
+        assertNull(reading.confirmedMath)
+        assertEquals(vm.uiState.value.questions, repo.questions("s1"))
     }
 
     @Test
-    fun doubleTapOnConfirmConfirmsOnlyOneQuestion() = runTest {
+    fun allCorrectAndSureGoesStraightToResults() = runTest {
         val vm = readPage(
             readJson(mathQuestion("Bài 1", "2", "+", "3", "5"), mathQuestion("Bài 2", "4", "+", "4", "8")),
         )
 
-        vm.onConfirmCorrect("q0")
-        vm.onConfirmCorrect("q0")
-
-        assertEquals(CheckStep.Confirm("q1"), vm.step)
-        assertEquals(QuestionStatus.READ, vm.question("q1").status)
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(listOf(Outcome.FIRST_TRY, Outcome.FIRST_TRY), vm.uiState.value.questions.map { it.outcome })
+        assertTrue(helpCalls.isEmpty())
     }
 
     @Test
-    fun retakeOnConfirmReadsAgainAndAnErrorStaysOnRetake() = runTest {
+    fun incorrectQuestionIsRecheckedBeforeResults() = runTest {
+        val vm = readPage(
+            readJson(
+                mathQuestion("Bài 1", "27", "+", "18", "35"),
+                mathQuestion("Bài 2", "2", "+", "3", "5"),
+                mathQuestion("Bài 3", "4", "+", "4", "9"),
+            ),
+        )
+
+        // Wrong questions, in index order. The right one (q1) is not rechecked.
+        assertEquals(CheckStep.Recheck("q0", position = 1, total = 2), vm.step)
+        assertEquals(QuestionStatus.INCORRECT, vm.question("q0").status)
+
+        vm.onRecheckOk("q0")
+        assertEquals(CheckStep.Recheck("q2", position = 2, total = 2), vm.step)
+
+        vm.onRecheckOk("q2")
+        assertEquals(CheckStep.Results, vm.step)
+    }
+
+    @Test
+    fun correctButUnsureIsRechecked() = runTest {
+        val vm = readPage(
+            readJson(
+                textQuestion("Câu 1", "READING", "Bạn nhỏ tên là gì?", "Bạn tên là Lan", unsure = listOf("Lan")),
+                textQuestion("Câu 2", "READING", "Lan đi đâu?", "Lan đi học"),
+                passage = "Lan đi học.",
+            ),
+            gradeJson("CORRECT", "Đúng rồi."),
+            gradeJson("CORRECT", "Giỏi lắm."),
+        )
+
+        assertEquals(QuestionStatus.CORRECT, vm.question("q0").status)
+        assertEquals(CheckStep.Recheck("q0", position = 1, total = 1), vm.step)
+
+        vm.onRecheckOk("q0")
+
+        assertEquals(CheckStep.Results, vm.step)
+    }
+
+    @Test
+    fun recheckOkKeepsGradeAndMovesOn() = runTest {
         val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
+        val before = vm.question("q0")
+
+        vm.onRecheckOk("q0")
+
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(before, vm.question("q0"))
+        assertEquals(QuestionStatus.INCORRECT, before.status)
+        assertEquals(1, before.helpLevel)
+        assertFalse(before.readFixedByKid)
+        assertTrue(repo.attempts.isEmpty())
+        assertEquals(listOf(AiCallKind.READ), kinds())
+    }
+
+    @Test
+    fun doubleTapOnRecheckOkSkipsOnlyOneQuestion() = runTest {
+        val vm = readPage(
+            readJson(mathQuestion("Bài 1", "2", "+", "3", "6"), mathQuestion("Bài 2", "4", "+", "4", "9")),
+        )
+
+        vm.onRecheckOk("q0")
+        vm.onRecheckOk("q0")
+
+        assertEquals(CheckStep.Recheck("q1", position = 2, total = 2), vm.step)
+    }
+
+    @Test
+    fun recheckRetakeThatBecomesCorrectIsFirstTry() = runTest {
+        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
+        assertEquals(CheckStep.Recheck("q0", position = 1, total = 1), vm.step)
+
+        vm.onRetake("q0")
+        assertEquals(CheckStep.RetakeOne("q0"), vm.step)
+        fakeAi.enqueue(readJson(mathQuestion("Bài 1", "27", "+", "18", "45")))
+        vm.onRetakePhoto("q0", File("retake.jpg"))
+
+        val question = vm.question("q0")
+        assertEquals(QuestionStatus.CORRECT, question.status)
+        assertEquals(Outcome.FIRST_TRY, question.outcome)
+        assertTrue(question.readFixedByKid)
+        assertEquals(0, question.helpLevel)
+        assertTrue(question.hints.isEmpty())
+        assertEquals("27 + 18 = 45", question.confirmedAnswer)
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(listOf(AiCallKind.READ, AiCallKind.READ_SINGLE), kinds())
+        assertEquals(PhotoKind.FIX, repo.savedPhotos.last().kind)
+        // A first grading: no fix attempt is saved.
+        assertTrue(repo.attempts.isEmpty())
+        assertEquals(question, repo.question("q0"))
+        assertEquals(CheckStep.Summary(SessionSummary(1, firstTry = 1, 0, 0, 0)), vm.finish())
+    }
+
+    @Test
+    fun recheckRetakeStillWrongStaysIncorrectAndIsNotRecheckedAgain() = runTest {
+        val vm = readPage(
+            readJson(
+                textQuestion("Câu 1", "READING", "Vì sao Lan vui?", "Vì Lan đi chơi"),
+                textQuestion("Câu 2", "READING", "Lan đi đâu?", "Lan đi chợ"),
+                passage = "Lan đi học. Lan được điểm 10 nên Lan rất vui.",
+            ),
+            gradeJson("INCORRECT", "Em đọc lại nhé.", listOf("A", "B", "C")),
+            gradeJson("INCORRECT", "Em xem lại nhé.", listOf("D", "E", "F")),
+        )
+        assertEquals(CheckStep.Recheck("q0", position = 1, total = 2), vm.step)
+
+        vm.onRetake("q0")
+        fakeAi.enqueue(readJson(textQuestion("Câu 1", "READING", "Vì sao Lan vui?", "Vì trời mưa")))
+        fakeAi.enqueue(gradeJson("INCORRECT", "Chưa đúng.", listOf("G1", "G2", "G3")))
+        vm.onRetakePhoto("q0", File("retake.jpg"))
+
+        val question = vm.question("q0")
+        assertEquals(QuestionStatus.INCORRECT, question.status)
+        assertEquals(1, question.helpLevel)
+        assertEquals(0, question.wrongAttempts)
+        assertEquals(listOf("G1", "G2", "G3"), question.hints)
+        assertEquals("Vì trời mưa", question.confirmedAnswer)
+        assertTrue(question.readFixedByKid)
+        assertTrue(repo.attempts.isEmpty())
+        // q0 is not shown on Recheck again: the next one is q1.
+        assertEquals(CheckStep.Recheck("q1", position = 2, total = 2), vm.step)
+        assertEquals(
+            listOf(AiCallKind.READ, AiCallKind.GRADE, AiCallKind.GRADE, AiCallKind.READ_SINGLE, AiCallKind.GRADE),
+            kinds(),
+        )
+
+        vm.onRecheckOk("q1")
+        assertEquals(CheckStep.Results, vm.step)
+    }
+
+    @Test
+    fun recheckRetakeCancelRestoresQuestion() = runTest {
+        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
+        val recheck = CheckStep.Recheck("q0", position = 1, total = 1)
+        val before = vm.question("q0")
+
+        vm.onRetake("q0")
+        vm.onCancelRetake("q0")
+        assertEquals(recheck, vm.step)
+        assertEquals(before, vm.question("q0"))
+
+        vm.onRetake("q0")
+        vm.onBackToResults()
+        assertEquals(recheck, vm.step)
+        assertEquals(before, vm.question("q0"))
+        assertEquals(before, repo.question("q0"))
+        assertTrue(vm.uiState.value.fixPhotos.isEmpty())
+        assertEquals(listOf(AiCallKind.READ), kinds())
+    }
+
+    @Test
+    fun cancelRetakeOnRecheckThenRetakePhotoIsKeptPerQuestion() = runTest {
+        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
+
+        vm.onRetake("q0")
+        vm.onCancelRetake("q0")
+        assertEquals(CheckStep.Recheck("q0", position = 1, total = 1), vm.step)
+        assertTrue(vm.uiState.value.fixPhotos.isEmpty())
+
+        vm.onRetake("q0")
+        fakeAi.enqueue(readJson(mathQuestion("Bài 1", "27", "+", "18", "45")))
+        vm.onRetakePhoto("q0", File("retake.jpg"))
+
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(repo.savedPhotos.last().saved, vm.uiState.value.fixPhotos["q0"])
+    }
+
+    @Test
+    fun recheckRetakeReadErrorStaysOnRetake() = runTest {
+        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
+        vm.onRetake("q0")
+        fakeAi.enqueue(AppError.Network)
+
+        vm.onRetakePhoto("q0", File("retake.jpg"))
+
+        assertEquals(CheckStep.RetakeOne("q0"), vm.step)
+        assertEquals(AppError.Network, vm.uiState.value.error)
+        assertEquals(QuestionStatus.INCORRECT, vm.question("q0").status)
+    }
+
+    @Test
+    fun recheckCallParentMarksNeedsHelp() = runTest {
+        val vm = readPage(
+            readJson(mathQuestion("Bài 1", "2", "+", "3", "6"), mathQuestion("Bài 2", "4", "+", "4", "9")),
+        )
+
+        vm.onCallParent("q0")
+
+        assertEquals(QuestionStatus.NEEDS_HELP, vm.question("q0").status)
+        // On Recheck the child has not seen the grade yet, so it is a plain request.
+        assertEquals(listOf(HelpCall("kid-2", "q0", HelpReason.KID_ASKED)), helpCalls)
+        assertEquals(CheckStep.Recheck("q1", position = 2, total = 2), vm.step)
+        vm.events.test {
+            assertEquals(CheckEvent.ShowHelpPopup("q0"), awaitItem())
+            expectNoEvents()
+        }
+
+        vm.onRecheckOk("q1")
+
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(QuestionStatus.NEEDS_HELP, vm.question("q0").status)
+        assertEquals(1, helpCalls.size)
+    }
+
+    @Test
+    fun recheckCallParentFromItsCameraMarksNeedsHelp() = runTest {
+        val vm = readPage(readJson(mathQuestion("Bài 1", "2", "+", "3", "6")))
+        vm.onRetake("q0")
+
+        vm.onCallParent("q0")
+
+        assertEquals(QuestionStatus.NEEDS_HELP, vm.question("q0").status)
+        assertEquals(listOf(HelpCall("kid-2", "q0", HelpReason.KID_ASKED)), helpCalls)
+        assertEquals(CheckStep.Results, vm.step)
+    }
+
+    // ---------- Confirm (only after a parent reopen) ----------
+
+    @Test
+    fun editMathOnReopenedConfirmSetsReadFixedByKid() = runTest {
+        // The child wrote ">", the app read "<".
+        val vm = readPage(readJson(mathQuestion("Bài 2", "45", "<", "38", "", type = "COMPARE", blank = "OP")))
+        vm.onRecheckOk("q0")
+        vm.onOpenFix("q0")
+        vm.onReopenRead("q0", "2468")
+        assertEquals(CheckStep.Confirm("q0"), vm.step)
+
+        vm.onConfirmEditMath("q0", MathItem("45", ">", "38", "", MathBlank.OP))
+
+        val edited = vm.question("q0")
+        assertTrue(edited.readFixedByKid)
+        assertEquals("45 > 38", edited.confirmedAnswer)
+        assertEquals(MathItem("45", ">", "38", "", MathBlank.OP), edited.confirmedMath)
+        assertEquals(QuestionStatus.CORRECT, edited.status)
+        assertEquals(Outcome.FIRST_TRY, edited.outcome)
+        assertEquals(CheckStep.Results, vm.step)
+    }
+
+    @Test
+    fun retakeOnReopenedConfirmReadsAgainAndAnErrorStaysOnRetake() = runTest {
+        val vm = openMisreadFix()
+        vm.onReopenRead("q0", "2468")
 
         vm.onRetake("q0")
         assertEquals(CheckStep.RetakeOne("q0"), vm.step)
@@ -265,28 +507,6 @@ class CheckFlowViewModelTest {
         assertTrue(request.text.contains("Bài 1"))
     }
 
-    @Test
-    fun callParentOnConfirmMarksNeedsHelpAndMovesOn() = runTest {
-        val vm = readPage(
-            readJson(mathQuestion("Bài 1", "2", "+", "3", "5"), mathQuestion("Bài 2", "4", "+", "4", "8")),
-        )
-
-        vm.onCallParent("q0")
-
-        assertEquals(QuestionStatus.NEEDS_HELP, vm.question("q0").status)
-        assertEquals(listOf(HelpCall("kid-2", "q0", HelpReason.KID_ASKED)), helpCalls)
-        assertEquals(CheckStep.Confirm("q1"), vm.step)
-        vm.events.test {
-            assertEquals(CheckEvent.ShowHelpPopup("q0"), awaitItem())
-            expectNoEvents()
-        }
-
-        vm.onConfirmCorrect("q1")
-
-        assertEquals(CheckStep.Results, vm.step)
-        assertEquals(QuestionStatus.NEEDS_HELP, vm.question("q0").status)
-    }
-
     // ---------- Reading errors ----------
 
     @Test
@@ -299,7 +519,8 @@ class CheckFlowViewModelTest {
         fakeAi.enqueue(readJson(mathQuestion("Bài 1", "2", "+", "3", "5")))
         vm.onRetryRead()
 
-        assertEquals(CheckStep.Confirm("q0"), vm.step)
+        assertEquals(CheckStep.Results, vm.step)
+        assertEquals(QuestionStatus.CORRECT, vm.question("q0").status)
         assertEquals(listOf(AiCallKind.READ, AiCallKind.READ), kinds())
         assertEquals(2, fakeAi.requests.last().imageCount)
     }
@@ -346,10 +567,10 @@ class CheckFlowViewModelTest {
 
     @Test
     fun cannotGradeNeedsHelp() = runTest {
-        val vm = readPage(readJson(textQuestion("Câu 1", "OTHER", "Nối hình với tên", "hình tròn - quả bóng")))
-        fakeAi.enqueue(gradeJson("CANNOT_GRADE", reason = "Cần xem hình"))
-
-        vm.onConfirmCorrect("q0")
+        val vm = readPage(
+            readJson(textQuestion("Câu 1", "OTHER", "Nối hình với tên", "hình tròn - quả bóng")),
+            gradeJson("CANNOT_GRADE", reason = "Cần xem hình"),
+        )
 
         val question = vm.question("q0")
         assertEquals(QuestionStatus.NEEDS_HELP, question.status)
@@ -373,11 +594,9 @@ class CheckFlowViewModelTest {
                 textQuestion("Câu 2", "READING", "Lan đi đâu?", "Lan đi học"),
                 passage = "Lan đi học.",
             ),
+            gradeJson("CORRECT", "Đúng rồi, em tìm đúng tên bạn."),
+            AppError.ServerBusy,
         )
-        fakeAi.enqueue(gradeJson("CORRECT", "Đúng rồi, em tìm đúng tên bạn."))
-        fakeAi.enqueue(AppError.ServerBusy)
-        vm.onConfirmCorrect("q0")
-        vm.onConfirmCorrect("q1")
 
         assertEquals(CheckStep.Grading, vm.step)
         assertEquals(AppError.ServerBusy, vm.uiState.value.error)
@@ -403,11 +622,9 @@ class CheckFlowViewModelTest {
                 textQuestion("Câu 2", "READING", "Lan đi đâu?", "Lan đi học"),
                 passage = "Lan đi học.",
             ),
+            gradeJson("CORRECT", "Đúng rồi."),
+            AppError.Network,
         )
-        fakeAi.enqueue(gradeJson("CORRECT", "Đúng rồi."))
-        fakeAi.enqueue(AppError.Network)
-        vm.onConfirmCorrect("q0")
-        vm.onConfirmCorrect("q1")
         assertEquals(AppError.Network, vm.uiState.value.error)
 
         vm.onCallParent(null)
@@ -420,20 +637,27 @@ class CheckFlowViewModelTest {
     }
 
     @Test
-    fun cancelRetakeGoesBackToConfirmAndRetakePhotoIsKeptPerQuestion() = runTest {
-        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
+    fun gradingErrorOnFirstPassCanRetry() = runTest {
+        val vm = readPage(
+            readJson(textQuestion("Câu 1", "READING", "Lan đi đâu?", "Lan đi chợ"), passage = "Lan đi học."),
+            AppError.Network,
+        )
 
-        vm.onRetake("q0")
-        vm.onCancelRetake("q0")
-        assertEquals(CheckStep.Confirm("q0"), vm.step)
-        assertTrue(vm.uiState.value.fixPhotos.isEmpty())
+        assertEquals(CheckStep.Grading, vm.step)
+        assertEquals(AppError.Network, vm.uiState.value.error)
+        assertEquals(QuestionStatus.CONFIRMED, vm.question("q0").status)
 
-        vm.onRetake("q0")
-        fakeAi.enqueue(readJson(mathQuestion("Bài 1", "27", "+", "18", "45")))
-        vm.onRetakePhoto("q0", File("retake.jpg"))
+        fakeAi.enqueue(gradeJson("INCORRECT", "Em đọc lại nhé.", listOf("A", "B", "C")))
+        vm.onRetryGrade()
 
-        assertEquals(CheckStep.Confirm("q0"), vm.step)
-        assertEquals(repo.savedPhotos.last().saved, vm.uiState.value.fixPhotos["q0"])
+        assertNull(vm.uiState.value.error)
+        assertEquals(QuestionStatus.INCORRECT, vm.question("q0").status)
+        // After the retry, the wrong question still goes through Recheck.
+        assertEquals(CheckStep.Recheck("q0", position = 1, total = 1), vm.step)
+        assertEquals(listOf(AiCallKind.READ, AiCallKind.GRADE, AiCallKind.GRADE), kinds())
+
+        vm.onRecheckOk("q0")
+        assertEquals(CheckStep.Results, vm.step)
     }
 
     @Test
@@ -451,16 +675,15 @@ class CheckFlowViewModelTest {
 
     @Test
     fun readingQuestionIsGradedByAiWithHints() = runTest {
+        val hints = listOf("Em đọc lại câu cuối nhé.", "Lan được gì hôm nay?", "Ví dụ: ...")
         val vm = readPage(
             readJson(
                 textQuestion("Câu 1", "READING", "Vì sao Lan vui?", "Vì Lan được đi chơi"),
                 passage = "Hôm nay Lan được điểm 10 nên Lan rất vui.",
             ),
+            gradeJson("INCORRECT", "Em xem lại lý do nhé.", hints),
         )
-        val hints = listOf("Em đọc lại câu cuối nhé.", "Lan được gì hôm nay?", "Ví dụ: ...")
-        fakeAi.enqueue(gradeJson("INCORRECT", "Em xem lại lý do nhé.", hints))
-
-        vm.onConfirmCorrect("q0")
+        vm.onRecheckOk("q0")
 
         val question = vm.question("q0")
         assertEquals(QuestionStatus.INCORRECT, question.status)
@@ -481,10 +704,10 @@ class CheckFlowViewModelTest {
 
     @Test
     fun mathTheCodeCannotCheckIsGradedByAi() = runTest {
-        val vm = readPage(readJson(mathQuestion("Bài 3", "7", ":", "2", "3 dư 1")))
-        fakeAi.enqueue(gradeJson("CORRECT", "Đúng rồi, 7 chia 2 được 3 dư 1."))
-
-        vm.onConfirmCorrect("q0")
+        val vm = readPage(
+            readJson(mathQuestion("Bài 3", "7", ":", "2", "3 dư 1")),
+            gradeJson("CORRECT", "Đúng rồi, 7 chia 2 được 3 dư 1."),
+        )
 
         assertEquals(QuestionStatus.CORRECT, vm.question("q0").status)
         assertEquals(listOf(AiCallKind.READ, AiCallKind.GRADE), kinds())
@@ -558,7 +781,7 @@ class CheckFlowViewModelTest {
     @Test
     fun threeWrongMathFixesThenCallParentIsTooManyTries() = runTest {
         val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
-        vm.onConfirmCorrect("q0")
+        vm.onRecheckOk("q0")
         vm.onOpenFix("q0")
 
         vm.onMathFix("q0", "") // nothing typed: no attempt
@@ -596,7 +819,7 @@ class CheckFlowViewModelTest {
     @Test
     fun mathFixAfterMoreHelpIsAfterGuidance() = runTest {
         val vm = readPage(readJson(mathQuestion("Bài 1", "6", "×", "7", "48")))
-        vm.onConfirmCorrect("q0")
+        vm.onRecheckOk("q0")
         vm.onOpenFix("q0")
         vm.onMoreHint("q0")
 
@@ -610,9 +833,11 @@ class CheckFlowViewModelTest {
 
     /** "21 cm + 19 cm = 30": the code cannot check units, so AI grades it. AI says INCORRECT, then Fix opens. */
     private fun openFixTheCodeCannotCheck(): CheckFlowViewModel {
-        val vm = readPage(readJson(mathQuestion("Bài 2", "21 cm", "+", "19 cm", "30")))
-        fakeAi.enqueue(gradeJson("INCORRECT", "Em cộng lại nhé.", listOf("G1", "G2", "G3")))
-        vm.onConfirmCorrect("q0")
+        val vm = readPage(
+            readJson(mathQuestion("Bài 2", "21 cm", "+", "19 cm", "30")),
+            gradeJson("INCORRECT", "Em cộng lại nhé.", listOf("G1", "G2", "G3")),
+        )
+        vm.onRecheckOk("q0")
         vm.onOpenFix("q0")
         assertEquals(CheckStep.Fix("q0"), vm.step)
         return vm
@@ -687,10 +912,10 @@ class CheckFlowViewModelTest {
 
     // ---------- "App đọc sai bài em" (Todoist: no undo after the check of each question) ----------
 
-    /** The child wrote 45, the app read 35, and the child tapped "Đúng rồi" by mistake. Now on Fix. */
+    /** The child wrote 45, the app read 35, and the child tapped "Đúng rồi" on Recheck by mistake. Now on Fix. */
     private fun openMisreadFix(): CheckFlowViewModel {
         val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "35")))
-        vm.onConfirmCorrect("q0")
+        vm.onRecheckOk("q0")
         vm.onOpenFix("q0")
         assertEquals(QuestionStatus.INCORRECT, vm.question("q0").status)
         return vm
@@ -802,8 +1027,7 @@ class CheckFlowViewModelTest {
 
     @Test
     fun reopenOnlyWorksOnTheFixOfAnIncorrectQuestion() = runTest {
-        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "45")))
-        vm.onConfirmCorrect("q0") // CORRECT, on Results
+        val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "45"))) // CORRECT, on Results
 
         vm.onReopenRead("q0", "2468")
 
@@ -873,7 +1097,6 @@ class CheckFlowViewModelTest {
     @Test
     fun noCelebrationBeforeFinish() = runTest {
         val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "45")))
-        vm.onConfirmCorrect("q0")
 
         assertEquals(CheckStep.Results, vm.step)
         assertNull(vm.uiState.value.celebration)
@@ -883,7 +1106,6 @@ class CheckFlowViewModelTest {
     /** One right math question, then "Xong". */
     private fun finishedOneMathQuestion(): CheckFlowViewModel {
         val vm = readPage(readJson(mathQuestion("Bài 1", "27", "+", "18", "45")))
-        vm.onConfirmCorrect("q0")
         vm.onFinish()
         return vm
     }
@@ -892,16 +1114,21 @@ class CheckFlowViewModelTest {
 
     @Test
     fun everyQuestionChangeIsSavedBeforeTheScreenSeesIt() = runTest {
-        val vm = readPage(
-            readJson(mathQuestion("Bài 1", "27", "+", "18", "45"), mathQuestion("Bài 2", "45", "-", "17", "32")),
-        )
+        // The read grades at once, so watch the saves before the read starts.
+        val vm = newViewModel()
         val shownTooEarly = mutableListOf<CheckQuestion>()
         repo.onUpdate = { saved ->
-            if (vm.question(saved.id) == saved) shownTooEarly += saved
+            if (vm.uiState.value.questions.firstOrNull { it.id == saved.id } == saved) shownTooEarly += saved
         }
+        vm.onTaskPhoto(File("task.jpg"))
+        vm.onTaskDone()
+        vm.onAnswerPhoto(File("answer.jpg"))
+        fakeAi.enqueue(
+            readJson(mathQuestion("Bài 1", "27", "+", "18", "45"), mathQuestion("Bài 2", "45", "-", "17", "32")),
+        )
+        vm.onAnswerDone()
 
-        vm.onConfirmCorrect("q0")
-        vm.onConfirmCorrect("q1")
+        vm.onRecheckOk("q1")
         vm.onOpenFix("q1")
         vm.onMoreHint("q1")
         vm.onMathFix("q1", "28")
@@ -932,9 +1159,17 @@ class CheckFlowViewModelTest {
             """"math":{"left":"$left","op":"$op","right":"$right","result":"$result","blank":"$blank"},"unsure":[]}"""
     }
 
-    private fun textQuestion(label: String, type: String, task: String, answer: String): String =
-        """{"label":"$label","type":"$type","taskText":"$task","answerLines":["$answer"],""" +
-            """"math":{"left":"","op":"","right":"","result":"","blank":"NONE"},"unsure":[]}"""
+    private fun textQuestion(
+        label: String,
+        type: String,
+        task: String,
+        answer: String,
+        unsure: List<String> = emptyList(),
+    ): String {
+        val unsureArray = unsure.joinToString(",") { "\"$it\"" }
+        return """{"label":"$label","type":"$type","taskText":"$task","answerLines":["$answer"],""" +
+            """"math":{"left":"","op":"","right":"","result":"","blank":"NONE"},"unsure":[$unsureArray]}"""
+    }
 
     private fun readJson(vararg questions: String, quality: String = "CLEAR", passage: String = ""): String =
         """{"imageQuality":"$quality","passageText":"$passage","questions":[${questions.joinToString(",")}]}"""

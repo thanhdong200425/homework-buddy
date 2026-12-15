@@ -35,7 +35,9 @@ private fun checkStepMood(state: CheckUiState): Mood = when (state.step) {
 
     is CheckStep.Summary -> if (state.celebration != null) Mood.CHEER else Mood.HAPPY
 
-    CheckStep.CaptureTask, CheckStep.CaptureAnswer, is CheckStep.Confirm, is CheckStep.RetakeOne -> Mood.IDLE
+    CheckStep.CaptureTask, CheckStep.CaptureAnswer -> Mood.IDLE
+
+    is CheckStep.Confirm, is CheckStep.Recheck, is CheckStep.RetakeOne -> Mood.IDLE
 }
 
 fun moodFor(state: ReviewUiState): Mood = when (val step = state.step) {
