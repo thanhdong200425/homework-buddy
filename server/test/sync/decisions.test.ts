@@ -310,6 +310,16 @@ describe("help decisions", () => {
     expect(answer.change?.change).toMatchObject({ questionPatch: { status: "INCORRECT", messageForKid: "Chưa đúng nhé", hints: ["Đọc lại câu 2"] } });
   });
 
+  it("webBotSourceHasNoDeviceId: a help.regrade with source web-bot calls the AI with deviceId null", async () => {
+    vi.mocked(runGrade).mockResolvedValueOnce({
+      ok: true,
+      result: { verdict: "INCORRECT", messageForKid: "Chưa đúng nhé", hints: [], cannotGradeReason: "" },
+      usage,
+    });
+    await appliedEntry({ kind: "help.regrade", decisionId: uuid(126), helpId: "hRead", answer: "màu đen" }, "web-bot");
+    expect(vi.mocked(runGrade).mock.calls[0]?.[1].deviceId).toBeNull();
+  });
+
   it("help.regrade, math that cannot be parsed: the AI grades the math line", async () => {
     vi.mocked(runGrade).mockResolvedValueOnce({ ok: true, result: { verdict: "CORRECT", messageForKid: "Giỏi", hints: [], cannotGradeReason: "" }, usage });
     const answer = await appliedEntry({ kind: "help.regrade", decisionId: uuid(27), helpId: "hParse", answer: "5" });

@@ -19,6 +19,10 @@ export const ERROR_STATUS: Record<ErrorCode, ContentfulStatusCode> = {
   AI_TRUNCATED: 502,
   AI_BAD_RESPONSE: 502,
   INTERNAL: 500,
+  RATE_LIMITED: 429,
+  TOO_MANY_EDITS: 422,
+  ALREADY_FLAGGED: 409,
+  NOT_PENDING: 409,
 };
 
 /** Answers the error envelope `{ code, message, ...extra }` with the status of the code. */

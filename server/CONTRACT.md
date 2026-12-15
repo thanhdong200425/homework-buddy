@@ -861,3 +861,78 @@ On 14/12: set `ENGLISH_FOCUS = SKILLS` in `wrangler.jsonc` and deploy.
 
 1. `npm run db:migrate` (0005). 2. Deploy the Worker. 3. Install the new tablet app.
 An older tablet never sends `profile.look`, so it never gets a `PROFILE_LOOK_SET` row before the update.
+
+## 21. Grok Bot reviewer (2026-12-15)
+
+Decisions and owner setup: `docs/decisions/grok-bot.md`. Bot instructions: `docs/grok-bot/SKILL.md`.
+The tablet does not change. The app and the Worker never call Grok.
+
+### 21.1 Bot on / off
+
+- The bot is on only when the Worker secrets `BOT_EMAIL` and `BOT_PASSWORD_HASH` are both set.
+- Off: `POST /api/web/auth/password` → 404, bot sessions stop working, and Telegram works as before.
+- `BOT_PASSWORD_HASH` = `pbkdf2-sha256$20000$<salt>$<hash>` (base64url). Made by `npm run bot:hash`,
+  which asks for a password of 20+ characters.
+  - New hashes use 20 000 rounds: 100 000 took 8.5 ms on a Mac, too close to the free plan's 10 ms CPU limit.
+  - The check accepts up to 100 000 rounds (the Workers WebCrypto maximum).
+
+### 21.2 Sign-in and role
+
+- `POST /api/web/auth/password` `{email, password}` (same CSRF rule as `/google`) → `Me {email, role: "bot"}`
+  + the `hb_session` cookie for 7 days.
+  - 401 `UNAUTHENTICATED`: wrong email or password (the same answer for both).
+  - 429 `RATE_LIMITED`: 5 wrong tries → locked for 15 min (KV `bot_login_fails`).
+- `web_sessions.role`: `owner` (Google login, default) or `bot`. `GET /me` → `{email, role}`.
+- Bot sessions may call only these routes. Every other `/api/web/*` route → 403 `FORBIDDEN`:
+
+| Method | Path |
+|---|---|
+| GET | `/api/web/lessons`, `/api/web/lessons/:id` |
+| GET | `/api/web/photos/:id` (lesson page photos only; other photos → 403) |
+| POST | `/api/web/lessons/:id/approve`, `/reject`, `/flag` |
+| POST | `/api/web/review-variants/:id`, `/api/web/review-variants/:id/flag` |
+
+- Why an allow list: a new owner route stays closed to the bot until someone adds it here.
+
+### 21.3 Decisions by the bot
+
+- Decisions from a bot session use `source = "web-bot"`. `decided_by = "web-bot"`; the web shows "Grok Bot".
+  `deviceId` stays null for "web" and "web-bot".
+- Lesson approve by the bot, while the lesson is `PENDING_REVIEW`:
+  - Changed items = items added, removed, or with a changed `question`, `answer`, `hint`, `criteria`,
+    `sourceQuote` or `origin` (trimmed), matched by item id with the draft.
+  - More than `floor(draftItems / 3)` changed → 422 `TOO_MANY_EDITS` `{changed, allowed}`. Nothing is written.
+  - Title and subject are not counted.
+- Every bot approve and reject (lessons and variants) adds a `bot_actions` row
+  (`kind`, `lesson_id`, `target_id`, `decision_id` unique, `edited_count`, `changes` = `[{before, after}]`).
+- The owner has no edit limit and makes no `bot_actions` rows.
+
+### 21.4 Flags ("Cần anh/chị xem")
+
+- `POST /api/web/lessons/:id/flag` (lesson `PENDING_REVIEW`) and `POST /api/web/review-variants/:id/flag`
+  (variant `PENDING`), body `{category, note}` → 201 `OpenFlag`.
+  - `category`: `OFFENSIVE | ABSURD | UNETHICAL | ILLEGAL | UNSURE | TOO_MANY_EDITS`. `note`: 1–500 chars.
+  - 409 `ALREADY_FLAGGED` (an open flag exists) or `NOT_PENDING` (already decided).
+- Table `review_flags`: one open flag per target (partial unique index on open rows), `created_by`.
+- Any approve, reject or variant decide of the target (web, bot or tablet) closes its open flag
+  (`resolved_at`, `resolved_by`) in the same transaction.
+- Lesson list and detail return `openFlag` (the lesson's, or one of its PENDING variants'); each variant
+  returns its own `openFlag`. Detail returns `botChanges`. List returns `decidedBy` and `botEditCount`.
+
+### 21.5 Telegram (Worker-only texts)
+
+- `REVIEW_FLAG` (targetId = flag id), only for bot flags:
+  `🚩 Bot cần anh/chị xem 1 bài` (or `1 câu ôn` for a variant) `(<subject>, "<title>"): <category>.` + link.
+  Never the note or item text.
+- When the bot is on: no `LESSON_REVIEW` and no `VARIANT_REVIEW` messages. `LESSON_UNREAD` stays.
+- `REVIEW_STALE` (targetId = lesson id): once a day (VN hour 20, KV day key), for read lessons that wait
+  more than 24 h with no open flag. At most 20 per run. Only when the bot is on.
+
+### 21.6 Webhook to the Grok routine
+
+- Secrets: `GROK_ROUTINE_WEBHOOK_URL`, optional `GROK_ROUTINE_WEBHOOK_TOKEN` (sent as `Authorization: Bearer`).
+- When a new read lesson arrives (sync push) or new PENDING variants are made (variants cron), the Worker
+  POSTs `{reason: "LESSON" | "VARIANT", link}`. No ids, no names, no question text.
+- At most one POST per 10 min (KV `bot_ping_at`). A skipped or failed POST sets KV `bot_ping_missed`;
+  the 15-min cron sends it later. The cron reads only KV for this.
+- The daily backup run is a schedule inside the Grok routine, not in the Worker.

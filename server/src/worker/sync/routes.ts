@@ -1,6 +1,8 @@
 // OWNER: server-sync. Mounted at /api/device: POST /sync/push, GET /sync/pull, POST /decisions.
 import { Hono } from "hono";
 import { Decision, PushRequest, type PushAnswer } from "../../shared/api";
+import { pingBot } from "../bot/ping";
+import { botEnabled } from "../bot/source";
 import { answerDecision, errorName } from "../decisions";
 import { depsOf } from "../deps";
 import type { AppEnv, Deps } from "../env";
@@ -61,9 +63,16 @@ syncRoutes.post("/decisions", async (c) => {
   return answerDecision(c, parsed.data, c.var.device.id);
 });
 
-/** New help requests and pending lessons → one Telegram message each (unique per kind + target). */
+/**
+ * New help requests and pending lessons → one Telegram message each (unique per kind + target).
+ * Grok Bot on (CONTRACT.md §21): no LESSON_REVIEW message. One webhook ping wakes the bot instead.
+ * LESSON_UNREAD stays: the bot does not get lessons the AI could not read.
+ */
 async function sendNotifications(deps: Deps, list: PushResult["notify"]) {
+  const bot = botEnabled(deps.env);
+  if (bot && list.some((n) => n.kind === "LESSON_REVIEW")) deps.waitUntil(pingBot(deps.env, "LESSON", deps.now()));
   for (const n of list) {
+    if (bot && n.kind === "LESSON_REVIEW") continue;
     try {
       const text = await messageFor(deps, n);
       if (text !== null) await queueNotification(deps, { ...n, text });

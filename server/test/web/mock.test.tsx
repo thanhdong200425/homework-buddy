@@ -179,6 +179,9 @@ describe("every page renders with the mock data", () => {
     ["/lessons/l1", "Câu 1"],
     ["/lessons/l4", "Câu hỏi ôn (4)"],
     ["/lessons/l4#variants", "Câu cùng dạng (2)"],
+    ["/lessons/l6", "Bot cần anh/chị xem: Phi lý"],
+    ["/lessons/l7", "Bot đã sửa 1 câu"],
+    ["/lessons?status=READY", "Bot sửa"],
     ["/help", /Bé lớp 2 · Bài 2/],
     ["/help/h1", "Anh/chị chấm"],
     ["/help/h3", "Anh/chị xem"],
@@ -219,5 +222,49 @@ describe("every page renders with the mock data", () => {
     fireEvent.click(screen.getByRole("button", { name: "Xem thêm" }));
     await screen.findByText((_, element) => element?.tagName === "UL" && element.querySelectorAll("li").length === 26);
     expect(screen.queryByRole("button", { name: "Xem thêm" })).toBeNull();
+  });
+});
+
+describe("mock API: Grok Bot (CONTRACT.md §21)", () => {
+  it("owner mock: l6 has an open flag, l7 was approved by the bot with 1 edit", async () => {
+    installMock();
+    expect((await api.me()).role).toBe("owner");
+    const pending = await api.lessons("PENDING_REVIEW");
+    expect(pending.lessons.find((l) => l.id === "l6")?.openFlag?.category).toBe("ABSURD");
+    const ready = await api.lessons("READY");
+    expect(ready.lessons.find((l) => l.id === "l7")).toMatchObject({ decidedBy: "Grok Bot", botEditCount: 1 });
+    expect((await api.lesson("l7")).botChanges).toHaveLength(1);
+  });
+
+  it("bot login, 401/429, the allow list, flags, and the edit limit", async () => {
+    const db = installMock();
+    db.loggedIn = false;
+    await expect(api.passwordLogin("bot@example.com", "sai")).rejects.toMatchObject({ kind: "unauthorized" });
+    await expect(api.passwordLogin("bot@example.com", "khoa")).rejects.toMatchObject({ status: 429 });
+    expect((await api.passwordLogin("bot@example.com", "ok")).role).toBe("bot");
+    expect((await api.me()).role).toBe("bot");
+    await expect(api.overview()).rejects.toMatchObject({ kind: "forbidden" });
+
+    const flag = await api.flagLesson("l1", { category: "UNSURE", note: "Không chắc" });
+    expect(flag.category).toBe("UNSURE");
+    await expect(api.flagLesson("l1", { category: "UNSURE", note: "x" })).rejects.toMatchObject({ kind: "conflict", rawCode: "ALREADY_FLAGGED" });
+    await expect(api.flagLesson("l4", { category: "UNSURE", note: "x" })).rejects.toMatchObject({ rawCode: "NOT_PENDING" });
+    expect((await api.flagVariant("l4-i0-v2", { category: "ABSURD", note: "Lạ" })).category).toBe("ABSURD");
+    expect((await api.lessons("READY")).lessons.find((l) => l.id === "l4")?.openFlag?.note).toBe("Lạ");
+
+    // l1 has 3 draft items: the bot may change at most 1.
+    const draft = (await api.lesson("l1")).draft?.items ?? [];
+    const base = draft.map(({ id, question, answer, hint, criteria, sourceQuote, origin }) => ({ id, question, answer, hint, criteria, sourceQuote, origin }));
+    const twoEdits = base.map((item, i) => (i < 2 ? { ...item, answer: `${item.answer} (sửa)` } : item));
+    await expect(api.approveLesson("l1", { decisionId: crypto.randomUUID(), title: "Bài 5", subject: "TIENG_VIET", items: twoEdits })).rejects.toMatchObject({
+      kind: "server",
+      status: 422,
+      rawCode: "TOO_MANY_EDITS",
+    });
+    const oneEdit = base.map((item, i) => (i === 0 ? { ...item, answer: `${item.answer} (sửa)` } : item));
+    expect((await api.approveLesson("l1", { decisionId: crypto.randomUUID(), title: "Bài 5", subject: "TIENG_VIET", items: oneEdit })).applied).toBe(true);
+    const done = await api.lesson("l1");
+    expect(done.lesson).toMatchObject({ status: "READY", decidedBy: "Grok Bot", openFlag: null });
+    expect(done.botChanges).toHaveLength(1);
   });
 });

@@ -21,13 +21,16 @@ import {
   LessonDetail,
   LessonList,
   Me,
+  OpenFlag,
   Overview,
+  PasswordLoginRequest,
   ProfileList,
   ReviewSessionDetail,
   RewardDto,
   SessionList,
   Stats,
   WebApproveRequest,
+  WebFlagRequest,
   WebGenerateReviewAnswer,
   WebGenerateReviewRequest,
   WebManageReviewRequest,
@@ -45,6 +48,7 @@ import {
   WebSimilarRequest,
   WebVariantDecide,
 } from "../shared/web-api";
+import type { FlagCategory, WebRole } from "../shared/web-api";
 
 export type ApiErrorKind =
   | "network" // no answer (offline, DNS, connection reset)
@@ -61,19 +65,25 @@ export class ApiError extends Error {
   readonly kind: ApiErrorKind;
   readonly status: number | null;
   readonly code: ErrorCode | null;
+  /**
+   * The `code` string of the error body, also when it is not in ERROR_CODES (for example the
+   * Grok Bot codes TOO_MANY_EDITS, ALREADY_FLAGGED, NOT_PENDING). null when the body has no code.
+   */
+  readonly rawCode: string | null;
   /** The decision that won, for kind "already_decided". */
   readonly winner: ChangeEntry | null;
 
   constructor(
     kind: ApiErrorKind,
     message: string,
-    options: { status?: number | null; code?: ErrorCode | null; winner?: ChangeEntry | null } = {},
+    options: { status?: number | null; code?: ErrorCode | null; rawCode?: string | null; winner?: ChangeEntry | null } = {},
   ) {
     super(message);
     this.name = "ApiError";
     this.kind = kind;
     this.status = options.status ?? null;
     this.code = options.code ?? null;
+    this.rawCode = options.rawCode ?? options.code ?? null;
     this.winner = options.winner ?? null;
   }
 }
@@ -144,10 +154,14 @@ async function errorFrom(response: Response, options: RequestOptions): Promise<A
   const parsed = ErrorBody.safeParse(json);
   const code = parsed.success ? parsed.data.code : null;
   const message = parsed.success ? parsed.data.message : `HTTP ${status}`;
+  const rawCode =
+    typeof json === "object" && json !== null && "code" in json && typeof (json as { code: unknown }).code === "string"
+      ? (json as { code: string }).code
+      : null;
 
   if (status === 401) {
     if (!options.noRedirect) unauthorizedHandler();
-    return new ApiError("unauthorized", message, { status, code });
+    return new ApiError("unauthorized", message, { status, code, rawCode });
   }
   if (status === 409 && code === "ALREADY_DECIDED") {
     const decided = AlreadyDecidedBody.safeParse(json);
@@ -157,11 +171,11 @@ async function errorFrom(response: Response, options: RequestOptions): Promise<A
       winner: decided.success ? decided.data.winner : null,
     });
   }
-  if (status === 403) return new ApiError("forbidden", message, { status, code });
-  if (status === 404) return new ApiError("not_found", message, { status, code });
-  if (status === 409) return new ApiError("conflict", message, { status, code });
-  if (status === 400) return new ApiError("invalid", message, { status, code });
-  return new ApiError("server", message, { status, code });
+  if (status === 403) return new ApiError("forbidden", message, { status, code, rawCode });
+  if (status === 404) return new ApiError("not_found", message, { status, code, rawCode });
+  if (status === 409) return new ApiError("conflict", message, { status, code, rawCode });
+  if (status === 400) return new ApiError("invalid", message, { status, code, rawCode });
+  return new ApiError("server", message, { status, code, rawCode });
 }
 
 async function parseBody<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
@@ -223,6 +237,16 @@ async function writeNoContent(path: string, body: unknown = {}, method: Exclude<
 
 const seg = encodeURIComponent;
 
+/** The role of a session. An older server sends no role: that is the owner. */
+export function roleOf(me: { role?: WebRole | undefined }): WebRole {
+  return me.role ?? "owner";
+}
+
+/** Approve answered 422 TOO_MANY_EDITS: Grok Bot changed more than 1/3 of the items (CONTRACT.md §21). */
+export function isTooManyEdits(error: ApiError): boolean {
+  return error.rawCode === "TOO_MANY_EDITS";
+}
+
 // ---------- Endpoints ----------
 
 export type LessonStatusFilter = "PENDING_REVIEW" | "READY" | "REJECTED";
@@ -254,6 +278,12 @@ export const api = {
   authConfig: () => get("/api/web/auth/config", AuthConfig),
   login: (credential: string) =>
     writeChecked("POST", "/api/web/auth/google", GoogleLoginRequest, { credential }, Me, { noRedirect: true }),
+  /**
+   * Grok Bot sign-in with email + password (CONTRACT.md §21). 401 = wrong email or password,
+   * 429 = locked for 15 min, 404 = the bot is off. No 401 redirect: the login page shows the error.
+   */
+  passwordLogin: (email: string, password: string) =>
+    writeChecked("POST", "/api/web/auth/password", PasswordLoginRequest, { email, password }, Me, { noRedirect: true }),
   me: () => get("/api/web/auth/me", Me),
   logout: () => writeNoContent("/api/web/auth/logout"),
 
@@ -293,6 +323,13 @@ export const api = {
   /** "Duyệt" / "Bỏ" for a PENDING variant (CONTRACT.md §18). applied = false: it was decided already. */
   decideVariant: (variantId: string, body: z.input<typeof WebVariantDecide>) =>
     writeChecked("POST", `/api/web/review-variants/${seg(variantId)}`, WebVariantDecide, body, DecisionAnswer),
+
+  /** "Cần anh/chị xem" on a PENDING_REVIEW lesson → 201 OpenFlag. 409 ALREADY_FLAGGED or NOT_PENDING. */
+  flagLesson: (lessonId: string, body: { category: FlagCategory; note: string }) =>
+    writeChecked("POST", `/api/web/lessons/${seg(lessonId)}/flag`, WebFlagRequest, body, OpenFlag),
+  /** "Cần anh/chị xem" on a PENDING variant → 201 OpenFlag. 409 ALREADY_FLAGGED or NOT_PENDING. */
+  flagVariant: (variantId: string, body: { category: FlagCategory; note: string }) =>
+    writeChecked("POST", `/api/web/review-variants/${seg(variantId)}/flag`, WebFlagRequest, body, OpenFlag),
 
   // Help requests
   helpList: (status: HelpStatusFilter = "OPEN") => get(`/api/web/help?status=${status}`, HelpList),

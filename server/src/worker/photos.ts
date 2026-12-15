@@ -1,7 +1,9 @@
 // OWNER: server-core. Photo upload, signed image URLs for Claude, photos for the web (CONTRACT §4).
 // The Worker never reads image bytes (10 ms CPU limit): bodies are streamed into and out of R2.
+import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { base64url, fromBase64url } from "./auth/crypto";
+import { lessonPages } from "./db/schema";
 import type { AppEnv, Env } from "./env";
 import { fail } from "./http/errors";
 
@@ -49,6 +51,11 @@ imageRoutes.get("/img/:id/:exp/:sig", async (c) => {
 webPhotoRoutes.get("/photos/:id", async (c) => {
   const id = c.req.param("id");
   if (!PHOTO_ID.test(id)) return fail(c, "NOT_FOUND", "No such photo");
+  // Grok Bot (CONTRACT.md §21) sees lesson page photos only, never check-session (homework) photos.
+  if (c.var.session?.role === "bot") {
+    const [page] = await c.var.db.select({ id: lessonPages.id }).from(lessonPages).where(eq(lessonPages.id, id)).limit(1);
+    if (!page) return fail(c, "FORBIDDEN", "Not for the bot");
+  }
   // R2 lifecycle deletes photos after 90 days: then this is a 404 and the web shows "Ảnh đã hết hạn".
   return (await streamPhoto(c.env, id, "private, max-age=3600")) ?? fail(c, "NOT_FOUND", "No such photo");
 });

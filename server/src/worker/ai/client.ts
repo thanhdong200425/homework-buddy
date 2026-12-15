@@ -159,4 +159,8 @@ export const MESSAGES: Record<ErrorCode, string> = {
   AI_TRUNCATED: "Claude's answer was cut off",
   AI_BAD_RESPONSE: "Claude's answer could not be read",
   INTERNAL: "Server error",
+  RATE_LIMITED: "Too many tries",
+  TOO_MANY_EDITS: "Too many edited items",
+  ALREADY_FLAGGED: "Already flagged",
+  NOT_PENDING: "Not waiting for review",
 };

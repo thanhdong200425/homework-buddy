@@ -8,3 +8,10 @@ GOOGLE_CLIENT_ID=
 ALLOWED_EMAIL=
 IMAGE_URL_SECRET=dev-image-secret-change-me
 PUBLIC_ORIGIN=http://localhost:8787
+# Grok Bot (CONTRACT.md §21). Leave empty = bot off. The hash comes from `npm run bot:hash`
+# (use a test password made only for local dev, never the real one). Put the hash in single quotes:
+# it has "$" in it.
+BOT_EMAIL=
+BOT_PASSWORD_HASH=
+GROK_ROUTINE_WEBHOOK_URL=
+GROK_ROUTINE_WEBHOOK_TOKEN=

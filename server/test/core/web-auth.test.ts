@@ -72,7 +72,7 @@ describe("POST /api/web/auth/google", () => {
   it("logs in the allowed email and sets the session cookie", async () => {
     const res = await login(db);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ email: "owner@example.com" });
+    expect(await res.json()).toEqual({ email: "owner@example.com", role: "owner" });
     const cookie = res.headers.get("Set-Cookie")!;
     expect(cookie).toMatch(/^hb_session=[A-Za-z0-9_-]{43};/);
     for (const part of ["Max-Age=2592000", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"]) {
@@ -158,7 +158,7 @@ describe("GET /config, GET /me, POST /logout", () => {
     const app = authApp(db);
     const me = await app.request("/api/web/auth/me", { headers: { Cookie: `hb_session=${id}` } }, fakeEnv());
     expect(me.status).toBe(200);
-    expect(await me.json()).toEqual({ email: "owner@example.com" });
+    expect(await me.json()).toEqual({ email: "owner@example.com", role: "owner" });
     const anon = await app.request("/api/web/auth/me", {}, fakeEnv());
     expect(anon.status).toBe(401);
     const unknown = await app.request("/api/web/auth/me", { headers: { Cookie: "hb_session=nope" } }, fakeEnv());
@@ -211,7 +211,7 @@ describe("requireWebSession", () => {
   it("GET with a valid cookie sets c.var.session", async () => {
     const res = await sessionApp().request("/api/web/ping", { headers: { Cookie: `hb_session=${id}` } }, fakeEnv());
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ email: "owner@example.com" });
+    expect(await res.json()).toEqual({ email: "owner@example.com", role: "owner" });
   });
 
   it("no cookie or an unknown cookie is 401", async () => {

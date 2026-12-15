@@ -2,12 +2,15 @@
 // - Each variant shows its status: "Dùng được" (READY), "Chờ duyệt" (PENDING), "Đã bỏ" (REJECTED).
 // - A PENDING variant has "Duyệt" and "Bỏ". No editing: the parent only decides.
 // - After a decision (or when the server changed nothing), the page loads the lesson again.
+// - "Cần anh/chị xem" (Grok Bot, CONTRACT.md §21) sends a flag. An open flag shows above the buttons.
+//   "Duyệt" / "Bỏ" stay, so the owner can decide. Only the flag button is hidden while a flag is open.
 import { useState } from "react";
 import type { WebReviewVariant } from "../../shared/web-api";
 import { api } from "../api";
 import { stripMarkup } from "../format";
 import { useDecision } from "../hooks";
 import { Banner, Chip, decisionErrorText } from "../ui";
+import { FLAG_BUTTON_LABEL, FlagDialog, OpenFlagBox } from "./FlagParts";
 
 type Status = WebReviewVariant["status"];
 type Action = "APPROVE" | "REJECT";
@@ -42,6 +45,8 @@ export function ReviewVariantList({ variants, onChanged }: { variants: readonly 
 function VariantRow({ variant, onChanged }: { variant: WebReviewVariant; onChanged: () => void }) {
   const { run, busy } = useDecision();
   const [error, setError] = useState<string | null>(null);
+  const [flagging, setFlagging] = useState(false);
+  const openFlag = variant.openFlag ?? null;
 
   async function decide(action: Action) {
     setError(null);
@@ -75,16 +80,59 @@ function VariantRow({ variant, onChanged }: { variant: WebReviewVariant; onChang
           </div>
         )}
       </dl>
+      {openFlag && <OpenFlagBox flag={openFlag} />}
       {error && <Banner tone="error" onClose={() => setError(null)}>{error}</Banner>}
       {variant.status === "PENDING" && (
         <div className="action-buttons">
-          <button type="button" className="btn btn-small btn-danger-ghost" disabled={busy} onClick={() => void decide("REJECT")}>
+          {openFlag === null && (
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={busy}
+              onClick={() => setFlagging(true)}
+              data-testid="variant-flag-open"
+              data-variant-id={variant.id}
+            >
+              {FLAG_BUTTON_LABEL}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-small btn-danger-ghost"
+            disabled={busy}
+            onClick={() => void decide("REJECT")}
+            data-testid="variant-reject"
+            data-variant-id={variant.id}
+          >
             Bỏ
           </button>
-          <button type="button" className="btn btn-small btn-primary" disabled={busy} onClick={() => void decide("APPROVE")}>
+          <button
+            type="button"
+            className="btn btn-small btn-primary"
+            disabled={busy}
+            onClick={() => void decide("APPROVE")}
+            data-testid="variant-approve"
+            data-variant-id={variant.id}
+          >
             Duyệt
           </button>
         </div>
+      )}
+      {flagging && (
+        <FlagDialog
+          title="Nhờ anh/chị xem câu này"
+          send={(body) => api.flagVariant(variant.id, body)}
+          onSent={() => {
+            setFlagging(false);
+            onChanged();
+          }}
+          onConflict={(text) => {
+            setFlagging(false);
+            setError(text);
+            onChanged();
+          }}
+          onCancel={() => setFlagging(false)}
+        />
       )}
     </li>
   );

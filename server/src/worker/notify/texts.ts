@@ -62,6 +62,46 @@ export function variantReviewMessage(count: number, lesson: { subject: string; t
   return `📝 Có ${count} câu ôn mới chờ anh/chị duyệt ${where}.`;
 }
 
+/** Vietnamese names of the flag categories (FlagCategory in web-api.ts). Worker-only. */
+export function flagCategoryName(category: string): string {
+  switch (category) {
+    case "OFFENSIVE":
+      return "Xúc phạm";
+    case "ABSURD":
+      return "Phi lý";
+    case "UNETHICAL":
+      return "Sai đạo đức";
+    case "ILLEGAL":
+      return "Phạm luật";
+    case "TOO_MANY_EDITS":
+      return "Phải sửa nhiều";
+    default:
+      return "Bot không chắc"; // UNSURE
+  }
+}
+
+/**
+ * Text for a "Cần anh/chị xem" flag (CONTRACT.md §21). Worker-only: no Kotlin copy.
+ * Only the category, the lesson subject and the printed lesson title. Never the bot's note
+ * (it may quote a question) and never a question text.
+ */
+export function reviewFlagMessage(category: string, lesson: { subject: string; title: string }, target: "LESSON" | "VARIANT"): string {
+  const what = target === "LESSON" ? "1 bài" : "1 câu ôn";
+  return `🚩 Bot cần anh/chị xem ${what} ${lessonWhere(lesson)}: ${flagCategoryName(category)}.`;
+}
+
+/** Text for a lesson that waits more than 24 h (CONTRACT.md §21): the bot did not run. Worker-only. */
+export function reviewStaleMessage(lesson: { subject: string; title: string }): string {
+  return `⏰ Có bài chờ duyệt hơn 1 ngày ${lessonWhere(lesson)}. Bot chưa chạy?`;
+}
+
+/** "(Toán, "Bài 12")", or "(Toán)" without a title. */
+function lessonWhere(lesson: { subject: string; title: string }): string {
+  const subject = lessonSubjectName(lesson.subject);
+  const title = shortTitle(lesson.title);
+  return title === "" ? `(${subject})` : `(${subject}, "${title}")`;
+}
+
 /** The Vietnamese name of a lesson subject (copy of ui/SubjectLabel.kt, the same names as the web). */
 export function lessonSubjectName(subject: string): string {
   switch (subject) {

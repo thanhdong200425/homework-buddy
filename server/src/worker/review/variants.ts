@@ -10,6 +10,8 @@
 import { and, asc, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { ChangeEntry } from "../../shared/api";
 import { checkMathVariant } from "../ai/math-check";
+import { pingBot } from "../bot/ping";
+import { botEnabled } from "../bot/source";
 import { runTask } from "../ai/tasks";
 import { REVIEW_VARIANTS_TASK, VariantsChecked } from "../ai/task-defs";
 import type { VariantRaw } from "../ai/task-defs";
@@ -316,11 +318,18 @@ async function writeVariantsChange(tx: Tx, itemId: string, decisionId: string, s
   return writeFeed(tx, { decisionId, targetId: itemId, source, now, change: { kind: "REVIEW_VARIANTS_CHANGED", itemId, variants } });
 }
 
-/** One Telegram message per lesson with new PENDING variants. An error is only logged. */
+/**
+ * One Telegram message per lesson with new PENDING variants. An error is only logged.
+ * Grok Bot on (CONTRACT.md §21): no VARIANT_REVIEW message. One webhook ping wakes the bot instead.
+ */
 async function notifyPending(
   deps: Deps,
   byLesson: Map<string, { count: number; firstId: string; subject: string; title: string }>,
 ): Promise<void> {
+  if (botEnabled(deps.env)) {
+    if (byLesson.size > 0) deps.waitUntil(pingBot(deps.env, "VARIANT", deps.now()));
+    return;
+  }
   const origin = deps.env.PUBLIC_ORIGIN.replace(/\/+$/, "");
   for (const [lessonId, p] of byLesson) {
     try {

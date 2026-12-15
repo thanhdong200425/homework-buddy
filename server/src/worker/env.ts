@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import type { WebRole } from "../shared/web-api";
 import type { Db } from "./db/client";
 
 /** Bindings and secrets of the Worker (wrangler.jsonc + `wrangler secret put`). */
@@ -25,6 +26,16 @@ export interface Env {
    * Missing or another value = "SKILLS".
    */
   ENGLISH_FOCUS?: string;
+  /**
+   * Grok Bot (CONTRACT.md §21). The bot is on only when BOT_EMAIL and BOT_PASSWORD_HASH are both set.
+   * BOT_PASSWORD_HASH comes from `npm run bot:hash` ("pbkdf2-sha256$rounds$salt$hash"), never the password.
+   */
+  BOT_EMAIL?: string;
+  BOT_PASSWORD_HASH?: string;
+  /** The Grok routine webhook. Empty = no wake-up ping (the routine still runs on its own schedule). */
+  GROK_ROUTINE_WEBHOOK_URL?: string;
+  /** Sent as `Authorization: Bearer <token>` when set. */
+  GROK_ROUTINE_WEBHOOK_TOKEN?: string;
 }
 
 /** The tablet that called /api/device/* (set by requireDevice). */
@@ -36,6 +47,8 @@ export interface DeviceCtx {
 /** The logged-in web user (set by requireWebSession). */
 export interface WebSessionCtx {
   email: string;
+  /** "owner" (Google login) or "bot" (Grok Bot, CONTRACT.md §21). */
+  role: WebRole;
 }
 
 /**

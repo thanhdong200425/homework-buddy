@@ -1,6 +1,7 @@
 // OWNER: server-sync. Mounted at /api/web (session required): kids, history, stats, lessons, help,
 // profiles, pin, devices, ai usage. Shapes: src/shared/web-api.ts. Auth (/auth/*) and GET /photos/:id
-// belong to server-core. Every write is a decision: applyDecision with source "web".
+// belong to server-core. Every write is a decision: applyDecision with source "web", or "web-bot" for
+// Grok Bot (CONTRACT.md §21). The bot may call only the routes in auth/middleware.ts BOT_ROUTES.
 // The lesson generation routes save their AI calls and return proposals to the editor.
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { Hono, type Context } from "hono";
@@ -36,7 +37,13 @@ import {
   WebSimilarRequest,
   WebVariantDecide,
   type WebReviewVariant,
+  type BotItemChange,
+  type OpenFlag,
+  WebFlagRequest,
 } from "../../shared/web-api";
+import { itemChanges, maxBotEdits, recordBotAction } from "../bot/edits";
+import { createFlag, type FlagTarget, openFlagsByLesson, openVariantFlags } from "../bot/flags";
+import { BOT_NAME, BOT_SOURCE, webSource } from "../bot/source";
 import { runSimilarItem, runTask } from "../ai/tasks";
 import { GENERATE_REVIEW_ITEMS_TASK } from "../ai/task-defs";
 import { listDevices, revokeDevice } from "../auth/devices";
@@ -44,6 +51,7 @@ import type { Db } from "../db/client";
 import {
   appEvents,
   attempts,
+  botActions,
   checkSessions,
   devices,
   helpRequests,
@@ -58,7 +66,7 @@ import {
   reviewSessions,
   reviewVariants,
 } from "../db/schema";
-import { answerDecision } from "../decisions";
+import { answerDecision, normalizeDecision } from "../decisions";
 import { kidLook } from "../profile-look";
 import { depsOf } from "../deps";
 import type { AppEnv } from "../env";
@@ -370,6 +378,10 @@ function lessonSelect(db: Db) {
       itemCount: sql<number>`(CASE WHEN ${lessons.status} = 'READY'
         THEN (SELECT count(*) FROM ${reviewItems} WHERE ${reviewItems.lessonId} = ${lessons.id})
         ELSE COALESCE(jsonb_array_length(${lessonDrafts.items}), 0) END)::int`,
+      // Items Grok Bot changed before its approve (§21). 0 when the bot did not approve.
+      botEditCount: sql<number>`COALESCE((SELECT ${botActions.editedCount} FROM ${botActions}
+        WHERE ${botActions.lessonId} = ${lessons.id} AND ${botActions.kind} = 'LESSON_APPROVE'
+        ORDER BY ${botActions.createdAt} DESC LIMIT 1), 0)::int`,
     })
     .from(lessons)
     .innerJoin(profiles, eq(profiles.id, lessons.profileId))
@@ -379,7 +391,7 @@ function lessonSelect(db: Db) {
 
 type LessonRow = Awaited<ReturnType<ReturnType<typeof lessonSelect>["where"]>>[number];
 
-function lessonSummary(r: LessonRow): Out<typeof LessonSummary> {
+function lessonSummary(r: LessonRow, openFlag: OpenFlag | null): Out<typeof LessonSummary> {
   return {
     id: r.l.id,
     profileId: r.l.profileId,
@@ -391,6 +403,9 @@ function lessonSummary(r: LessonRow): Out<typeof LessonSummary> {
     submittedAt: isoOrNull(r.l.submittedAt),
     pageCount: Number(r.pageCount),
     itemCount: Number(r.itemCount),
+    decidedBy: decidedName(r.l.decidedBy, r.deviceName),
+    botEditCount: r.l.decidedBy === BOT_SOURCE ? Number(r.botEditCount) : 0,
+    openFlag,
   };
 }
 
@@ -401,20 +416,26 @@ webRoutes.get("/lessons", async (c) => {
     .where(eq(lessons.status, status.data))
     .orderBy(sql`${lessons.submittedAt} DESC NULLS LAST`, desc(lessons.createdAt), asc(lessons.id))
     .limit(LIST_CAP);
-  const answer: Out<typeof LessonList> = { lessons: rows.map(lessonSummary) };
+  const flags = await openFlagsByLesson(c.var.db, rows.map((r) => r.l.id));
+  const answer: Out<typeof LessonList> = { lessons: rows.map((r) => lessonSummary(r, flags.get(r.l.id) ?? null)) };
   return c.json(answer);
 });
 
 webRoutes.get("/lessons/:id", async (c) => {
   const db = c.var.db;
   const id = c.req.param("id");
-  const [rows, pageRows, draftRows, itemRows, variantRows] = await Promise.all([
+  const [rows, pageRows, draftRows, itemRows, variantRows, lessonFlags, variantFlags, actionRows] = await Promise.all([
     lessonSelect(db).where(eq(lessons.id, id)),
     db.select({ id: lessonPages.id }).from(lessonPages).where(eq(lessonPages.lessonId, id)).orderBy(asc(lessonPages.pageOrder), asc(lessonPages.id)),
     db.select().from(lessonDrafts).where(eq(lessonDrafts.lessonId, id)),
     db.select().from(reviewItems).where(eq(reviewItems.lessonId, id)).orderBy(asc(reviewItems.position), asc(reviewItems.id)),
     db.select().from(reviewVariants).where(eq(reviewVariants.lessonId, id))
       .orderBy(asc(reviewVariants.itemId), asc(reviewVariants.position), asc(reviewVariants.id)),
+    openFlagsByLesson(db, [id]),
+    openVariantFlags(db, id),
+    db.select({ changes: botActions.changes }).from(botActions)
+      .where(and(eq(botActions.lessonId, id), eq(botActions.kind, "LESSON_APPROVE")))
+      .orderBy(desc(botActions.createdAt)).limit(1),
   ]);
   const row = rows[0];
   if (!row) return fail(c, "NOT_FOUND", "Unknown lesson");
@@ -422,11 +443,15 @@ webRoutes.get("/lessons/:id", async (c) => {
   type Detail = Out<typeof LessonDetail>;
   const answer: Detail = {
     lesson: {
-      ...lessonSummary(row),
+      ...lessonSummary(row, lessonFlags.get(id) ?? null),
       sourceText: row.l.sourceText,
       reviewedAt: isoOrNull(row.l.reviewedAt),
-      decidedBy: row.l.decidedBy === null ? null : (row.deviceName ?? row.l.decidedBy),
+      decidedBy: decidedName(row.l.decidedBy, row.deviceName),
     },
+    // Before/after of the items Grok Bot changed, only while its approve is the decision.
+    botChanges: row.l.status === "READY" && row.l.decidedBy === BOT_SOURCE
+      ? ((actionRows[0]?.changes ?? []) as BotItemChange[])
+      : [],
     pages: pageRows.map((p) => ({ id: p.id, url: photoUrl(p.id) })),
     // AI proposals only while the parent still has to decide, and only for a lesson the AI read.
     draft:
@@ -434,22 +459,58 @@ webRoutes.get("/lessons/:id", async (c) => {
         ? { imageQuality: draft.imageQuality as NonNullable<Detail["draft"]>["imageQuality"], items: draftItemsOf(draft.items) }
         : null,
     items: row.l.status === "READY" ? itemRows.map(reviewItemDto) : [],
-    variants: row.l.status === "READY" ? variantRows.map(webVariant) : [],
+    variants: row.l.status === "READY" ? variantRows.map((v) => webVariant(v, variantFlags.get(v.id) ?? null)) : [],
   };
   return c.json(answer);
 });
 
+/**
+ * "Duyệt". For Grok Bot (§21): at most 1/3 of the draft items may be added, removed or changed,
+ * else 422 TOO_MANY_EDITS and nothing changes. An applied bot approve saves a bot_actions row.
+ */
 webRoutes.post("/lessons/:id/approve", async (c) => {
   const body = await bodyOf(c, WebApproveRequest);
   if (!body) return fail(c, "INVALID_BODY", "Bad approve body");
-  return answerDecision(c, { kind: "lesson.approve", lessonId: c.req.param("id"), ...body }, "web");
+  const lessonId = c.req.param("id");
+  const decision = { kind: "lesson.approve" as const, lessonId, ...body };
+  const source = webSource(c);
+  if (source !== BOT_SOURCE) return answerDecision(c, decision, source);
+
+  const normalized = normalizeDecision(decision);
+  if (normalized === null || normalized.kind !== "lesson.approve") return fail(c, "INVALID_BODY", "Empty text after trim");
+  const [lesson] = await c.var.db
+    .select({ status: lessons.status, items: lessonDrafts.items })
+    .from(lessons)
+    .leftJoin(lessonDrafts, eq(lessonDrafts.lessonId, lessons.id))
+    .where(eq(lessons.id, lessonId));
+  const draft = draftItemsOf(lesson?.items ?? null);
+  const changes = itemChanges(draft, normalized.items);
+  // Only while the lesson waits: a decided lesson gets the normal answer (replay or 409).
+  if (lesson?.status === "PENDING_REVIEW" && changes.length > maxBotEdits(draft.length)) {
+    console.warn("bot_too_many_edits", lessonId, changes.length, draft.length);
+    return fail(c, "TOO_MANY_EDITS", "Too many edited items. Flag this lesson instead.", {
+      changed: changes.length,
+      allowed: maxBotEdits(draft.length),
+    });
+  }
+  return answerDecision(c, decision, source, () =>
+    recordBotAction(c.var.db, { kind: "LESSON_APPROVE", lessonId, targetId: lessonId, decisionId: body.decisionId, changes, now: c.var.now() }),
+  );
 });
 
 webRoutes.post("/lessons/:id/reject", async (c) => {
   const body = await bodyOf(c, WebRejectRequest);
   if (!body) return fail(c, "INVALID_BODY", "Bad reject body");
-  return answerDecision(c, { kind: "lesson.reject", lessonId: c.req.param("id"), decisionId: body.decisionId }, "web");
+  const lessonId = c.req.param("id");
+  const source = webSource(c);
+  return answerDecision(c, { kind: "lesson.reject", lessonId, decisionId: body.decisionId }, source, async () => {
+    if (source !== BOT_SOURCE) return;
+    await recordBotAction(c.var.db, { kind: "LESSON_REJECT", lessonId, targetId: lessonId, decisionId: body.decisionId, now: c.var.now() });
+  });
 });
+
+/** "Cần anh/chị xem" on a PENDING_REVIEW lesson (§21). 201 OpenFlag, 409 ALREADY_FLAGGED / NOT_PENDING. */
+webRoutes.post("/lessons/:id/flag", (c) => flag(c, "LESSON", c.req.param("id")));
 
 /**
  * "Tạo câu tương tự" (CONTRACT.md §16.3): one new item from one item of a PENDING_REVIEW lesson.
@@ -536,8 +597,45 @@ webRoutes.post("/lessons/:id/generate-review", async (c) => {
 webRoutes.post("/review-variants/:id", async (c) => {
   const body = await bodyOf(c, WebVariantDecide);
   if (!body) return fail(c, "INVALID_BODY", "Bad variant decision");
-  return decide(c, { kind: "variant.decide", variantId: c.req.param("id"), ...body });
+  const variantId = c.req.param("id");
+  const source = webSource(c);
+  return answerDecision(c, { kind: "variant.decide", variantId, ...body }, source, async () => {
+    if (source !== BOT_SOURCE) return;
+    const [variant] = await c.var.db.select({ lessonId: reviewVariants.lessonId }).from(reviewVariants).where(eq(reviewVariants.id, variantId));
+    if (!variant) return;
+    await recordBotAction(c.var.db, {
+      kind: body.action === "APPROVE" ? "VARIANT_APPROVE" : "VARIANT_REJECT",
+      lessonId: variant.lessonId,
+      targetId: variantId,
+      decisionId: body.decisionId,
+      now: c.var.now(),
+    });
+  });
 });
+
+/** "Cần anh/chị xem" on a PENDING variant (§21). 201 OpenFlag, 409 ALREADY_FLAGGED / NOT_PENDING. */
+webRoutes.post("/review-variants/:id/flag", (c) => flag(c, "VARIANT", c.req.param("id")));
+
+/** Shared by both flag routes. A bot flag also saves a bot_actions row (decision_id = the flag id). */
+async function flag(c: Context<AppEnv>, target: FlagTarget, targetId: string) {
+  const body = await bodyOf(c, WebFlagRequest);
+  if (!body) return fail(c, "INVALID_BODY", "Bad flag body");
+  const source = webSource(c);
+  const result = await createFlag(depsOf(c), { target, targetId, category: body.category, note: body.note, source });
+  switch (result.kind) {
+    case "not_found":
+      return fail(c, "NOT_FOUND", "Not found");
+    case "not_pending":
+      return fail(c, "NOT_PENDING", "Not waiting for review");
+    case "already_flagged":
+      return fail(c, "ALREADY_FLAGGED", "Already flagged");
+    case "created":
+      if (source === BOT_SOURCE) {
+        await recordBotAction(c.var.db, { kind: "FLAG", lessonId: result.lessonId, targetId, decisionId: result.flag.id, now: c.var.now() });
+      }
+      return c.json(result.flag satisfies OpenFlag, 201);
+  }
+}
 
 webRoutes.post("/lessons/:lessonId/review-items/:itemId", async (c) => {
   const body = await bodyOf(c, WebManageReviewRequest);
@@ -547,7 +645,7 @@ webRoutes.post("/lessons/:lessonId/review-items/:itemId", async (c) => {
     lessonId: c.req.param("lessonId"),
     itemId: c.req.param("itemId"),
     ...body,
-  }, "web");
+  }, webSource(c));
 });
 
 function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
@@ -579,7 +677,7 @@ function reviewItemDto(r: typeof reviewItems.$inferSelect): ReviewItemDto {
   };
 }
 
-function webVariant(v: typeof reviewVariants.$inferSelect): WebReviewVariant {
+function webVariant(v: typeof reviewVariants.$inferSelect, openFlag: OpenFlag | null): WebReviewVariant {
   return {
     id: v.id,
     itemId: v.itemId,
@@ -591,6 +689,7 @@ function webVariant(v: typeof reviewVariants.$inferSelect): WebReviewVariant {
     status: v.status as WebReviewVariant["status"],
     createdAt: v.createdAt.toISOString(),
     decidedAt: isoOrNull(v.decidedAt),
+    openFlag,
   };
 }
 
@@ -787,7 +886,7 @@ webRoutes.post("/devices/:id/revoke", async (c) => {
 type WebDecision = Exclude<Decision, { kind: "reward.use" | "profile.look" }>;
 
 function decide(c: Context<AppEnv>, decision: WebDecision) {
-  return answerDecision(c, decision, "web");
+  return answerDecision(c, decision, webSource(c));
 }
 
 /** Body checked with a web-api.ts schema. null = not JSON, too large, or the wrong shape. */
@@ -812,9 +911,13 @@ async function profileExists(db: Db, id: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** "web" stays "web"; a device id becomes the device name (the raw id when the device is gone). */
+/**
+ * "web" stays "web"; "web-bot" becomes "Grok Bot"; a device id becomes the device name (the raw id
+ * when the device is gone).
+ */
 function decidedName(decidedBy: string | null, deviceName: string | null): string | null {
   if (decidedBy === null) return null;
+  if (decidedBy === BOT_SOURCE) return BOT_NAME;
   return deviceName ?? decidedBy;
 }
 
