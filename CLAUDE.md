@@ -10,7 +10,7 @@ older sibling, Neon Postgres (Hyperdrive) and R2 for photos.
   `docs/plans/plan-rewards.md` (streak rewards, `server/CONTRACT.md` §15),
   similar questions + "Nhờ anh/chị giải thích" (`server/CONTRACT.md` §16).
 - v2 rules for the API, sync and decisions: `server/CONTRACT.md` (it wins over the plan).
-- Decisions and test results: `~/MyApps/homework-checker-test/DECISIONS.md`.
+- Decisions and test results: `~/MyApps/active/homework-checker-test/DECISIONS.md`.
 
 ## Rules
 

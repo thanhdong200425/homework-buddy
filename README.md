@@ -46,5 +46,5 @@ adb push photo.jpg /sdcard/Pictures/
 ## Docs
 
 - Plan: `~/.claude/plans/gleaming-dancing-planet.md`
-- Decisions and reading test results: `~/MyApps/homework-checker-test/DECISIONS.md`
+- Decisions and reading test results: `~/MyApps/active/homework-checker-test/DECISIONS.md`
 - Rules for AI agents and contributors: `CLAUDE.md`

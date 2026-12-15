@@ -8,9 +8,9 @@
 // and no test or CI step runs it.
 //
 //   ANTHROPIC_API_KEY=sk-ant-... EVAL_EFFORT=low npm run eval:reading
-//   python3 -I ~/MyApps/homework-checker-test/scoring/score.py \
-//     --labels ~/MyApps/homework-checker-test/dataset/labels.json \
-//     --results ~/MyApps/homework-checker-test/results/server-v1-low --name "server v1 low"
+//   python3 -I ~/MyApps/active/homework-checker-test/scoring/score.py \
+//     --labels ~/MyApps/active/homework-checker-test/dataset/labels.json \
+//     --results ~/MyApps/active/homework-checker-test/results/server-v1-low --name "server v1 low"
 //
 // Env: EVAL_IMAGES (a folder, default the dataset folder), EVAL_OUT (default results/server-v1-<effort>),
 // EVAL_GRADE (default 4), EVAL_EFFORT (default low; the Worker always uses low),
@@ -50,7 +50,7 @@ async function main() {
   }
   const effort = (process.env.EVAL_EFFORT ?? "low").toLowerCase() as Effort;
   if (!EFFORTS.includes(effort)) throw new Error(`EVAL_EFFORT must be one of ${EFFORTS.join(", ")}`);
-  const testRoot = path.join(os.homedir(), "MyApps/homework-checker-test");
+  const testRoot = path.join(os.homedir(), "MyApps/active/homework-checker-test");
   const imageDir = process.env.EVAL_IMAGES ?? path.join(testRoot, "dataset");
   const outDir = process.env.EVAL_OUT ?? path.join(testRoot, `results/server-v1-${effort}`);
   const grade = Number.parseInt(process.env.EVAL_GRADE ?? "4", 10);
