@@ -5,7 +5,9 @@ Moved here from Claude memory on 2026-11-27. Newest first.
 ## 2026-12-15
 
 - Grok Bot reviewer (`docs/decisions/grok-bot.md`, CONTRACT §21) merged into `main` on this Mac.
-  Not pushed, not deployed. Migration `0006_grok_bot.sql` is not applied to Neon yet.
+- Migration `0006_grok_bot.sql` applied to Neon. Worker deployed (version `82cbd985`).
+  The bot stays off until the owner sets `BOT_EMAIL` and `BOT_PASSWORD_HASH`.
+  Checked after deploy: web page 200, `/me` 401 without a cookie, `/auth/password` 404 (bot off).
 - Tested: `npm run verify` (975 tests), and locally in the browser with a local Worker and Postgres:
   bot sign-in (wrong password message), bot sees only "Duyệt bài", flag → `REVIEW_FLAG` row without
   the note, 3 edits refused (422), 1 edit approved, owner sees the badge, the flag and the before/after.
