@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { BOT_PING_AT, BOT_PING_MISSED, PING_EVERY_MS, pingBot, pingBody, retryMissedPing } from "../../src/worker/bot/ping";
-import { queueStaleLessons, runStaleCron, STALE_DAY_KEY } from "../../src/worker/bot/stale";
+import { queueStaleLessons, runStaleCron, STALE_DAY_KEY, waitedSince } from "../../src/worker/bot/stale";
 import type { Db } from "../../src/worker/db/client";
 import { lessons, notifications } from "../../src/worker/db/schema";
 import { setNotifyDbForTest } from "../../src/worker/notify/telegram";
@@ -69,6 +69,17 @@ describe("Telegram when the bot is on", () => {
 });
 
 describe("stale check", () => {
+  // postgres.js (production) refuses a JS Date in a raw sql fragment; PGlite accepts it. So check
+  // the SQL itself: every parameter must already be a string (2026-12-15 production bug).
+  it("staleQueryHasNoDateParams", async () => {
+    const db = await freshDb();
+    const query = db.select({ id: lessons.id }).from(lessons).where(waitedSince(new Date(NOW)));
+    const { sql, params } = query.toSQL();
+    expect(sql).toContain('"submitted_at"');
+    expect(params.length).toBeGreaterThan(0);
+    for (const p of params) expect(p).not.toBeInstanceOf(Date);
+  });
+
   /** 2026-11-12 20:05 Vietnam time. */
   const AT_20 = new Date("2026-11-12T13:05:00Z");
   const old = new Date(AT_20.getTime() - 25 * 3_600_000);

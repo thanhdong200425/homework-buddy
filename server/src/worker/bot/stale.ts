@@ -1,6 +1,6 @@
 // OWNER: server-core. Daily check for lessons that wait too long (CONTRACT.md §21): the bot did not run.
 // Runs from the 15-min cron, but opens Postgres at most once a day (VN hour 20, KV key per day).
-import { and, asc, eq, isNull, lt, notExists, sql } from "drizzle-orm";
+import { type SQL, and, asc, eq, isNull, lt, notExists, or, sql } from "drizzle-orm";
 import { vnDay } from "../ai/budget";
 import { createDb } from "../db/client";
 import { lessons, notifications, reviewFlags } from "../db/schema";
@@ -52,6 +52,16 @@ export async function runStaleCron(env: Env, ctx: ExecutionContext, opener: DbOp
 }
 
 /**
+ * "COALESCE(submitted_at, created_at) < cutoff", written with typed columns.
+ * Why not raw sql: postgres.js (production) cannot send a JS Date inside a raw sql fragment
+ * ("The string argument must be of type string ... Received an instance of Date"). PGlite (tests)
+ * accepts it, so only production failed (2026-12-15). Typed columns turn the Date into a string.
+ */
+export function waitedSince(cutoff: Date): SQL {
+  return or(lt(lessons.submittedAt, cutoff), and(isNull(lessons.submittedAt), lt(lessons.createdAt, cutoff)))!;
+}
+
+/**
  * Lessons PENDING_REVIEW, read by the AI, older than 24 h, without an open flag and without a
  * REVIEW_STALE message yet → one REVIEW_STALE message each (unique per lesson). Returns the count.
  */
@@ -64,7 +74,7 @@ export async function queueStaleLessons(deps: Deps): Promise<number> {
       and(
         eq(lessons.status, "PENDING_REVIEW"),
         eq(lessons.extracted, true),
-        lt(sql`COALESCE(${lessons.submittedAt}, ${lessons.createdAt})`, cutoff),
+        waitedSince(cutoff),
         notExists(
           deps.db
             .select({ one: sql`1` })
