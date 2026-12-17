@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -70,19 +70,22 @@ import java.time.LocalDate
 private const val NOTHING_DUE_TEXT = "Hôm nay chưa có câu cần ôn"
 
 /**
- * The owl and streak column. The study cards share one row. "Xếp hình" is a second row, so it is not
- * another "Ôn" card. Width of one study card on the Tab S10 FE (1316 dp wide, minus 2 × 32 dp padding):
- * 3 cards: (1252 - 360 - 32 - 2 × 20) / 3 = 273 dp. With the English card, 4 cards: 200 dp.
- * Card height is 300 dp so the study row and the play row both fit the 823 dp screen.
+ * Left column on the Tab S10 FE. The row under the back button is about 1224 dp wide
+ * (1316 − 2 × 32 padding − 28 gap). 0.26 of that is about 318 dp, enough for the 280 dp owl.
  */
-private val OWL_PANEL_WIDTH = 360.dp
+private const val LEFT_COLUMN_WEIGHT = 0.26f
 
-private val MENU_CARD_HEIGHT = 300.dp
+private const val RIGHT_COLUMN_WEIGHT = 0.74f
 
-private val PLAY_TILE_HEIGHT = 132.dp
+/** Compact photo cards under the review row. */
+private val PHOTO_CARD_HEIGHT = 124.dp
 
-/** Teal edge, so the play row does not look like "Ôn bài" (green) or "Ôn Tiếng Anh" (purple). */
+/** Teal edge, so Xếp hình does not look like "Ôn bài" (green) or "Ôn Tiếng Anh" (purple). */
 private val PLAY_EDGE = Color(0xFF7ED9D0)
+
+private val CHECK_EDGE = Color(0xFFBFD9FF)
+
+private val ADD_EDGE = Color(0xFFFFE0A6)
 
 /**
  * The owl is smaller when the rewards button is under the streak.
@@ -91,14 +94,15 @@ private val PLAY_EDGE = Color(0xFF7ED9D0)
 private val OWL_WITH_REWARDS = 216.dp
 
 /**
- * The child's menu after picking a profile: check homework, review, add a new lesson, or play Xếp hình.
- * The big owl and the streak sit on the left. The study cards are one row. Xếp hình is its own row under them.
+ * The child's menu after picking a profile.
+ * The owl and the streak sit in the left column. On the right, "Ôn bài & Chơi" is a row of large cards
+ * (Ôn bài, Ôn Tiếng Anh when there is English, and Xếp hình). "Chụp bài" is two compact cards under that.
  * @param profile null while loading.
  * @param reviewAvailability the upcoming review for this child. Null while loading.
  * @param englishAvailability the same for English lessons only (§19). The "🇬🇧 Ôn Tiếng Anh" card shows only
  *   when it has cards or all its cards were skipped ([englishCardCount]). Null: no card.
  * @param onEnglishReview opens an English-only review session.
- * @param onPlay opens Xếp hình: the same due cards as "Ôn bài", with the block board. The tile stays off
+ * @param onPlay opens Xếp hình: the same due cards as "Ôn bài", with the block board. The card stays off
  *   while the count is loading or when there is no question today (also when every due card was skipped).
  * @param streak the child's streak. Null while loading or when it could not be loaded: then no streak line.
  * @param rewards the child's earned rewards. Null while loading or when they could not be loaded.
@@ -140,52 +144,66 @@ fun KidMenuScreen(
             Spacer(Modifier.weight(1f))
             if (profile != null) ChangeLookButton(profile, onChangeLook)
         }
-        // The rest is centered in the space below "Quay lại", so it never covers that button.
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-                OwlPanel(streak, rewards, onRewards, speaker, Modifier.width(OWL_PANEL_WIDTH))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(28.dp),
+        // Below "Quay lại": owl on the left, the two groups on the right.
+        Row(
+            Modifier.weight(1f).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            OwlPanel(
+                streak,
+                rewards,
+                onRewards,
+                speaker,
+                Modifier.weight(LEFT_COLUMN_WEIGHT).fillMaxHeight(),
+            )
+            Column(
+                Modifier.weight(RIGHT_COLUMN_WEIGHT).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        // Centered also when the Row takes the full width because of the weight below.
-                        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                    ) {
-                        Text(
-                            greeting,
-                            style = MaterialTheme.typography.displaySmall,
-                            textAlign = TextAlign.Center,
-                            // fill = false: a long nickname wraps, and 🔊 keeps its place.
-                            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
-                        )
-                        SpeakButton(greeting, speaker)
+                    Text(
+                        greeting,
+                        style = MaterialTheme.typography.displaySmall,
+                        textAlign = TextAlign.Start,
+                        // fill = false: a long nickname wraps, and 🔊 keeps its place.
+                        modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+                    )
+                    SpeakButton(greeting, speaker)
+                }
+                SectionLabel("Ôn bài & Chơi")
+                Row(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    ReviewCard(reviewAvailability, onReview, Modifier.weight(1f).fillMaxHeight())
+                    englishCardCount(englishAvailability)?.let { count ->
+                        EnglishReviewCard(count, onEnglishReview, Modifier.weight(1f).fillMaxHeight())
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        MenuCard(
-                            emoji = "📝",
-                            title = "Kiểm tra bài tập",
-                            note = "Chụp bài em đã làm",
-                            color = Color(0xFFBFD9FF),
-                            onClick = onCheck,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReviewCard(reviewAvailability, onReview, Modifier.weight(1f))
-                        englishCardCount(englishAvailability)?.let { count ->
-                            EnglishReviewCard(count, onEnglishReview, Modifier.weight(1f))
-                        }
-                        MenuCard(
-                            emoji = "📚",
-                            title = "Thêm bài mới",
-                            note = "Chụp bài học trong sách",
-                            color = Color(0xFFFFE0A6),
-                            onClick = onAddLesson,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    PlayTile(reviewAvailability, onPlay)
+                    PlayCard(reviewAvailability, onPlay, Modifier.weight(1f).fillMaxHeight())
+                }
+                SectionLabel("Chụp bài")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    PhotoCard(
+                        emoji = "📝",
+                        title = "Kiểm tra bài tập",
+                        note = "Chụp bài em đã làm",
+                        color = CHECK_EDGE,
+                        onClick = onCheck,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PhotoCard(
+                        emoji = "📚",
+                        title = "Thêm bài mới",
+                        note = "Chụp bài học trong sách",
+                        color = ADD_EDGE,
+                        onClick = onAddLesson,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -220,7 +238,7 @@ private fun OwlPanel(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
         OwlCharacter(mood, Modifier.size(if (showRewards) OWL_WITH_REWARDS else OwlSize.Menu))
         if (streak != null) StreakCard(streak, speaker)
@@ -270,21 +288,19 @@ private fun StreakCard(streak: StreakInfo, speaker: Speaker) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // 🔊 sits next to the first line, so the message below can use the full width.
-            val firstLine = lines.title ?: lines.message
+            // The title uses the full width. 🔊 sits with the message, so "Chuỗi 100 ngày"
+            // stays on one line in the narrow left column.
+            if (lines.title != null) {
+                Text(lines.title, style = MaterialTheme.typography.headlineSmall)
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    firstLine,
-                    style = if (lines.title != null) {
-                        MaterialTheme.typography.headlineSmall
-                    } else {
-                        MaterialTheme.typography.titleMedium
-                    },
+                    lines.message,
+                    style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
                 SpeakButton(speech, speaker)
             }
-            if (lines.title != null) Text(lines.message, style = MaterialTheme.typography.titleMedium)
             Text(
                 STREAK_WEEKEND_NOTE,
                 style = MaterialTheme.typography.bodySmall,
@@ -377,33 +393,62 @@ internal fun playQuestionCount(availability: ReviewAvailability?): Int? {
     return availability.count.coerceIn(0, ReviewLimits.MAX_CARDS)
 }
 
+/** A short label above one group of cards. Quiet, so the cards stay the focus. */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 8.dp),
+    )
+}
+
 /**
- * "Xếp hình", on its own row under the study cards. It opens the block game on today's due cards
+ * "Xếp hình" in the same row as the review cards. It opens the block game on today's due cards
  * (the same list as "Ôn bài", every subject). It does not open "Ôn bài" and it does not ask which mode.
  */
 @Composable
-private fun PlayTile(availability: ReviewAvailability?, onPlay: () -> Unit) {
+private fun PlayCard(availability: ReviewAvailability?, onPlay: () -> Unit, modifier: Modifier = Modifier) {
     val count = playQuestionCount(availability)
-    val enabled = count != null && count > 0
-    MenuBar(
+    MenuCard(
         emoji = "🧩",
         title = "Xếp hình",
         note = when {
             count == null -> null
             count == 0 -> NOTHING_DUE_TEXT
-            else -> "Hôm nay có $count câu · Đúng 1 câu được 3 khối"
+            else -> "Hôm nay có $count câu\nĐúng 1 câu được 3 khối"
         },
         color = PLAY_EDGE,
         onClick = onPlay,
-        enabled = enabled,
+        enabled = count != null && count > 0,
         loading = count == null,
-        modifier = Modifier.fillMaxWidth().height(PLAY_TILE_HEIGHT),
+        modifier = modifier,
+    )
+}
+
+/** A photo action: emoji on the left, title and note on the right. */
+@Composable
+private fun PhotoCard(
+    emoji: String,
+    title: String,
+    note: String,
+    color: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    MenuBar(
+        emoji = emoji,
+        title = title,
+        note = note,
+        color = color,
+        onClick = onClick,
+        modifier = modifier.height(PHOTO_CARD_HEIGHT),
     )
 }
 
 /**
- * A wide bar: emoji and title on one line, with a chunky edge. Used for Xếp hình so it does not
- * look like one more square study card.
+ * A wide bar: emoji and title on one line, with a chunky edge.
  */
 @Composable
 private fun MenuBar(
@@ -472,7 +517,8 @@ private fun MenuCard(
     loading: Boolean = false,
 ) {
     // White card on the sky, with [color] as a chunky edge under it (docs/design, direction A).
-    Box(modifier.height(MENU_CARD_HEIGHT).padding(bottom = CARD_EDGE)) {
+    // Height comes from [modifier], so 2 or 3 cards in the review row stay the same size.
+    Box(modifier.padding(bottom = CARD_EDGE)) {
         if (enabled) {
             Box(
                 Modifier.matchParentSize().offset(y = CARD_EDGE).clip(MaterialTheme.shapes.extraLarge)
@@ -491,16 +537,15 @@ private fun MenuCard(
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, disabledElevation = 0.dp),
         ) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 16.dp)
+                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 20.dp)
                     .alpha(if (enabled || loading) 1f else 0.7f),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                // 72 sp, not 96: four cards share one row, and the note under the title must stay visible.
-                Text(emoji, fontSize = 72.sp)
+                Text(emoji, fontSize = 88.sp)
+                Spacer(Modifier.height(12.dp))
+                Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
-                Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(4.dp))
                 if (loading) {
                     CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 4.dp)
                 } else if (note != null) {
@@ -550,7 +595,7 @@ private val PREVIEW_REWARD = RewardGrant("g1", "🍦", "Ăn kem", 3, LocalDate.o
 @Composable
 private fun KidMenuPreview() = PreviewMenu(KidProfile("p1", "Bé lớp 2", 2), dueCount = 7, StreakInfo(0, false))
 
-/** English cards today: the "🇬🇧 Ôn Tiếng Anh" card is the 4th choice. */
+/** English cards today: "Ôn Tiếng Anh" joins Ôn bài and Xếp hình. */
 @Preview(device = TABLET_PREVIEW, showBackground = true)
 @Composable
 private fun KidMenuEnglishPreview() = PreviewMenu(
