@@ -70,11 +70,19 @@ import java.time.LocalDate
 private const val NOTHING_DUE_TEXT = "Hôm nay chưa có câu cần ôn"
 
 /**
- * The owl and streak column. The 3 choices share the rest: (1252 - 360 - 32 - 2 × 20) / 3 = 273 dp each
- * on the Tab S10 FE (1316 dp wide, minus 2 × 32 dp padding). With the English card there are 4 choices:
- * (1252 - 360 - 32 - 3 × 20) / 4 = 200 dp each.
+ * The owl and streak column. The study cards share one row. "Xếp hình" is a second row, so it is not
+ * another "Ôn" card. Width of one study card on the Tab S10 FE (1316 dp wide, minus 2 × 32 dp padding):
+ * 3 cards: (1252 - 360 - 32 - 2 × 20) / 3 = 273 dp. With the English card, 4 cards: 200 dp.
+ * Card height is 300 dp so the study row and the play row both fit the 823 dp screen.
  */
 private val OWL_PANEL_WIDTH = 360.dp
+
+private val MENU_CARD_HEIGHT = 300.dp
+
+private val PLAY_TILE_HEIGHT = 132.dp
+
+/** Teal edge, so the play row does not look like "Ôn bài" (green) or "Ôn Tiếng Anh" (purple). */
+private val PLAY_EDGE = Color(0xFF7ED9D0)
 
 /**
  * The owl is smaller when the rewards button is under the streak.
@@ -83,13 +91,15 @@ private val OWL_PANEL_WIDTH = 360.dp
 private val OWL_WITH_REWARDS = 216.dp
 
 /**
- * The child's menu after picking a profile: check homework, review, or add a new lesson.
- * The big owl and the streak sit on the left of the 3 choices (M4).
+ * The child's menu after picking a profile: check homework, review, add a new lesson, or play Xếp hình.
+ * The big owl and the streak sit on the left. The study cards are one row. Xếp hình is its own row under them.
  * @param profile null while loading.
  * @param reviewAvailability the upcoming review for this child. Null while loading.
  * @param englishAvailability the same for English lessons only (§19). The "🇬🇧 Ôn Tiếng Anh" card shows only
  *   when it has cards or all its cards were skipped ([englishCardCount]). Null: no card.
  * @param onEnglishReview opens an English-only review session.
+ * @param onPlay opens Xếp hình: the same due cards as "Ôn bài", with the block board. The tile stays off
+ *   while the count is loading or when there is no question today (also when every due card was skipped).
  * @param streak the child's streak. Null while loading or when it could not be loaded: then no streak line.
  * @param rewards the child's earned rewards. Null while loading or when they could not be loaded.
  *   The "🎁 Phần thưởng (n)" button shows only when the child has at least one (used or not).
@@ -111,6 +121,7 @@ fun KidMenuScreen(
     onRewards: () -> Unit,
     onNewRewardsSeen: () -> Unit,
     onBack: () -> Unit,
+    onPlay: () -> Unit,
     modifier: Modifier = Modifier,
     englishAvailability: ReviewAvailability? = null,
     onEnglishReview: () -> Unit = {},
@@ -136,7 +147,7 @@ fun KidMenuScreen(
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(40.dp),
+                    verticalArrangement = Arrangement.spacedBy(28.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -174,6 +185,7 @@ fun KidMenuScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    PlayTile(reviewAvailability, onPlay)
                 }
             }
         }
@@ -354,6 +366,100 @@ private fun ChangeLookButton(profile: KidProfile, onClick: () -> Unit) {
 /** The darker bottom edge under the white menu cards. */
 private val CARD_EDGE = 8.dp
 
+/**
+ * How many questions the "Xếp hình" tile shows, or null while that number is loading.
+ * The tile turns on only when this is greater than 0. A day whose due cards were all skipped is 0:
+ * "Ôn bài" still opens (it consumes the skips), and the game has no question to ask.
+ * The count is at most one review session, same as the "Ôn bài" card.
+ */
+internal fun playQuestionCount(availability: ReviewAvailability?): Int? {
+    if (availability == null) return null
+    return availability.count.coerceIn(0, ReviewLimits.MAX_CARDS)
+}
+
+/**
+ * "Xếp hình", on its own row under the study cards. It opens the block game on today's due cards
+ * (the same list as "Ôn bài", every subject). It does not open "Ôn bài" and it does not ask which mode.
+ */
+@Composable
+private fun PlayTile(availability: ReviewAvailability?, onPlay: () -> Unit) {
+    val count = playQuestionCount(availability)
+    val enabled = count != null && count > 0
+    MenuBar(
+        emoji = "🧩",
+        title = "Xếp hình",
+        note = when {
+            count == null -> null
+            count == 0 -> NOTHING_DUE_TEXT
+            else -> "Hôm nay có $count câu · Đúng 1 câu được 3 khối"
+        },
+        color = PLAY_EDGE,
+        onClick = onPlay,
+        enabled = enabled,
+        loading = count == null,
+        modifier = Modifier.fillMaxWidth().height(PLAY_TILE_HEIGHT),
+    )
+}
+
+/**
+ * A wide bar: emoji and title on one line, with a chunky edge. Used for Xếp hình so it does not
+ * look like one more square study card.
+ */
+@Composable
+private fun MenuBar(
+    emoji: String,
+    title: String,
+    note: String?,
+    color: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+) {
+    Box(modifier.padding(bottom = CARD_EDGE)) {
+        if (enabled) {
+            Box(
+                Modifier.matchParentSize().offset(y = CARD_EDGE).clip(MaterialTheme.shapes.extraLarge)
+                    .background(color),
+            )
+        }
+        Card(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.fillMaxSize(),
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(
+                containerColor = Color.White,
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, disabledElevation = 0.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp)
+                    .alpha(if (enabled || loading) 1f else 0.7f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Text(emoji, fontSize = 56.sp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall)
+                    if (loading) {
+                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 4.dp)
+                    } else if (note != null) {
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MenuCard(
     emoji: String,
@@ -366,7 +472,7 @@ private fun MenuCard(
     loading: Boolean = false,
 ) {
     // White card on the sky, with [color] as a chunky edge under it (docs/design, direction A).
-    Box(modifier.height(360.dp).padding(bottom = CARD_EDGE)) {
+    Box(modifier.height(MENU_CARD_HEIGHT).padding(bottom = CARD_EDGE)) {
         if (enabled) {
             Box(
                 Modifier.matchParentSize().offset(y = CARD_EDGE).clip(MaterialTheme.shapes.extraLarge)
@@ -389,7 +495,7 @@ private fun MenuCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(emoji, fontSize = 96.sp)
+                Text(emoji, fontSize = 80.sp)
                 Spacer(Modifier.height(16.dp))
                 Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
@@ -429,6 +535,7 @@ private fun PreviewMenu(
             onRewards = {},
             onNewRewardsSeen = {},
             onBack = {},
+            onPlay = {},
             englishAvailability = englishCount?.let { ReviewAvailability(it) },
         )
     }
