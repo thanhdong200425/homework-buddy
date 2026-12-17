@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -195,7 +196,7 @@ private fun BlockGrid(grid: List<List<BlockColor?>>, onTap: (Int, Int) -> Unit) 
             grid.forEachIndexed { row, line ->
                 Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                     line.forEachIndexed { col, color ->
-                        BlockCell(color, cell, onClick = { onTap(row, col) })
+                        BlockCell(color, cell, tag = "block-cell-$row-$col", onClick = { onTap(row, col) })
                     }
                 }
             }
@@ -204,12 +205,13 @@ private fun BlockGrid(grid: List<List<BlockColor?>>, onTap: (Int, Int) -> Unit) 
 }
 
 @Composable
-private fun BlockCell(color: BlockColor?, size: Dp, onClick: () -> Unit) {
+private fun BlockCell(color: BlockColor?, size: Dp, tag: String, onClick: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     val fill = color?.paint() ?: Color.White
     Box(
         Modifier
             .size(size)
+            .testTag(tag)
             .clip(shape)
             .background(fill)
             .then(
@@ -228,7 +230,7 @@ private fun TrayPieceButton(piece: TrayPiece, selected: Boolean, onClick: () -> 
     val shape = RoundedCornerShape(16.dp)
     Card(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp).testTag("tray-piece-${piece.id}"),
         shape = shape,
         border = if (selected) BorderStroke(4.dp, MaterialTheme.colorScheme.primary) else null,
         colors = CardDefaults.cardColors(

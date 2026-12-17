@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.ksp)
     alias(libs.plugins.room)
     alias(libs.plugins.spotless)
+    alias(libs.plugins.roborazzi)
 }
 
 // The server URL and the device token come from local.properties (not in git):
@@ -94,7 +95,14 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // Robolectric loads the app resources (theme, strings) inside the JVM tests.
+        unitTests.isIncludeAndroidResources = true
     }
+}
+
+// testDebugUnitTest records screenshots. It does not fail on a pixel diff: the assertions check behavior.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty("roborazzi.test.record", "true")
 }
 
 room3 {
@@ -151,6 +159,14 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.turbine)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(libs.androidx.test.espresso.core)
+    testImplementation(libs.androidx.compose.ui.test.manifest)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
 
     testImplementation(libs.androidx.work.testing)
 

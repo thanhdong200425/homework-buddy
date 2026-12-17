@@ -491,14 +491,16 @@ private fun MenuCard(
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, disabledElevation = 0.dp),
         ) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp).alpha(if (enabled || loading) 1f else 0.7f),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 16.dp)
+                    .alpha(if (enabled || loading) 1f else 0.7f),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(emoji, fontSize = 80.sp)
-                Spacer(Modifier.height(16.dp))
-                Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                // 72 sp, not 96: four cards share one row, and the note under the title must stay visible.
+                Text(emoji, fontSize = 72.sp)
                 Spacer(Modifier.height(8.dp))
+                Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(4.dp))
                 if (loading) {
                     CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 4.dp)
                 } else if (note != null) {
