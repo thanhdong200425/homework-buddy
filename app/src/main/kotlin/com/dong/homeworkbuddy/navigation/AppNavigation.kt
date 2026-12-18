@@ -64,18 +64,27 @@ enum class AfterNotice { CHECK, REVIEW }
 /**
  * "Mình là trợ lý AI" before a check session or a review session.
  * [subject]: for REVIEW, only that subject ("Ôn Tiếng Anh", CONTRACT.md §19). Null = all subjects.
+ * [play]: REVIEW opens Xếp hình. Check ignores it. "Ôn bài" and "Ôn Tiếng Anh" leave it false.
  */
 @Serializable
-data class AiNotice(val profileId: String, val next: AfterNotice = AfterNotice.CHECK, val subject: Subject? = null) :
-    NavKey
+data class AiNotice(
+    val profileId: String,
+    val next: AfterNotice = AfterNotice.CHECK,
+    val subject: Subject? = null,
+    val play: Boolean = false,
+) : NavKey
 
 /** The check flow for one child. */
 @Serializable
 data class Check(val profileId: String) : NavKey
 
-/** A review session for one child (M3). [subject]: only that subject (§19). Null = all subjects. */
+/**
+ * A review session for one child (M3). [subject]: only that subject (§19). Null = all subjects.
+ * [play]: the block game on those same cards. The menu's Xếp hình button sets it. Subject stays null there,
+ * so the game uses every due card, the same list as "Ôn bài".
+ */
 @Serializable
-data class Review(val profileId: String, val subject: Subject? = null) : NavKey
+data class Review(val profileId: String, val subject: Subject? = null, val play: Boolean = false) : NavKey
 
 /** "Thêm bài mới": the child takes photos of a lesson for the parent to approve (M3). No AI notice first. */
 @Serializable
@@ -101,6 +110,7 @@ data object AiTest : NavKey
  * The app's screens with Navigation 3. It takes factories, so it does not depend on AppContainer.
  * - Home → (KidResults →) KidMenu. KidResults shows only when the child has unseen results.
  * - KidMenu → AiNotice → Check, KidMenu → AiNotice → Review (all subjects, or English only),
+ *   KidMenu → AiNotice → Review with play (Xếp hình, same due cards as Ôn bài),
  *   KidMenu → AddLesson, KidMenu → Rewards.
  * - "Tiếp tục" on KidResults and "Bắt đầu" on AiNotice replace the entry, so Back from Check goes to KidMenu.
  * - Leaving Check, Review, AddLesson or Rewards goes back to the child's KidMenu.
@@ -123,7 +133,8 @@ data object AiTest : NavKey
  *   shows neither.
  * @param markRewardsSeen called after the child closed the "new reward" popup, with the grants it showed.
  * @param checkFlow builds the ViewModel and calls CheckFlowScreen.
- * @param review builds ReviewViewModel and calls ReviewScreen. `subject` null = all subjects.
+ * @param review builds ReviewViewModel and calls ReviewScreen, or the block game when `play` is true.
+ *   `subject` null = all subjects. The game does not change which cards are picked.
  * @param addLesson builds AddLessonViewModel and calls AddLessonScreen.
  * @param rewards builds RewardsViewModel and calls RewardsScreen.
  * @param lookPicker builds LookViewModel and calls LookPickerScreen. Calls onExit after a saved choice too.
@@ -144,7 +155,7 @@ fun AppNavigation(
     loadRewards: suspend (profileId: String) -> RewardMenuInfo,
     markRewardsSeen: suspend (grantIds: List<String>) -> Unit,
     checkFlow: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
-    review: @Composable (profileId: String, subject: Subject?, onExit: () -> Unit) -> Unit,
+    review: @Composable (profileId: String, subject: Subject?, play: Boolean, onExit: () -> Unit) -> Unit,
     addLesson: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     rewards: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     lookPicker: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
@@ -380,6 +391,11 @@ fun AppNavigation(
                                 backStack.add(AiNotice(key.profileId, AfterNotice.REVIEW, Subject.TIENG_ANH))
                             }
                         },
+                        onPlay = {
+                            if (backStack.lastOrNull() == key) {
+                                backStack.add(AiNotice(key.profileId, AfterNotice.REVIEW, play = true))
+                            }
+                        },
                         onAddLesson = {
                             if (backStack.lastOrNull() == key) backStack.add(AddLesson(key.profileId))
                         },
@@ -412,7 +428,7 @@ fun AppNavigation(
                                 backStack.add(
                                     when (key.next) {
                                         AfterNotice.CHECK -> Check(key.profileId)
-                                        AfterNotice.REVIEW -> Review(key.profileId, key.subject)
+                                        AfterNotice.REVIEW -> Review(key.profileId, key.subject, key.play)
                                     },
                                 )
                             }
@@ -423,7 +439,9 @@ fun AppNavigation(
                     checkFlow(key.profileId) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }
                 }
                 entry<Review> { key ->
-                    review(key.profileId, key.subject) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }
+                    review(key.profileId, key.subject, key.play) {
+                        backStack.exitTo(from = key, menu = KidMenu(key.profileId))
+                    }
                 }
                 entry<AddLesson> { key ->
                     addLesson(key.profileId) { backStack.exitTo(from = key, menu = KidMenu(key.profileId)) }

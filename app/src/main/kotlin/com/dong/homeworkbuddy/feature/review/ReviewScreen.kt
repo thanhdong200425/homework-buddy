@@ -85,6 +85,7 @@ import com.dong.homeworkbuddy.feature.character.StreakCelebration
 import com.dong.homeworkbuddy.feature.character.moodFor
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.check.friendlyError
+import com.dong.homeworkbuddy.feature.play.PlayRules
 import com.dong.homeworkbuddy.ui.CornerOwl
 import com.dong.homeworkbuddy.ui.CornerOwlBox
 import com.dong.homeworkbuddy.ui.ENGLISH_TAG
@@ -134,7 +135,16 @@ private const val MAX_TYPED_LENGTH = 300
  * @param onExit "Xong" on the summary, or "Về trang chính" when nothing is due.
  */
 @Composable
-fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, onExit: () -> Unit, modifier: Modifier = Modifier) {
+fun ReviewScreen(
+    state: ReviewUiState,
+    actions: ReviewActions,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** Set by the block game. Null on a normal review: the screen looks the same as before. */
+    playScore: Int? = null,
+    /** One line on the card that filled the board, for example when no new shape fits. */
+    playNote: String? = null,
+) {
     val speaker = rememberSpeaker()
     // English cards with an English answer listen in en-US (§19). A new language makes a new recognizer,
     // and the old one is cancelled and released (rememberVoiceInput is keyed on the language).
@@ -148,7 +158,7 @@ fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, onExit: () -> Uni
     // An old voice message does not belong to the next question.
     val itemId = state.step.itemId()
     LaunchedEffect(itemId) { voice.dismissMessage() }
-    ReviewContent(state, actions, onExit, speaker, voice, modifier)
+    ReviewContent(state, actions, onExit, speaker, voice, modifier, playScore, playNote)
 }
 
 /** The mic language of a card: en-US for an English lesson card with an English answer, else vi-VN. */
@@ -178,6 +188,8 @@ private fun ReviewContent(
     speaker: Speaker,
     voice: VoiceInput,
     modifier: Modifier = Modifier,
+    playScore: Int? = null,
+    playNote: String? = null,
 ) {
     // The small owl (M4). Centered steps have it in the top-start corner, card steps under the question.
     val mood = moodFor(state)
@@ -187,14 +199,15 @@ private fun ReviewContent(
 
             ReviewStep.NothingDue -> CornerOwlBox(mood) { NothingDueStep(speaker, onExit) }
 
-            is ReviewStep.Summary -> SummaryStep(step.summary, mood, state.celebration, speaker, onExit)
+            is ReviewStep.Summary ->
+                SummaryStep(step.summary, mood, state.celebration, speaker, onExit, playScore)
 
             else -> {
                 val entry = state.entries.firstOrNull { it.item.id == step.itemId() }
                 if (entry == null) {
                     CornerOwlBox(mood) { KidWaiting("Em chờ mình một chút nhé…") }
                 } else {
-                    CardStep(state, step, entry, mood, actions, speaker, voice)
+                    CardStep(state, step, entry, mood, actions, speaker, voice, playScore, playNote)
                 }
             }
         }
@@ -212,6 +225,8 @@ private fun CardStep(
     actions: ReviewActions,
     speaker: Speaker,
     voice: VoiceInput,
+    playScore: Int?,
+    playNote: String?,
 ) {
     val itemId = entry.item.id
     // Typing stays open (with its text) while the child goes from Heard back to Ask for this card.
@@ -236,7 +251,8 @@ private fun CardStep(
     }
 
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        ProgressHeader(position = state.index + 1, total = state.entries.size, entry = entry)
+        if (playNote != null) KidMessageCard(playNote, KidTone.Warning, speaker)
+        ProgressHeader(position = state.index + 1, total = state.entries.size, entry = entry, playScore = playScore)
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Column(Modifier.weight(0.55f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(
@@ -338,7 +354,7 @@ private fun CardStep(
 }
 
 @Composable
-private fun ProgressHeader(position: Int, total: Int, entry: ReviewEntry) {
+private fun ProgressHeader(position: Int, total: Int, entry: ReviewEntry, playScore: Int?) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Text(
@@ -361,6 +377,13 @@ private fun ProgressHeader(position: Int, total: Int, entry: ReviewEntry) {
             progress = { if (total > 0) position.toFloat() / total else 0f },
             modifier = Modifier.fillMaxWidth().height(10.dp),
         )
+        if (playScore != null) {
+            Text(
+                PlayRules.scoreLine(playScore),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }
 
@@ -966,14 +989,20 @@ private fun SummaryStep(
     celebration: StreakCelebration?,
     speaker: Speaker,
     onExit: () -> Unit,
+    playScore: Int?,
 ) {
     val title = "Em đã ôn xong ${summary.total} câu!"
     Column(
         modifier = Modifier.fillMaxSize().padding(KidSize.ScreenPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         // The celebration row is taller than the owl alone, so the gaps are a bit smaller then.
+        // The block-game score is one more line, so the gaps shrink a little more.
         verticalArrangement = Arrangement.spacedBy(
-            if (celebration != null) 24.dp else 32.dp,
+            when {
+                playScore != null -> 16.dp
+                celebration != null -> 24.dp
+                else -> 32.dp
+            },
             Alignment.CenterVertically,
         ),
     ) {
@@ -989,6 +1018,13 @@ private fun SummaryStep(
             KidCountCard("Đúng sau gợi ý", summary.afterHint, colors.primaryContainer)
             KidCountCard("Đã xem đáp án", summary.shownAnswer, colors.secondaryContainer)
             if (summary.notGraded > 0) KidCountCard("Chưa chấm", summary.notGraded, colors.surfaceVariant)
+        }
+        if (playScore != null) {
+            val scoreLine = PlayRules.scoreLine(playScore)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(scoreLine, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                SpeakButton(scoreLine, speaker)
+            }
         }
         KidButton("Xong", onExit, icon = Icons.Filled.Home)
     }

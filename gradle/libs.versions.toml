@@ -26,7 +26,8 @@ okhttp = "4.12.0"
 # Newest stable CameraX on 2026-11-11 (1.7.0 is still a release candidate).
 camerax = "1.6.2"
 turbine = "1.2.1"
-# Robolectric draws Compose in unit tests. Roborazzi 1.82 is tested with Robolectric 4.18.
+# JVM screenshots. Roborazzi 1.82 is tested with Robolectric 4.18, which draws with native
+# graphics on JDK 21, including API 33, so Compose UI tests can run without an emulator.
 robolectric = "4.18.1"
 roborazzi = "1.82.0"
 

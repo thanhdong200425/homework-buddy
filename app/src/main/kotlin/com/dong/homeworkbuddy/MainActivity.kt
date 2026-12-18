@@ -35,6 +35,8 @@ import com.dong.homeworkbuddy.feature.look.LookPickerScreen
 import com.dong.homeworkbuddy.feature.look.LookViewModel
 import com.dong.homeworkbuddy.feature.parent.ParentModeScreen
 import com.dong.homeworkbuddy.feature.parent.ParentViewModel
+import com.dong.homeworkbuddy.feature.play.PlayReviewScreen
+import com.dong.homeworkbuddy.feature.play.PlayViewModel
 import com.dong.homeworkbuddy.feature.review.AddLessonScreen
 import com.dong.homeworkbuddy.feature.review.AddLessonStep
 import com.dong.homeworkbuddy.feature.review.AddLessonViewModel
@@ -112,7 +114,9 @@ class MainActivity : ComponentActivity() {
                         ParentModeScreen(state = state, actions = vm, onClose = onClose)
                     },
                     checkFlow = { profileId, onExit -> CheckFlowRoute(container, profileId, onExit) },
-                    review = { profileId, subject, onExit -> ReviewRoute(container, profileId, subject, onExit) },
+                    review = { profileId, subject, play, onExit ->
+                        ReviewRoute(container, profileId, subject, play, onExit)
+                    },
                     addLesson = { profileId, onExit -> AddLessonRoute(container, profileId, onExit) },
                     rewards = { profileId, onExit -> RewardsRoute(container, profileId, onExit) },
                     lookPicker = { profileId, onExit -> LookRoute(container, profileId, onExit) },
@@ -184,12 +188,20 @@ private fun AddLessonRoute(container: AppContainer, profileId: String, onExit: (
 /**
  * Builds the ViewModel for one review session and shows it.
  * System Back asks first while there are questions. The answers so far stay saved.
- * [subject]: only that subject ("Ôn Tiếng Anh", §19). Null = all subjects. The key has it, so the two
- * kinds of session never share a ViewModel.
+ * [subject]: only that subject ("Ôn Tiếng Anh", §19). Null = all subjects.
+ * [play]: Xếp hình on those same cards. The key has the subject and the mode, so the sessions
+ * never share a ViewModel.
  */
 @Composable
-private fun ReviewRoute(container: AppContainer, profileId: String, subject: Subject?, onExit: () -> Unit) {
-    val vm: ReviewViewModel = viewModel(key = "review-$profileId-${subject ?: "all"}") {
+private fun ReviewRoute(
+    container: AppContainer,
+    profileId: String,
+    subject: Subject?,
+    play: Boolean,
+    onExit: () -> Unit,
+) {
+    val mode = if (play) "play" else "study"
+    val vm: ReviewViewModel = viewModel(key = "review-$profileId-${subject ?: "all"}-$mode") {
         container.reviewViewModel(profileId, subject)
     }
     val state by vm.uiState.collectAsStateWithLifecycle()
@@ -200,7 +212,12 @@ private fun ReviewRoute(container: AppContainer, profileId: String, subject: Sub
         else -> true
     }
     BackHandler(enabled = asks) { askExit = true }
-    ReviewScreen(state = state, actions = vm, onExit = onExit)
+    if (play) {
+        val playVm: PlayViewModel = viewModel(key = "play-$profileId") { PlayViewModel() }
+        PlayReviewScreen(state = state, actions = vm, playModel = playVm, onExit = onExit)
+    } else {
+        ReviewScreen(state = state, actions = vm, onExit = onExit)
+    }
     if (askExit && asks) {
         AlertDialog(
             onDismissRequest = { askExit = false },

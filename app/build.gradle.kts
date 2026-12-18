@@ -95,13 +95,19 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
-        // Robolectric reads layouts, drawables and the manifest from the debug unit tests.
+        // Robolectric reads layouts, drawables, the theme and strings inside the JVM tests.
         unitTests.isIncludeAndroidResources = true
     }
 }
 
+// Holiday goldens live in src/test/screenshots and those tests verify them.
+// Play screenshots are recorded under build/outputs/roborazzi and do not fail on a pixel diff.
 roborazzi {
     outputDir.set(file("src/test/screenshots"))
+}
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty("roborazzi.test.record", "true")
 }
 
 room3 {
@@ -158,12 +164,14 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.turbine)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(libs.androidx.test.espresso.core)
+    testImplementation(libs.androidx.compose.ui.test.manifest)
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
-    testImplementation(platform(libs.androidx.compose.bom))
-    testImplementation(libs.androidx.compose.ui.test.junit4)
-    testImplementation(libs.androidx.test.espresso.core)
 
     testImplementation(libs.androidx.work.testing)
 

@@ -22,6 +22,9 @@ import com.dong.homeworkbuddy.feature.reward.RewardGrant
 import com.dong.homeworkbuddy.feature.reward.RewardsActions
 import com.dong.homeworkbuddy.feature.reward.RewardsScreen
 import com.dong.homeworkbuddy.feature.reward.RewardsUiState
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.RoborazziTaskType
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Before
 import org.junit.Rule
@@ -35,9 +38,10 @@ import java.time.LocalDate
 
 /**
  * Home, the friend picker, and rewards on the holiday skies.
- * Images land in app/src/test/screenshots. Record again with:
- * ./gradlew :app:testDebugUnitTest -Proborazzi.test.record=true --tests *.HolidaySkyScreenshotTest
+ * Images land in app/src/test/screenshots. The test task records other screenshots and does not
+ * compare them. This test always verifies. To record again, pass [RoborazziTaskType.Record] below.
  */
+@OptIn(ExperimentalRoborazziApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [33], qualifiers = "w1316dp-h823dp-mdpi", application = Application::class)
@@ -137,7 +141,10 @@ class HolidaySkyScreenshotTest {
             }
         }
         compose.waitForIdle()
-        compose.onRoot().captureRoboImage("$name.png")
+        compose.onRoot().captureRoboImage(
+            "src/test/screenshots/$name.png",
+            RoborazziOptions(taskType = RoborazziTaskType.Verify),
+        )
     }
 }
 
