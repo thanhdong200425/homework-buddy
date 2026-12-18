@@ -1,6 +1,8 @@
 package com.dong.homeworkbuddy.core.time
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 
@@ -94,4 +96,64 @@ class HolidayTest {
     fun anOrdinarySchoolDayHasNoHoliday() {
         assertEquals(Holiday.NONE, holidayOn(LocalDate.of(2026, 11, 12)))
     }
+
+    @Test
+    fun noDateFrom2026Through2036MatchesTwoHolidays() {
+        var day = LocalDate.of(2026, 1, 1)
+        val end = LocalDate.of(2036, 12, 31)
+        while (!day.isAfter(end)) {
+            val matches = windowsMatching(day)
+            assertTrue("$day matched $matches", matches.size <= 1)
+            if (matches.isEmpty()) {
+                assertEquals(Holiday.NONE, holidayOn(day))
+            } else {
+                assertNotEquals(Holiday.NONE, holidayOn(day))
+            }
+            day = day.plusDays(1)
+        }
+    }
 }
+
+/** The same windows as [holidayOn], written out so this test can count overlaps. */
+private fun windowsMatching(day: LocalDate): List<Holiday> = buildList {
+    val newYear = (day.monthValue == 12 && day.dayOfMonth == 31) || (day.monthValue == 1 && day.dayOfMonth <= 2)
+    val christmas = day.monthValue == 12 && day.dayOfMonth in 18..26
+    val childrensDay = (day.monthValue == 5 && day.dayOfMonth >= 28) || (day.monthValue == 6 && day.dayOfMonth <= 2)
+    if (newYear) add(Holiday.NEW_YEAR)
+    if (christmas) add(Holiday.CHRISTMAS)
+    if (childrensDay) add(Holiday.CHILDRENS_DAY)
+    TET_DAYS[day.year]?.let { mung1 ->
+        if (!day.isBefore(mung1.minusDays(7)) && !day.isAfter(mung1.plusDays(2))) add(Holiday.TET)
+    }
+    TRUNG_THU_DAYS[day.year]?.let { fullMoon ->
+        if (!day.isBefore(fullMoon.minusDays(3)) && !day.isAfter(fullMoon)) add(Holiday.MID_AUTUMN)
+    }
+}
+
+private val TET_DAYS = listOf(
+    LocalDate.of(2026, 2, 17),
+    LocalDate.of(2027, 2, 6),
+    LocalDate.of(2028, 1, 26),
+    LocalDate.of(2029, 2, 13),
+    LocalDate.of(2030, 2, 2),
+    LocalDate.of(2031, 1, 23),
+    LocalDate.of(2032, 2, 11),
+    LocalDate.of(2033, 1, 31),
+    LocalDate.of(2034, 2, 19),
+    LocalDate.of(2035, 2, 8),
+    LocalDate.of(2036, 1, 28),
+).associateBy { it.year }
+
+private val TRUNG_THU_DAYS = listOf(
+    LocalDate.of(2026, 9, 25),
+    LocalDate.of(2027, 9, 15),
+    LocalDate.of(2028, 10, 3),
+    LocalDate.of(2029, 9, 22),
+    LocalDate.of(2030, 9, 12),
+    LocalDate.of(2031, 10, 1),
+    LocalDate.of(2032, 9, 19),
+    LocalDate.of(2033, 9, 8),
+    LocalDate.of(2034, 9, 26),
+    LocalDate.of(2035, 9, 16),
+    LocalDate.of(2036, 10, 4),
+).associateBy { it.year }
