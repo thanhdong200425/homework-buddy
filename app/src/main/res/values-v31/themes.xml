@@ -7,4 +7,21 @@
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_owl_animated</item>
         <item name="android:windowSplashScreenAnimationDuration">600</item>
     </style>
+
+    <!-- Only the splash color changes. The owl and the cream window behind the app stay the same. -->
+    <style name="Theme.HomeworkBuddy.NewYear" parent="Theme.HomeworkBuddy">
+        <item name="android:windowSplashScreenBackground">@color/splash_new_year</item>
+    </style>
+    <style name="Theme.HomeworkBuddy.Tet" parent="Theme.HomeworkBuddy">
+        <item name="android:windowSplashScreenBackground">@color/splash_tet</item>
+    </style>
+    <style name="Theme.HomeworkBuddy.ChildrensDay" parent="Theme.HomeworkBuddy">
+        <item name="android:windowSplashScreenBackground">@color/splash_childrens_day</item>
+    </style>
+    <style name="Theme.HomeworkBuddy.MidAutumn" parent="Theme.HomeworkBuddy">
+        <item name="android:windowSplashScreenBackground">@color/splash_mid_autumn</item>
+    </style>
+    <style name="Theme.HomeworkBuddy.Christmas" parent="Theme.HomeworkBuddy">
+        <item name="android:windowSplashScreenBackground">@color/splash_christmas</item>
+    </style>
 </resources>

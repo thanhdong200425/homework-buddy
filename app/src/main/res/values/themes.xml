@@ -4,4 +4,11 @@
     <style name="Theme.HomeworkBuddy" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/sky_soft</item>
     </style>
+
+    <!-- Pre-Android 12 has no splash color. These names exist so the launcher aliases resolve. -->
+    <style name="Theme.HomeworkBuddy.NewYear" parent="Theme.HomeworkBuddy" />
+    <style name="Theme.HomeworkBuddy.Tet" parent="Theme.HomeworkBuddy" />
+    <style name="Theme.HomeworkBuddy.ChildrensDay" parent="Theme.HomeworkBuddy" />
+    <style name="Theme.HomeworkBuddy.MidAutumn" parent="Theme.HomeworkBuddy" />
+    <style name="Theme.HomeworkBuddy.Christmas" parent="Theme.HomeworkBuddy" />
 </resources>

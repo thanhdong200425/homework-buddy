@@ -27,6 +27,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.dong.homeworkbuddy.core.ai.Subject
+import com.dong.homeworkbuddy.core.time.holidayOn
 import com.dong.homeworkbuddy.feature.character.StreakInfo
 import com.dong.homeworkbuddy.feature.check.KidProfile
 import com.dong.homeworkbuddy.feature.help.HelpRequestDetail
@@ -42,6 +43,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import java.time.LocalDate
 
 /** The profile chooser. Always the first entry of the back stack. */
 @Serializable
@@ -148,6 +150,8 @@ fun AppNavigation(
     lookPicker: @Composable (profileId: String, onExit: () -> Unit) -> Unit,
     parentMode: @Composable (onClose: () -> Unit) -> Unit,
     aiTest: @Composable (onBack: () -> Unit) -> Unit,
+    /** Today in Vietnam ([com.dong.homeworkbuddy.core.time.AppClock]). The child sky follows it. */
+    today: LocalDate,
 ) {
     val backStack = rememberNavBackStack(Home)
     val currentLoadProfiles by rememberUpdatedState(loadProfiles)
@@ -192,7 +196,8 @@ fun AppNavigation(
         is KidMenu, is LookPicker -> SkyStyle.MENU
         else -> SkyStyle.SOFT
     }
-    Crossfade(skyStyle, label = "sky") { SkyBackground(it) }
+    val sky = skyStyle to holidayOn(today)
+    Crossfade(sky, label = "sky") { (style, holiday) -> SkyBackground(style, holiday) }
     Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
         NavDisplay(
             backStack = backStack,

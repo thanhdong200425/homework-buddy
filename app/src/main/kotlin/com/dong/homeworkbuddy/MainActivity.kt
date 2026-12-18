@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dong.homeworkbuddy.core.ai.Subject
 import com.dong.homeworkbuddy.core.common.AppResult
+import com.dong.homeworkbuddy.core.time.holidayOn
 import com.dong.homeworkbuddy.feature.character.Streaks
 import com.dong.homeworkbuddy.feature.check.CheckFlowScreen
 import com.dong.homeworkbuddy.feature.check.CheckFlowViewModel
@@ -43,6 +44,7 @@ import com.dong.homeworkbuddy.feature.review.ReviewViewModel
 import com.dong.homeworkbuddy.feature.reward.RewardsScreen
 import com.dong.homeworkbuddy.feature.reward.RewardsViewModel
 import com.dong.homeworkbuddy.navigation.AppNavigation
+import com.dong.homeworkbuddy.ui.theme.HolidayLauncher
 import com.dong.homeworkbuddy.ui.theme.HomeworkBuddyTheme
 import kotlinx.coroutines.delay
 
@@ -56,15 +58,23 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(NAV_BAR_SCRIM, NAV_BAR_DARK_SCRIM),
         )
         val container = (application as HomeworkBuddyApp).container
+        val today = mutableStateOf(container.clock.today())
         // v2: while the app is on screen, pull the web decisions every 15 s.
+        // Today is read again here, so a tablet left open past midnight picks up the new sky.
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) = container.syncScheduler.onForeground()
+                override fun onStart(owner: LifecycleOwner) {
+                    container.syncScheduler.onForeground()
+                    val date = container.clock.today()
+                    today.value = date
+                    HolidayLauncher.apply(this@MainActivity, holidayOn(date))
+                }
 
                 override fun onStop(owner: LifecycleOwner) = container.syncScheduler.onBackground()
             },
         )
         setContent {
+            val date by today
             HomeworkBuddyTheme {
                 AppNavigation(
                     loadProfiles = { onWaiting ->
@@ -110,6 +120,7 @@ class MainActivity : ComponentActivity() {
                         val vm: AiTestViewModel = viewModel { AiTestViewModel(container) }
                         AiTestScreen(viewModel = vm, onBack = onBack)
                     },
+                    today = date,
                 )
             }
         }
