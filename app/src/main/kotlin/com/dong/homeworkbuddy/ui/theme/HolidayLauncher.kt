@@ -24,6 +24,7 @@ internal object HolidayLauncher {
 
     fun apply(context: Context, holiday: Holiday) {
         val manager = context.packageManager
+        // The application id. Debug is the manifest package plus ".debug".
         val packageName = context.packageName
         // Turn the new alias on first, so the home screen always has one icon.
         setEnabled(manager, component(packageName, holiday), true)
@@ -32,10 +33,20 @@ internal object HolidayLauncher {
         }
     }
 
-    private fun component(packageName: String, holiday: Holiday): ComponentName {
+    /**
+     * Class name of the activity-alias for [holiday].
+     *
+     * The manifest writes `.LauncherChristmas` against the namespace [MANIFEST_PACKAGE].
+     * Debug's application id is that package plus `.debug`, so this must not use
+     * [Context.getPackageName].
+     */
+    fun aliasClass(holiday: Holiday): String {
         val name = aliases.first { it.first == holiday }.second
-        return ComponentName(packageName, "$packageName.$name")
+        return "$MANIFEST_PACKAGE.$name"
     }
+
+    private fun component(packageName: String, holiday: Holiday): ComponentName =
+        ComponentName(packageName, aliasClass(holiday))
 
     private fun setEnabled(manager: PackageManager, component: ComponentName, enabled: Boolean) {
         val enabledNow = when (manager.getComponentEnabledSetting(component)) {
@@ -55,3 +66,6 @@ internal object HolidayLauncher {
         manager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
     }
 }
+
+/** `namespace` in app/build.gradle.kts. Not the debug application id. */
+private const val MANIFEST_PACKAGE = "com.dong.homeworkbuddy"
