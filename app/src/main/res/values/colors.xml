@@ -3,7 +3,7 @@
     <!-- The same sky colors as ui/theme/Sky.kt. Each splash color is that holiday's fullTop. -->
     <color name="splash_sky">#FF6CC1FF</color>
     <color name="splash_new_year">#FF7EC8FF</color>
-    <color name="splash_tet">#FF8FCBF0</color>
+    <color name="splash_tet">#FFFFF0D0</color>
     <color name="splash_childrens_day">#FF5BB6FF</color>
     <color name="splash_mid_autumn">#FF7EADD8</color>
     <color name="splash_christmas">#FF9FD0EE</color>

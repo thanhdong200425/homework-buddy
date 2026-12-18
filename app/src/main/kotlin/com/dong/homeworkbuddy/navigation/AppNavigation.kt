@@ -37,6 +37,7 @@ import com.dong.homeworkbuddy.feature.profile.KidMenuScreen
 import com.dong.homeworkbuddy.feature.profile.ProfileChooserScreen
 import com.dong.homeworkbuddy.feature.review.ReviewAvailability
 import com.dong.homeworkbuddy.feature.reward.RewardMenuInfo
+import com.dong.homeworkbuddy.ui.theme.HolidayFall
 import com.dong.homeworkbuddy.ui.theme.SkyBackground
 import com.dong.homeworkbuddy.ui.theme.SkyStyle
 import kotlinx.coroutines.CancellationException
@@ -457,6 +458,11 @@ fun AppNavigation(
                 }
             },
         )
+    }
+    // Petals fall in front of the cards. Parent mode and the tech screen stay plain.
+    val route = backStack.lastOrNull()
+    if (route != null && route !is ParentMode && route != AiTest) {
+        HolidayFall(sky.second, skyStyle, Modifier.fillMaxSize())
     }
 }
 

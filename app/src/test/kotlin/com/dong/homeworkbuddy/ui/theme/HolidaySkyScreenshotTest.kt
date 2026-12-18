@@ -137,6 +137,7 @@ class HolidaySkyScreenshotTest {
                 Box(Modifier.fillMaxSize()) {
                     SkyBackground(style, holiday)
                     content()
+                    HolidayFall(holiday, style)
                 }
             }
         }

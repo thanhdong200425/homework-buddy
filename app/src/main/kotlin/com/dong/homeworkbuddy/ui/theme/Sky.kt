@@ -22,9 +22,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalInspectionMode
 import com.dong.homeworkbuddy.core.time.Holiday
+import kotlin.math.PI
+import kotlin.math.sin
 
 // The "floating islands" sky (docs/design/icon-splash-welcome-ideas-v2.html, direction A).
 // The same colors as the launcher icon and the splash screen (tools/art/make_art.py, res/values/colors.xml).
@@ -60,8 +63,9 @@ enum class SkyStyle {
  * The background of the child screens. Draws behind the content, never takes taps.
  * - Clouds drift very slowly (40–70 s for one trip), so they do not pull the child's attention.
  * - With the system "remove animations" setting on (and in previews), the clouds stand still.
- * - [holiday] shifts the colors a little and, on [SkyStyle.FULL] and [SkyStyle.MENU], adds a few
- *   still shapes. [SkyStyle.SOFT] stays clear so homework text is easy to read.
+ * - [holiday] shifts the colors. Tết uses a warm cream sky. On [SkyStyle.FULL] and [SkyStyle.MENU]
+ *   it also hangs a few shapes from the top. Falling pieces are drawn by [HolidayFall], in front of
+ *   the screen, so they can cross the cards the way petals do.
  */
 @Composable
 fun SkyBackground(style: SkyStyle, holiday: Holiday = Holiday.NONE, modifier: Modifier = Modifier) {
@@ -206,14 +210,15 @@ private fun lookFor(holiday: Holiday): SkyLook = when (holiday) {
         Sky.Sun,
     )
 
+    // Warm cream, like a Tết header: gold petals read on it, and the blue sky would hide them.
     Holiday.TET -> SkyLook(
-        Color(0xFF8FCBF0),
-        Color(0xFFF6D7C2),
-        Color(0xFFFFD7AE),
-        Color(0xFFE7D7CC),
-        Color(0xFFFFF1E6),
-        Color(0xFFFFF4EC),
-        Sky.Sun,
+        Color(0xFFFFF0D0),
+        Color(0xFFFFF6E6),
+        Color(0xFFFFE4C4),
+        Color(0xFFFFF3DC),
+        Color(0xFFFFF8EE),
+        Color(0xFFFFF6EC),
+        Color(0xFFFFF3C4),
     )
 
     Holiday.CHILDRENS_DAY -> SkyLook(
@@ -253,61 +258,49 @@ private val BalloonPink = Color(0xFFFF8FAB)
 private val BalloonGreen = Color(0xFF7BD389)
 private val BalloonYellow = Color(0xFFFFD25E)
 private val StarGold = Color(0xFFFFD56A)
-private val Snow = Color.White
 
-/** A few still shapes. [SkyStyle.MENU] uses fewer, and only in the top sky band. */
+/** Shapes hung from the top edge. [SkyStyle.MENU] uses fewer. Falling pieces are [HolidayFall]. */
 private fun DrawScope.drawHoliday(holiday: Holiday, style: SkyStyle) {
     val menu = style == SkyStyle.MENU
     val unit = size.minDimension
     when (holiday) {
-        Holiday.NONE -> Unit
+        Holiday.NONE, Holiday.CHRISTMAS -> Unit
 
         Holiday.NEW_YEAR -> {
-            drawStar(0.08f, 0.10f, unit * 0.018f)
-            drawStar(0.16f, 0.22f, unit * 0.012f)
-            if (!menu) {
-                drawStar(0.72f, 0.34f, unit * 0.016f)
-                drawStar(0.06f, 0.48f, unit * 0.011f)
-            }
+            drawStar(0.08f, 0.06f, unit * 0.016f)
+            drawStar(0.16f, 0.11f, unit * 0.011f)
+            if (!menu) drawStar(0.78f, 0.08f, unit * 0.014f)
         }
 
         Holiday.TET -> {
-            drawLantern(0.07f, 0.12f, unit * if (menu) 0.055f else 0.07f, LanternRed)
-            if (!menu) drawLantern(0.93f, 0.40f, unit * 0.06f, LanternRed)
+            val height = unit * if (menu) 0.046f else 0.058f
+            // The menu has a back button at the left, so the lanterns start further in.
+            val left = if (menu) 0.16f else 0.08f
+            drawLantern(left, 0f, height, LanternRed)
+            drawLantern(left + 0.12f, 0f, height * 0.82f, LanternRed)
+            drawEnvelope(left + 0.22f, 0f, height * 0.62f)
+            if (!menu) {
+                drawLantern(0.58f, 0f, height * 0.78f, LanternRed)
+                drawEnvelope(0.68f, 0f, height * 0.55f)
+            }
+            drawMaiTree(if (menu) 0.93f else 0.94f, height * 1.7f)
         }
 
         Holiday.CHILDRENS_DAY -> {
-            drawBalloon(0.08f, 0.16f, unit * 0.032f, BalloonPink)
+            drawBalloon(0.08f, 0.10f, unit * 0.028f, BalloonPink)
             if (!menu) {
-                drawBalloon(0.14f, 0.34f, unit * 0.028f, BalloonGreen)
-                drawBalloon(0.05f, 0.50f, unit * 0.026f, BalloonYellow)
+                drawBalloon(0.16f, 0.16f, unit * 0.022f, BalloonGreen)
+                drawBalloon(0.92f, 0.12f, unit * 0.024f, BalloonYellow)
             }
         }
 
         Holiday.MID_AUTUMN -> {
-            if (menu) {
-                drawCircle(
-                    Color(0xFFFFF6D8),
-                    radius = unit * 0.035f,
-                    center = Offset(
-                        size.width * 0.9f,
-                        size.height * 0.1f,
-                    ),
-                )
-            }
-            drawLantern(if (menu) 0.08f else 0.07f, if (menu) 0.14f else 0.42f, unit * 0.06f, LanternGold)
-        }
-
-        Holiday.CHRISTMAS -> {
-            drawSnow(0.10f, 0.08f, unit * 0.008f)
-            drawSnow(0.22f, 0.16f, unit * 0.012f)
-            drawSnow(0.78f, 0.10f, unit * 0.009f)
-            if (!menu) {
-                drawSnow(0.62f, 0.28f, unit * 0.014f)
-                drawSnow(0.40f, 0.18f, unit * 0.007f)
-                drawSnow(0.88f, 0.36f, unit * 0.011f)
-                drawSnow(0.30f, 0.42f, unit * 0.010f)
-            }
+            drawCircle(
+                Color(0xFFFFF6D8),
+                radius = unit * 0.035f,
+                center = Offset(size.width * 0.92f, size.height * 0.08f),
+            )
+            drawLantern(0.08f, 0.01f, unit * 0.05f, LanternGold)
         }
     }
 }
@@ -392,6 +385,212 @@ private fun DrawScope.drawBalloon(x: Float, y: Float, radius: Float, color: Colo
     )
 }
 
-private fun DrawScope.drawSnow(x: Float, y: Float, radius: Float) {
-    drawCircle(Snow.copy(alpha = 0.9f), radius = radius, center = Offset(size.width * x, size.height * y))
+private val EnvelopeRed = Color(0xFFE23D3D)
+private val SealGold = Color(0xFFF6C445)
+private val PotRed = Color(0xFFD4533C)
+private val Trunk = Color(0xFF8A5A32)
+private val Blossom = Color(0xFFFFC83D)
+private val LeafGreen = Color(0xFF7DBE4A)
+
+private fun DrawScope.drawEnvelope(x: Float, y: Float, height: Float) {
+    val cx = size.width * x
+    val top = size.height * y
+    val width = height * 0.72f
+    drawLine(EnvelopeRed, Offset(cx, top), Offset(cx, top + height * 0.22f), strokeWidth = height * 0.045f)
+    val bodyTop = top + height * 0.18f
+    drawRoundRect(
+        EnvelopeRed,
+        topLeft = Offset(cx - width / 2f, bodyTop),
+        size = Size(width, height * 0.82f),
+        cornerRadius = CornerRadius(height * 0.08f),
+    )
+    drawCircle(SealGold, radius = width * 0.16f, center = Offset(cx, bodyTop + height * 0.38f))
+}
+
+/** A small apricot tree in a red pot, hung in the top corner like a Tết header. */
+private fun DrawScope.drawMaiTree(x: Float, height: Float) {
+    val cx = size.width * x
+    val top = height * 0.02f
+    val potWidth = height * 0.42f
+    val potTop = top + height * 0.72f
+    drawRoundRect(
+        PotRed,
+        Offset(cx - potWidth / 2f, potTop),
+        Size(potWidth, height * 0.16f),
+        CornerRadius(height * 0.04f),
+    )
+    drawLine(Trunk, Offset(cx, potTop), Offset(cx, top + height * 0.28f), strokeWidth = height * 0.035f)
+    drawLine(
+        Trunk,
+        Offset(cx, top + height * 0.42f),
+        Offset(cx - height * 0.22f, top + height * 0.22f),
+        strokeWidth = height * 0.028f,
+    )
+    drawLine(
+        Trunk,
+        Offset(cx, top + height * 0.38f),
+        Offset(cx + height * 0.24f, top + height * 0.16f),
+        strokeWidth = height * 0.028f,
+    )
+    val blooms = listOf(
+        0f to 0.16f,
+        -0.22f to 0.20f,
+        0.24f to 0.14f,
+        -0.08f to 0.06f,
+        0.12f to 0.30f,
+        -0.16f to 0.34f,
+        0.18f to 0.32f,
+    )
+    blooms.forEachIndexed { index, (dx, dy) ->
+        val color = if (index % 4 == 0) LeafGreen else Blossom
+        val radius = height * if (index % 3 == 0) 0.075f else 0.055f
+        drawCircle(color, radius, Offset(cx + height * dx, top + height * dy))
+    }
+}
+
+/**
+ * Petals, snow or confetti in front of the child screens. They fall slowly and sway a little.
+ * With animations off they stay scattered, so a screenshot still shows them.
+ * The canvas has no pointer input, so taps pass through to the screen underneath.
+ */
+@Composable
+fun HolidayFall(holiday: Holiday, style: SkyStyle, modifier: Modifier = Modifier) {
+    if (holiday == Holiday.NONE) return
+    val still = LocalInspectionMode.current || !ValueAnimator.areAnimatorsEnabled()
+    val fall = if (still) {
+        remember { mutableFloatStateOf(0f) }
+    } else {
+        rememberFall()
+    }
+    Canvas(modifier.fillMaxSize()) {
+        drawFalling(holiday, style, fall.value, still)
+    }
+}
+
+@Composable
+private fun rememberFall(): State<Float> {
+    val transition = rememberInfiniteTransition(label = "leaves")
+    return transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(FALL_LOOP_MS, easing = LinearEasing), RepeatMode.Restart),
+        label = "fall",
+    )
+}
+
+private const val FALL_LOOP_MS = 18_000
+
+private enum class FallKind { PETAL, SNOW, STAR, CONFETTI }
+
+private data class Leaf(
+    val x: Float,
+    val phase: Float,
+    val speed: Float,
+    val size: Float,
+    val sway: Float,
+    val spin: Float,
+    val alpha: Float,
+    val kind: Int,
+)
+
+private val LEAVES = listOf(
+    Leaf(0.04f, 0.02f, 0.70f, 0.010f, 0.010f, 40f, 0.90f, 0),
+    Leaf(0.11f, 0.18f, 1.05f, 0.014f, 0.016f, 70f, 0.75f, 1),
+    Leaf(0.17f, 0.41f, 0.80f, 0.008f, 0.012f, 25f, 0.55f, 2),
+    Leaf(0.23f, 0.07f, 1.20f, 0.016f, 0.018f, 90f, 0.85f, 3),
+    Leaf(0.29f, 0.63f, 0.75f, 0.011f, 0.014f, 50f, 0.70f, 0),
+    Leaf(0.34f, 0.28f, 0.95f, 0.009f, 0.010f, 35f, 0.50f, 1),
+    Leaf(0.40f, 0.84f, 1.10f, 0.013f, 0.020f, 80f, 0.80f, 2),
+    Leaf(0.46f, 0.12f, 0.65f, 0.007f, 0.012f, 20f, 0.45f, 3),
+    Leaf(0.52f, 0.47f, 1.00f, 0.015f, 0.015f, 60f, 0.88f, 0),
+    Leaf(0.57f, 0.73f, 0.85f, 0.010f, 0.018f, 45f, 0.65f, 1),
+    Leaf(0.63f, 0.09f, 1.15f, 0.012f, 0.012f, 75f, 0.78f, 2),
+    Leaf(0.68f, 0.55f, 0.72f, 0.008f, 0.014f, 30f, 0.50f, 3),
+    Leaf(0.74f, 0.33f, 0.90f, 0.017f, 0.016f, 100f, 0.82f, 0),
+    Leaf(0.79f, 0.91f, 1.05f, 0.011f, 0.010f, 55f, 0.70f, 1),
+    Leaf(0.84f, 0.22f, 0.78f, 0.009f, 0.018f, 40f, 0.60f, 2),
+    Leaf(0.89f, 0.66f, 1.25f, 0.013f, 0.014f, 85f, 0.86f, 3),
+    Leaf(0.94f, 0.15f, 0.88f, 0.008f, 0.012f, 28f, 0.48f, 0),
+    Leaf(0.08f, 0.77f, 1.00f, 0.012f, 0.020f, 65f, 0.72f, 1),
+    Leaf(0.21f, 0.51f, 0.68f, 0.015f, 0.015f, 48f, 0.80f, 2),
+    Leaf(0.48f, 0.38f, 1.18f, 0.010f, 0.012f, 72f, 0.58f, 3),
+    Leaf(0.71f, 0.04f, 0.82f, 0.014f, 0.016f, 36f, 0.76f, 0),
+    Leaf(0.96f, 0.44f, 0.96f, 0.011f, 0.010f, 58f, 0.64f, 1),
+)
+
+private fun fallKind(holiday: Holiday): FallKind = when (holiday) {
+    Holiday.CHRISTMAS -> FallKind.SNOW
+    Holiday.NEW_YEAR -> FallKind.STAR
+    Holiday.CHILDRENS_DAY -> FallKind.CONFETTI
+    else -> FallKind.PETAL
+}
+
+private fun fallColor(holiday: Holiday, kind: Int): Color {
+    val colors = when (holiday) {
+        Holiday.TET -> listOf(Color(0xFFF0C43A), Color(0xFFE2B020), Color(0xFFFFD56A), Color(0xFFD4A017))
+
+        Holiday.NEW_YEAR -> listOf(StarGold, Color(0xFFFFF6C8), Color(0xFFFFC857))
+
+        Holiday.CHILDRENS_DAY -> listOf(BalloonPink, BalloonGreen, BalloonYellow, Color(0xFF7EC8FF))
+
+        Holiday.MID_AUTUMN -> listOf(Color(0xFFE8A317), Color(0xFFD4782A), LanternGold)
+
+        // A little blue, so the flakes still show on the cream homework screens.
+        Holiday.CHRISTMAS -> listOf(Color(0xFFF7FBFF), Color(0xFFD6E8F6), Color(0xFFB7D4EC))
+
+        Holiday.NONE -> return Color.Transparent
+    }
+    return colors[kind % colors.size]
+}
+
+private fun DrawScope.drawFalling(holiday: Holiday, style: SkyStyle, time: Float, still: Boolean) {
+    val count = when (style) {
+        SkyStyle.FULL -> LEAVES.size
+        SkyStyle.MENU -> 16
+        SkyStyle.SOFT -> 9
+    }
+    val sizeScale = if (style == SkyStyle.SOFT) 0.85f else 1f
+    val alphaScale = if (style == SkyStyle.SOFT) 0.8f else 1f
+    val kind = fallKind(holiday)
+    LEAVES.take(count).forEach { leaf ->
+        val progress = if (still) leaf.phase else (leaf.phase + time * leaf.speed) % 1f
+        val sway = sin((progress * 2f + leaf.phase) * 2.0 * PI).toFloat() * size.width * leaf.sway
+        val radius = size.minDimension * leaf.size * sizeScale
+        val center = Offset(
+            size.width * leaf.x + sway,
+            progress * (size.height + radius * 4f) - radius * 2f,
+        )
+        drawPiece(
+            kind,
+            center,
+            radius,
+            rotation = leaf.spin * progress + leaf.phase * 40f,
+            color = fallColor(holiday, leaf.kind).copy(alpha = leaf.alpha * alphaScale),
+        )
+    }
+}
+
+private fun DrawScope.drawPiece(kind: FallKind, center: Offset, radius: Float, rotation: Float, color: Color) {
+    when (kind) {
+        FallKind.SNOW -> drawCircle(color, radius, center)
+
+        FallKind.STAR -> drawPath(starPath(center.x, center.y, radius), color)
+
+        FallKind.PETAL -> rotate(rotation, center) {
+            drawOval(
+                color,
+                topLeft = Offset(center.x - radius * 0.42f, center.y - radius),
+                size = Size(radius * 0.84f, radius * 1.7f),
+            )
+        }
+
+        FallKind.CONFETTI -> rotate(rotation, center) {
+            drawRoundRect(
+                color,
+                topLeft = Offset(center.x - radius, center.y - radius * 0.35f),
+                size = Size(radius * 2f, radius * 0.7f),
+                cornerRadius = CornerRadius(radius * 0.2f),
+            )
+        }
+    }
 }
